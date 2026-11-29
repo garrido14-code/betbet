@@ -7,7 +7,9 @@ name: Tick
 on:
   schedule:
     # Best effort: GitHub queues these and can start them several minutes late.
-    - cron: '*/5 * * * *'
+    # Off the :00/:05 grid on purpose: round minutes are the busiest slots and
+    # are the ones GitHub delays or drops first.
+    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
   workflow_dispatch:
 
 permissions: {}
