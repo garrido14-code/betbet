@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.apk
+artifacts/
+tsconfig.tsbuildinfo
+.admin-token
+.DS_Store
+
+# Segredos de assinatura Android - nunca publicar
+android/pulso-release.jks
+android/keystore.properties

@@ -1,0 +1,656 @@
+import type {
+  League,
+  MarketKey,
+  MarketSet,
+  Match,
+  MatchEvent,
+  MatchState,
+  RawOdds,
+  Standing,
+  Team,
+} from './types';
+import {
+  americanToDecimal,
+  cdf,
+  clamp,
+  implied,
+  matchModel,
+  normalize,
+  price,
+  splitLambdas,
+  totalFromDraw,
+  totalFromLine,
+} from './odds';
+
+export const LEAGUES: League[] = [
+  { slug: 'eng.1', name: 'Premier League', abbr: 'ING' },
+  { slug: 'esp.1', name: 'LaLiga', abbr: 'ESP' },
+  { slug: 'ita.1', name: 'Serie A', abbr: 'ITA' },
+  { slug: 'ger.1', name: 'Bundesliga', abbr: 'ALE' },
+  { slug: 'fra.1', name: 'Ligue 1', abbr: 'FRA' },
+  { slug: 'por.1', name: 'Liga Portugal', abbr: 'POR' },
+  { slug: 'ned.1', name: 'Eredivisie', abbr: 'HOL' },
+  { slug: 'bel.1', name: 'Pro League', abbr: 'BEL' },
+  { slug: 'tur.1', name: 'Süper Lig', abbr: 'TUR' },
+  { slug: 'sco.1', name: 'Scottish Premiership', abbr: 'ESC' },
+  { slug: 'gre.1', name: 'Liga Grega', abbr: 'GRE' },
+  { slug: 'aut.1', name: 'Liga Austríaca', abbr: 'AUT' },
+  { slug: 'sui.1', name: 'Liga Suíça', abbr: 'SUI' },
+  { slug: 'uefa.champions', name: 'Champions League', abbr: 'UCL' },
+  { slug: 'uefa.europa', name: 'Europa League', abbr: 'UEL' },
+  { slug: 'uefa.europa.conf', name: 'Conference League', abbr: 'UECL' },
+  { slug: 'uefa.nations', name: 'Nations League', abbr: 'UNL' },
+  { slug: 'uefa.euroq', name: 'Qualificação Euro', abbr: 'EUQ' },
+  { slug: 'fifa.worldq.uefa', name: 'Qualificação Mundial', abbr: 'WCQ' },
+];
+
+const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+const TABLE_BASE = 'https://site.api.espn.com/apis/v2/sports/soccer';
+const LISBON = 'Europe/Lisbon';
+const MARGIN_DERIVED = 0.045;
+const MARGIN_LIVE = 0.06;
+/** Minimum edge before a market is flagged as value. */
+const VALUE_MIN = 0.03;
+
+/** yyyy-mm-dd of a timestamp in Lisbon time. */
+export function localDay(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: LISBON,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function pickScore(value: unknown): number | null {
+  if (typeof value === 'number' && isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const n = Number(value.replace(/[^0-9-]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  if (value && typeof value === 'object') {
+    const v = (value as { value?: unknown }).value;
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function parseTeam(raw: any): Team {
+  const team = raw?.team ?? {};
+  return {
+    name: team.displayName ?? team.name ?? 'Equipa',
+    short: team.shortDisplayName ?? team.name ?? team.displayName ?? 'Equipa',
+    abbr: (team.abbreviation ?? team.shortDisplayName ?? team.displayName ?? '???')
+      .slice(0, 4)
+      .toUpperCase(),
+    logo: typeof team.logo === 'string' ? team.logo : null,
+    score: pickScore(raw?.score),
+    form: typeof raw?.form === 'string' ? raw.form : null,
+    id: team.id ? String(team.id) : null,
+  };
+}
+
+function lineValue(line: unknown): number | null {
+  if (typeof line === 'number' && isFinite(line)) return line;
+  if (typeof line === 'string') {
+    const n = Number(line.replace(/[^0-9.]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function parseOdds(comp: any): RawOdds | null {
+  const list = comp?.odds;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const o = list[0];
+  if (!o) return null;
+
+  const ml = o.moneyline ?? {};
+  const home =
+    americanToDecimal(ml.home?.close?.odds ?? ml.home?.open?.odds) ??
+    americanToDecimal(o.homeTeamOdds?.moneyLine) ??
+    null;
+  const away =
+    americanToDecimal(ml.away?.close?.odds ?? ml.away?.open?.odds) ??
+    americanToDecimal(o.awayTeamOdds?.moneyLine) ??
+    null;
+  const draw =
+    americanToDecimal(ml.draw?.close?.odds ?? ml.draw?.open?.odds) ??
+    americanToDecimal(o.drawOdds?.moneyLine) ??
+    null;
+
+  const over =
+    americanToDecimal(o.total?.over?.close?.odds ?? o.total?.over?.open?.odds) ??
+    americanToDecimal(o.overOdds) ??
+    null;
+  const under =
+    americanToDecimal(o.total?.under?.close?.odds ?? o.total?.under?.open?.odds) ??
+    americanToDecimal(o.underOdds) ??
+    null;
+
+  const totalLine =
+    lineValue(o.overUnder) ??
+    lineValue(o.total?.over?.close?.line) ??
+    lineValue(o.total?.over?.open?.line) ??
+    lineValue(o.total?.under?.close?.line) ??
+    null;
+
+  if (home === null && away === null && over === null && under === null) return null;
+
+  return {
+    home,
+    draw,
+    away,
+    totalLine,
+    over,
+    under,
+    provider: o.provider?.displayName ?? o.provider?.name ?? 'ESPN',
+  };
+}
+
+function parseState(raw: any): MatchState {
+  const state = raw?.type?.state;
+  if (state === 'in' || state === 'post') return state;
+  return 'pre';
+}
+
+export function parseEvent(event: any, league: League): Match | null {
+  const comp = event?.competitions?.[0];
+  if (!comp) return null;
+  const competitors = Array.isArray(comp.competitors) ? comp.competitors : [];
+  const homeRaw = competitors.find((c: any) => c.homeAway === 'home');
+  const awayRaw = competitors.find((c: any) => c.homeAway === 'away');
+  if (!homeRaw || !awayRaw) return null;
+
+  const status = event.status ?? comp.status ?? {};
+  const state = parseState(status);
+  const period = Number(status.period ?? 0);
+  const clockSec = Number(status.clock ?? 0);
+
+  // ESPN's clock is the total elapsed seconds of the match (5400 at 90'), not the
+  // seconds inside the current half, so it can be read straight as the minute.
+  const clockMinute = clockSec > 0 ? Math.ceil(clockSec / 60) : 0;
+  const displayMinute = Number(String(status.displayClock ?? '').replace(/[^0-9]/g, '')) || 0;
+  let minute = 0;
+  if (state === 'in') {
+    minute = clockMinute > 0 ? clockMinute : displayMinute || period * 45;
+  } else if (state === 'post') {
+    minute = 90;
+  }
+  minute = clamp(minute, 0, 120);
+
+  const kickoff = event.date ?? comp.date ?? '';
+  const clockText =
+    state === 'in'
+      ? String(status.displayClock ?? `${minute}'`)
+      : state === 'post'
+        ? String(status.type?.detail ?? 'FT')
+        : '';
+
+  return {
+    id: String(event.id ?? comp.id),
+    league: league.slug,
+    leagueName: league.name,
+    leagueAbbr: league.abbr,
+    kickoff,
+    day: localDay(kickoff),
+    state,
+    minute,
+    clockText,
+    detail: String(status.type?.detail ?? ''),
+    home: parseTeam(homeRaw),
+    away: parseTeam(awayRaw),
+    venue: comp.venue?.fullName ?? null,
+    raw: parseOdds(comp),
+  };
+}
+
+async function getJson(url: string, signal?: AbortSignal): Promise<any> {
+  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`ESPN ${res.status}`);
+  return res.json();
+}
+
+/** One league/date scoreboard, batched politely. */
+export async function fetchLeagueDay(
+  league: League,
+  day?: string,
+  signal?: AbortSignal,
+): Promise<Match[]> {
+  const url = day
+    ? `${BASE}/${league.slug}/scoreboard?dates=${day}`
+    : `${BASE}/${league.slug}/scoreboard`;
+  const json = await getJson(url, signal);
+  const events = Array.isArray(json?.events) ? json.events : [];
+  const out: Match[] = [];
+  for (const ev of events) {
+    const match = parseEvent(ev, league);
+    if (match) out.push(match);
+  }
+  return out;
+}
+
+async function inBatches<T>(items: League[], size: number, job: (l: League) => Promise<T[]>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i += size) {
+    const slice = items.slice(i, i + size);
+    const settled = await Promise.allSettled(slice.map(job));
+    for (const r of settled) if (r.status === 'fulfilled') out.push(...r.value);
+  }
+  return out;
+}
+
+/** All leagues for a UTC day (yyyyMMdd). */
+export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match[]> {
+  return inBatches(LEAGUES, 5, (l) => fetchLeagueDay(l, day, signal));
+}
+
+/** Today's scoreboards across all leagues — the live feed. */
+export async function fetchLive(signal?: AbortSignal): Promise<Match[]> {
+  return inBatches(LEAGUES, 5, (l) => fetchLeagueDay(l, undefined, signal));
+}
+
+// ----------------------------------------------------------- standings / events
+
+const standingsCache = new Map<string, { at: number; data: Map<string, Standing> }>();
+const STANDINGS_TTL = 10 * 60 * 1000;
+
+const normName = (value: string) =>
+  value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+
+function statValue(stats: any[], names: string[]): number | null {
+  for (const name of names) {
+    const found = stats.find((s) => s?.name === name || s?.abbreviation === name);
+    if (found) {
+      const n = Number(found.value ?? found.displayValue);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+/** League table keyed by team id, abbreviation and name. */
+export async function fetchStandings(slug: string, season: number): Promise<Map<string, Standing>> {
+  const key = `${slug}:${season}`;
+  const cached = standingsCache.get(key);
+  if (cached && Date.now() - cached.at < STANDINGS_TTL) return cached.data;
+
+  const json = await getJson(`${TABLE_BASE}/${slug}/standings?season=${season}`);
+  const groups: any[] = [];
+  if (Array.isArray(json?.children)) {
+    for (const child of json.children) {
+      if (Array.isArray(child?.standings?.entries)) groups.push(...child.standings.entries);
+    }
+  }
+  if (Array.isArray(json?.standings?.entries)) groups.push(...json.standings.entries);
+
+  const data = new Map<string, Standing>();
+  for (const entry of groups) {
+    const team = entry?.team ?? {};
+    const stats = Array.isArray(entry?.stats) ? entry.stats : [];
+    const standing: Standing = {
+      rank: statValue(stats, ['rank']) ?? 0,
+      points: statValue(stats, ['points']),
+      played: statValue(stats, ['gamesPlayed', 'GP']),
+    };
+    if (!standing.rank) continue;
+    if (team.id) data.set(`id:${team.id}`, standing);
+    if (team.abbreviation) data.set(`abbr:${String(team.abbreviation).toLowerCase()}`, standing);
+    if (team.displayName) data.set(`name:${normName(String(team.displayName))}`, standing);
+    if (team.shortDisplayName) data.set(`name:${normName(String(team.shortDisplayName))}`, standing);
+  }
+  standingsCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+export function standingFor(table: Map<string, Standing>, team: Team): Standing | null {
+  if (team.id && table.has(`id:${team.id}`)) return table.get(`id:${team.id}`) ?? null;
+  const abbr = table.get(`abbr:${team.abbr.toLowerCase()}`);
+  if (abbr) return abbr;
+  return table.get(`name:${normName(team.name)}`) ?? null;
+}
+
+const eventsCache = new Map<string, { at: number; data: MatchEvent[] }>();
+const EVENTS_TTL = 20 * 1000;
+
+function eventKind(text: string): MatchEvent['kind'] {
+  const t = text.toLowerCase();
+  if (t.includes('goal') || t.includes('penalty') || t.includes('own')) return 'goal';
+  if (t.includes('card') || t.includes('yellow') || t.includes('red')) return 'card';
+  return 'other';
+}
+
+/** Goals and cards for a match, straight from the ESPN summary. */
+export async function fetchMatchEvents(match: Match): Promise<MatchEvent[]> {
+  const key = match.id;
+  const cached = eventsCache.get(key);
+  if (cached && Date.now() - cached.at < EVENTS_TTL) return cached.data;
+
+  const json = await getJson(`${BASE}/${match.league}/summary?event=${match.id}`);
+  const raw: any[] = Array.isArray(json?.keyEvents)
+    ? json.keyEvents
+    : Array.isArray(json?.commentary)
+      ? json.commentary
+      : [];
+
+  const out: MatchEvent[] = [];
+  for (const item of raw) {
+    const typeText = String(item?.type?.text ?? item?.play?.type?.text ?? '');
+    const text = String(item?.text ?? item?.play?.text ?? '');
+    const kind = eventKind(`${typeText} ${text}`);
+    if (kind === 'other') continue;
+    const minute = String(item?.clock?.displayValue ?? item?.time?.displayValue ?? '');
+    out.push({
+      id: String(item?.id ?? `${minute}-${out.length}`),
+      minute: minute || '—',
+      kind,
+      text: text || typeText,
+      team: item?.team?.displayName ?? item?.play?.team?.displayName ?? null,
+    });
+    if (out.length >= 12) break;
+  }
+
+  const data = out.reverse();
+  eventsCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+// ---------------------------------------------------------------- markets
+
+export const MARKET_KEYS: MarketKey[] = [
+  'home',
+  'draw',
+  'away',
+  'over25',
+  'under25',
+  'btts',
+  'bttsNo',
+  'dc1x',
+  'dc12',
+  'dcx2',
+  'hcpHome',
+  'hcpAway',
+  'homeOver15',
+  'awayOver15',
+];
+
+export const MARKET_GROUPS: Array<{
+  title: string;
+  sub?: string;
+  keys: MarketKey[];
+  source?: 'oneXtwo' | 'totals';
+}> = [
+  { title: 'Resultado final', sub: '1X2', keys: ['home', 'draw', 'away'], source: 'oneXtwo' },
+  { title: 'Dupla chance', keys: ['dc1x', 'dc12', 'dcx2'] },
+  { title: 'Total de golos', sub: '2,5', keys: ['over25', 'under25'], source: 'totals' },
+  { title: 'Ambas marcam', keys: ['btts', 'bttsNo'] },
+  { title: 'Handicap', sub: '−1 / +1', keys: ['hcpHome', 'hcpAway'] },
+  { title: 'Golos por equipa', sub: '+1,5', keys: ['homeOver15', 'awayOver15'] },
+];
+
+function emptyMarkets(): Record<MarketKey, number | null> {
+  return {
+    home: null,
+    draw: null,
+    away: null,
+    over25: null,
+    under25: null,
+    btts: null,
+    bttsNo: null,
+    dc1x: null,
+    dc12: null,
+    dcx2: null,
+    hcpHome: null,
+    hcpAway: null,
+    homeOver15: null,
+    awayOver15: null,
+  };
+}
+
+/** Value only where a real quote exists and the model estimate is independent of it. */
+function pregameValue(
+  raw: RawOdds,
+  totalLine: number | null,
+  fair: number[] | null,
+): Partial<Record<MarketKey, number>> {
+  if (!fair || totalLine !== 2.5 || !raw.over || !raw.under) return {};
+  const altTotal = totalFromDraw(fair[1]);
+  const pOver = 1 - cdf(2, altTotal);
+  const out: Partial<Record<MarketKey, number>> = {};
+  const overEdge = pOver * raw.over - 1;
+  const underEdge = (1 - pOver) * raw.under - 1;
+  if (overEdge >= VALUE_MIN) out.over25 = overEdge;
+  if (underEdge >= VALUE_MIN) out.under25 = underEdge;
+  return out;
+}
+
+/**
+ * Builds the playable markets of a match:
+ *  - before kick-off: the real quoted prices, everything else derived from them;
+ *  - in play: prices from a Poisson model fed by the real market expectations,
+ *    the current score and the clock.
+ */
+export function buildMarkets(match: Match): MarketSet {
+  const base: MarketSet = {
+    ...emptyMarkets(),
+    probs: null,
+    oneXtwo: null,
+    totals: null,
+    totalLine: match.raw?.totalLine ?? null,
+    closed: true,
+    closedReason: 'Sem mercado',
+    value: {},
+  };
+
+  const raw = match.raw;
+  if (!raw) return base;
+  if (match.state === 'post') return { ...base, closedReason: 'Jogo terminado' };
+
+  const fair = normalize([implied(raw.home), implied(raw.draw), implied(raw.away)]);
+  const totalLine = raw.totalLine;
+  const marketTotal =
+    totalLine !== null && raw.over && raw.under ? totalFromLine(totalLine, raw.over, raw.under) : null;
+  const expectedTotal = marketTotal ?? (fair ? totalFromDraw(fair[1]) : 2.65);
+  const [lamHome, lamAway] = splitLambdas(clamp(expectedTotal, 1.6, 5), fair ? fair[0] : 0.45);
+
+  if (match.state === 'pre') {
+    let over25: number | null = null;
+    let under25: number | null = null;
+    let totalsTag: MarketSet['totals'] = null;
+    let overP: number | null = null;
+
+    if (totalLine === 2.5 && raw.over && raw.under) {
+      over25 = raw.over;
+      under25 = raw.under;
+      const t = normalize([implied(raw.over), implied(raw.under)]);
+      overP = t ? t[0] : null;
+      totalsTag = 'REAL';
+    } else {
+      overP = clamp(1 - cdf(2, expectedTotal), 0.01, 0.99);
+      over25 = price(overP, MARGIN_DERIVED);
+      under25 = price(1 - overP, MARGIN_DERIVED);
+      totalsTag = 'DERIVADO';
+    }
+
+    const model = matchModel(lamHome, lamAway, 0, 0);
+    const d = (p: number) => price(p, MARGIN_DERIVED);
+    const hasOneXtwo = raw.home !== null && raw.away !== null;
+
+    return {
+      ...base,
+      home: hasOneXtwo ? raw.home : null,
+      draw: hasOneXtwo ? raw.draw : null,
+      away: hasOneXtwo ? raw.away : null,
+      over25,
+      under25,
+      btts: d(model.btts),
+      bttsNo: d(1 - model.btts),
+      dc1x: d(model.oneXtwo.home + model.oneXtwo.draw),
+      dc12: d(model.oneXtwo.home + model.oneXtwo.away),
+      dcx2: d(model.oneXtwo.draw + model.oneXtwo.away),
+      hcpHome: d(model.hcpHome),
+      hcpAway: d(1 - model.hcpHome),
+      homeOver15: d(model.home2),
+      awayOver15: d(model.away2),
+      probs: fair ? { home: fair[0], draw: fair[1], away: fair[2] } : { ...model.oneXtwo },
+      oneXtwo: hasOneXtwo ? 'REAL' : null,
+      totals: totalsTag,
+      totalLine,
+      closed: false,
+      closedReason: null,
+      value: pregameValue(raw, totalLine, fair),
+    };
+  }
+
+  // ---- In play -------------------------------------------------------------
+  const goalsHome = match.home.score ?? 0;
+  const goalsAway = match.away.score ?? 0;
+  const lead = goalsHome - goalsAway;
+  const goals = goalsHome + goalsAway;
+  const minutesLeft = clamp(90 - match.minute, 0, 90);
+  const remain = minutesLeft / 90;
+
+  // Goals arrive faster as the clock runs down, and the side that is behind pushes harder.
+  const late = 1 + 0.4 * (1 - remain);
+  const chase = 1.15;
+  const lh = lamHome * remain * late * (lead < 0 ? chase : 1);
+  const la = lamAway * remain * late * (lead > 0 ? chase : 1);
+  const model = matchModel(lh, la, goalsHome, goalsAway);
+  const probs = model.oneXtwo;
+
+  const totalRemaining = lh + la;
+  let over25: number | null = null;
+  let under25: number | null = null;
+  let closedReason: string | null = null;
+
+  if (goals >= 3) {
+    closedReason = 'Linha de golos resolvida';
+  } else {
+    const pOver = clamp(1 - cdf(2 - goals, totalRemaining), 0.005, 0.995);
+    over25 = price(pOver, MARGIN_LIVE);
+    under25 = price(1 - pOver, MARGIN_LIVE);
+  }
+
+  // A market whose outcome is already decided stops accepting bets.
+  const live = (p: number) => (p > 0.005 && p < 0.995 ? price(p, MARGIN_LIVE) : null);
+
+  return {
+    ...base,
+    home: live(probs.home),
+    draw: live(probs.draw),
+    away: live(probs.away),
+    over25,
+    under25,
+    btts: live(model.btts),
+    bttsNo: live(1 - model.btts),
+    dc1x: live(probs.home + probs.draw),
+    dc12: live(probs.home + probs.away),
+    dcx2: live(probs.draw + probs.away),
+    hcpHome: live(model.hcpHome),
+    hcpAway: live(1 - model.hcpHome),
+    homeOver15: live(model.home2),
+    awayOver15: live(model.away2),
+    probs,
+    oneXtwo: 'AO VIVO',
+    totals: goals >= 3 ? null : 'AO VIVO',
+    totalLine: 2.5,
+    closed: false,
+    closedReason,
+    value: {},
+  };
+}
+
+export function marketLabel(match: Match, market: string): string {
+  switch (market) {
+    case 'home':
+      return `Vitória ${match.home.short}`;
+    case 'away':
+      return `Vitória ${match.away.short}`;
+    case 'draw':
+      return 'Empate';
+    case 'over25':
+      return 'Mais de 2,5 golos';
+    case 'under25':
+      return 'Menos de 2,5 golos';
+    case 'btts':
+      return 'Ambas marcam: Sim';
+    case 'bttsNo':
+      return 'Ambas marcam: Não';
+    case 'dc1x':
+      return `Dupla chance 1X (${match.home.abbr})`;
+    case 'dc12':
+      return 'Dupla chance 12 (sem empate)';
+    case 'dcx2':
+      return `Dupla chance X2 (${match.away.abbr})`;
+    case 'hcpHome':
+      return `${match.home.short} −1 golo`;
+    case 'hcpAway':
+      return `${match.away.short} +1 golo`;
+    case 'homeOver15':
+      return `${match.home.short} +1,5 golos`;
+    case 'awayOver15':
+      return `${match.away.short} +1,5 golos`;
+    default:
+      return market;
+  }
+}
+
+/** "UCL · Champions League", but the name alone when the abbreviation is the name. */
+export function leagueLabel(match: Match): string {
+  const abbr = match.leagueAbbr.toUpperCase();
+  return abbr === match.leagueName.toUpperCase()
+    ? match.leagueName
+    : `${match.leagueAbbr} · ${match.leagueName}`;
+}
+
+export function marketShort(market: string): string {
+  switch (market) {
+    case 'home':
+      return '1';
+    case 'draw':
+      return 'X';
+    case 'away':
+      return '2';
+    case 'over25':
+      return '+2,5';
+    case 'under25':
+      return '−2,5';
+    case 'btts':
+      return 'SIM';
+    case 'bttsNo':
+      return 'NÃO';
+    case 'dc1x':
+      return '1X';
+    case 'dc12':
+      return '12';
+    case 'dcx2':
+      return 'X2';
+    case 'hcpHome':
+      return '1 −1';
+    case 'hcpAway':
+      return '2 +1';
+    case 'homeOver15':
+      return 'C +1,5';
+    case 'awayOver15':
+      return 'F +1,5';
+    default:
+      return '?';
+  }
+}
+
+/** Name of the market family, used by the account breakdowns. */
+export function marketGroupLabel(market: MarketKey): string {
+  if (market === 'home' || market === 'draw' || market === 'away') return '1X2';
+  if (market === 'over25' || market === 'under25') return 'Golos 2,5';
+  if (market === 'btts' || market === 'bttsNo') return 'Ambas marcam';
+  if (market === 'dc1x' || market === 'dc12' || market === 'dcx2') return 'Dupla chance';
+  if (market === 'hcpHome' || market === 'hcpAway') return 'Handicap';
+  return 'Golos por equipa';
+}

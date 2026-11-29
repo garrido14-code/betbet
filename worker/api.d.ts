@@ -1,0 +1,165 @@
+/** Type surface for the plain-JS Worker module, used by the Vite dev middleware. */
+
+export interface SyncAccount {
+  id: string;
+  payload: string | null;
+  revision: number;
+  updatedAt: number;
+  /** Hash of the pending legs already indexed; syncs that do not change it skip D1 writes. */
+  legFingerprint?: string | null;
+  name: string | null;
+  nickname: string | null;
+  nicknameKey: string | null;
+  pinHash: string | null;
+  pinSalt: string | null;
+  xp: number;
+  wins: number;
+  settled: number;
+}
+
+/** The public profile a register/login returns. */
+export interface Player {
+  name: string;
+  nickname: string;
+  xp: number;
+  wins: number;
+  settled: number;
+}
+
+export interface SettledLeg {
+  betId: string;
+  matchId: string;
+  /** `void`: the match was postponed or cancelled, so the leg is annulled. */
+  status: 'won' | 'lost' | 'void';
+  score: string | null;
+  settledAt: number;
+}
+
+export interface IndexedLeg {
+  betId: string;
+  matchId: string;
+  league: string;
+  market: string;
+  kickoff: number;
+  day: string;
+}
+
+export interface SweepResult {
+  groups: number;
+  fetched: number;
+  failed: number;
+  settled: number;
+  /** Legs annulled because their match was postponed, cancelled or missing. */
+  voided: number;
+  /** Tickets this run closed; each is paid at most once, and unverified ones not at all. */
+  scored: number;
+  /** The tickets it closed, so their phones can be told. */
+  closed: { accountId: string; betId: string; status: 'won' | 'lost' | 'void' }[];
+}
+
+export interface PushSubscriptionRow {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+export interface PushConfig {
+  publicKey: string;
+  subject: string;
+  privateJwk: { x: string; y: string; d: string };
+}
+
+export interface SyncStore {
+  ready(): Promise<void>;
+  createPlayer(
+    row: SyncAccount & { tokenHash: string; createdAt: number; nickname: string; nicknameKey: string; pinHash: string; pinSalt: string },
+  ): Promise<boolean>;
+  playerByNickname(nicknameKey: string): Promise<SyncAccount | null>;
+  accountByToken(tokenHash: string): Promise<SyncAccount | null>;
+  accountById(id: string): Promise<SyncAccount | null>;
+  addToken(tokenHash: string, accountId: string): Promise<void>;
+  replacePayload(id: string, payload: string, baseRevision: number, updatedAt: number): Promise<boolean>;
+  leaderboard(limit: number): Promise<SyncAccount[]>;
+  playerCount(): Promise<number>;
+  bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
+  deleteAccount(id: string): Promise<void>;
+  setLegFingerprint(id: string, fingerprint: string): Promise<void>;
+  addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;
+  syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<void>;
+  legsOfBet(
+    accountId: string,
+    betId: string,
+  ): Promise<{ status: string; realKickoff: number | null; indexedAt: number }[]>;
+  /** True only for the caller that claims the ticket: no open leg and not claimed before. */
+  claimTicket(accountId: string, betId: string, now: number): Promise<boolean>;
+  dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
+  pendingLegsFor(
+    league: string,
+    day: string,
+    cutoff: number,
+    limit: number,
+  ): Promise<
+    {
+      accountId: string;
+      betId: string;
+      matchId: string;
+      market: string;
+      kickoff: number;
+      /** When this leg first reached the server. */
+      indexedAt: number;
+    }[]
+  >;
+  settleLeg(leg: {
+    accountId: string;
+    betId: string;
+    matchId: string;
+    status: 'won' | 'lost' | 'void';
+    score: string | null;
+    now: number;
+    /** The real start of the match, or null when the scoreboard never showed it. */
+    realKickoff: number | null;
+  }): Promise<boolean>;
+  settledLegs(accountId: string, after: number, limit: number): Promise<SettledLeg[]>;
+  /** Annuls the pending legs whose kick-off is older than the cutoff, returning them. */
+  expireLegs(cutoff: number, now: number): Promise<{ accountId: string; betId: string }[]>;
+  pruneLegs(cutoff: number): Promise<void>;
+  /** Records a scheduled sweep, so a run is visible even when it changes nothing. */
+  markSweep(at: number, detail: Omit<SweepResult, 'closed'> & { ok: boolean; cron?: string | null; error?: string }): Promise<void>;
+  lastSweep(): Promise<{ at: number; detail: unknown } | null>;
+  /** One row per browser; the endpoint is the only address a result is pushed to. */
+  savePushSub(accountId: string, sub: PushSubscriptionRow, now: number): Promise<void>;
+  pushSubsFor(accountId: string): Promise<PushSubscriptionRow[]>;
+  deletePushSub(endpoint: string, accountId: string): Promise<void>;
+}
+
+export interface ApiOptions {
+  adminToken?: string;
+  afterPush?: () => void;
+  /** Runs after the caller is authenticated and before verdicts are read. */
+  beforeSettlements?: () => Promise<unknown> | void;
+  /** The public `/api/tick` sweep an external scheduler pings. */
+  tick?: () => Promise<unknown> | unknown;
+  /** VAPID material for result notifications; absent when not configured. */
+  push?: PushConfig | null;
+}
+
+export function handleApi(request: Request, store: SyncStore, options?: ApiOptions): Promise<Response>;
+export function memoryStore(): SyncStore;
+export function d1Store(db: unknown): SyncStore;
+export function wins(market: string, gh: number, ga: number): boolean;
+export function ticketScore(statuses: string[]): { xp: number; wins: number; settled: number };
+export function indexedLegs(payload: unknown, now?: number): IndexedLeg[];
+export function fetchFinalScores(
+  fetchImpl: typeof fetch,
+  league: string,
+  day: string,
+): Promise<{
+  scores: Map<string, { gh: number; ga: number }>;
+  voids: Set<string>;
+  /** Real kick-off of every event the scoreboard lists, by event id. */
+  starts: Map<string, number>;
+}>;
+export function sweep(
+  store: SyncStore,
+  options?: { now?: number; fetch?: typeof fetch; maxGroups?: number; push?: PushConfig | null },
+): Promise<SweepResult>;

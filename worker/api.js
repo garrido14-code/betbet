@@ -1,0 +1,1459 @@
+/**
+ * API for the BetBet website and app.
+ *
+ * Every participant registers with a name, a unique nickname and a 4–6 digit
+ * PIN; nickname + PIN is the login. The server keeps the synced bank exactly as
+ * the app exports it, plus the profile and the XP it derives from that bank for
+ * the ranking. No email, no redirects, no third-party cookies — which is what
+ * keeps it working inside the Android WebView.
+ */
+
+import { notifySettled } from './push.js';
+
+/** Ceiling for the synced backup and, with a little slack for the wrapper, for
+ *  the whole request body. A backup of ~1000 bets fits; anything larger is
+ *  refused before it is parsed, so a hostile client cannot make us buffer it. */
+const MAX_PAYLOAD = 256 * 1024;
+const MAX_BODY = MAX_PAYLOAD + 4 * 1024;
+const MAX_BETS = 5000;
+
+/** How long after kick-off a match may still be missing a final score. */
+const MATCH_ENDED_AFTER_MS = 150 * 60 * 1000;
+
+/**
+ * A match that never shows up in its scoreboard — postponed, cancelled, moved
+ * to another date — has no result to wait for. Once this long has passed since
+ * kick-off the referee annuls its legs, so a bet cannot stay open forever.
+ */
+const MATCH_VOID_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A leg with no result this long after kick-off is annulled: a day ESPN keeps
+ * failing on would otherwise hold a sweep slot forever. Annulled, never scored.
+ */
+const MATCH_EXPIRE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** ESPN slugs by the three-letter code a bet leg carries. */
+const LEAGUE_SLUGS = {
+  ING: 'eng.1',
+  ESP: 'esp.1',
+  ITA: 'ita.1',
+  ALE: 'ger.1',
+  FRA: 'fra.1',
+  POR: 'por.1',
+  HOL: 'ned.1',
+  BEL: 'bel.1',
+  TUR: 'tur.1',
+  ESC: 'sco.1',
+  GRE: 'gre.1',
+  AUT: 'aut.1',
+  SUI: 'sui.1',
+  UCL: 'uefa.champions',
+  UEL: 'uefa.europa',
+  UECL: 'uefa.europa.conf',
+  UNL: 'uefa.nations',
+  EUQ: 'uefa.euroq',
+  WCQ: 'fifa.worldq.uefa',
+};
+
+const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+
+/** Ceilings for one sweep, so a single run cannot hammer ESPN or D1. */
+const SWEEP = { groups: 8, legs: 400, delivered: 300, keepSettledMs: 30 * 24 * 60 * 60 * 1000 };
+
+/** XP a ticket carries once the referee closes it: 10 for the ticket, 25 more if every leg won. */
+const TICKET_XP = { closed: 10, won: 25 };
+
+/** A bet already settled on the device is still indexed this long, so the referee can decide it. */
+const SETTLED_INDEX_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * How long after the real kick-off a leg may still reach the server and count: a
+ * match lasts over 90 minutes, so an hour of slack keeps a real offline bet
+ * alive without letting a final score be copied in.
+ */
+const LATE_LEG_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a market won with this final score.
+ *
+ * The client settles its own bets, so this must stay identical to wins() in
+ * src/lib/wallet.ts — a test compares both across every market and score.
+ */
+export function wins(market, gh, ga) {
+  switch (market) {
+    case 'home':
+      return gh > ga;
+    case 'draw':
+      return gh === ga;
+    case 'away':
+      return ga > gh;
+    case 'over25':
+      return gh + ga >= 3;
+    case 'under25':
+      return gh + ga <= 2;
+    case 'btts':
+      return gh > 0 && ga > 0;
+    case 'bttsNo':
+      return gh === 0 || ga === 0;
+    case 'dc1x':
+      return gh >= ga;
+    case 'dcx2':
+      return ga >= gh;
+    case 'dc12':
+      return gh !== ga;
+    case 'hcpHome':
+      return gh - ga >= 2;
+    case 'hcpAway':
+      return gh - ga <= 1;
+    case 'homeOver15':
+      return gh >= 2;
+    case 'awayOver15':
+      return ga >= 2;
+    default:
+      return false;
+  }
+}
+
+/** One nickname and one PIN, shared by register and login. */
+const NICKNAME = /^[A-Za-z0-9_.-]{3,16}$/;
+const PIN_CODE = /^[0-9]{4,6}$/;
+
+/**
+ * Per-IP attempt budgets. Registration is rare, so ten an hour still covers a
+ * household; login is limited harder because a PIN is only 10^4–10^6 wide.
+ */
+const RATE = {
+  register: { limit: 10, windowMs: 60 * 60 * 1000 },
+  login: { limit: 20, windowMs: 10 * 60 * 1000 },
+};
+
+/**
+ * PBKDF2 cost for the PIN. Deliberately modest: a hosted Worker has a tight CPU
+ * budget per request, so the throttling below — not a slow hash — is what stops
+ * someone from walking 10^4 PINs through the login route.
+ */
+const PIN_ITERATIONS = 10000;
+const PIN_SALT_BYTES = 16;
+const PIN_BYTES = 32;
+
+const INVALID = Symbol('invalid');
+
+const JSON_HEADERS = {
+  'content-type': 'application/json; charset=utf-8',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+};
+
+function randomToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function sha256(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return hex(digest);
+}
+
+function hex(bytes) {
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hashPin(pin, saltHex) {
+  const salt = new Uint8Array(saltHex.match(/../g).map((pair) => parseInt(pair, 16)));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PIN_ITERATIONS },
+    key,
+    PIN_BYTES * 8,
+  );
+  return hex(bits);
+}
+
+/**
+ * Only the app itself may talk to this API from another origin. The website is
+ * same-origin, so it never needs CORS; the Android shell lives on app.pulso.local.
+ */
+function allowedOrigin(origin) {
+  if (!origin) return null;
+  if (origin === 'https://app.pulso.local') return origin;
+  if (/^https:\/\/[a-z0-9-]+\.freebuff\.site$/.test(origin)) return origin;
+  return null;
+}
+
+function respond(status, body, origin, extra) {
+  const headers = { ...JSON_HEADERS, ...extra };
+  const allow = allowedOrigin(origin);
+  if (allow) {
+    headers['access-control-allow-origin'] = allow;
+    headers.vary = 'origin';
+  }
+  return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
+}
+
+/**
+ * The bucket key is the hashed client address, never the address itself: the
+ * counters are a security measure, not something worth keeping about a player.
+ */
+function bucketOf(request, name) {
+  const ip = request.headers.get('cf-connecting-ip') ?? 'local';
+  return sha256(`${name}:${ip}`).then((hash) => `${name}:${hash.slice(0, 16)}`);
+}
+
+/** Returns a 429 response when this address has spent its budget, else null. */
+async function throttled(request, store, origin, name) {
+  const rule = RATE[name];
+  const now = Date.now();
+  const state = await store.bumpAttempt(await bucketOf(request, name), rule.windowMs, now);
+  if (state.count <= rule.limit) return null;
+  const retryAfter = Math.max(1, Math.ceil((state.expiresAt - now) / 1000));
+  return respond(429, { error: 'Demasiadas tentativas. Tenta mais tarde.' }, origin, { 'retry-after': String(retryAfter) });
+}
+
+function oversize(value) {
+  return typeof value === 'string' && value.length > MAX_PAYLOAD;
+}
+
+/** The stored payload must at least look like a BetBet backup. */
+function payloadOf(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PAYLOAD) return INVALID;
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return INVALID;
+  }
+  const wallet = parsed?.wallet;
+  if (!parsed || typeof parsed !== 'object' || parsed.app !== 'betbet') return INVALID;
+  if (!wallet || typeof wallet !== 'object') return INVALID;
+  if (typeof wallet.balance !== 'number' || !isFinite(wallet.balance) || wallet.balance < 0) return INVALID;
+  if (!Array.isArray(wallet.bets) || wallet.bets.length > MAX_BETS) return INVALID;
+  return value;
+}
+
+/**
+ * The legs a backup reports, which is what the referee owns: the set it holds is
+ * whatever the client last uploaded. Every bet is indexed, pending or already
+ * settled on the device, so a ticket the app closed itself can still be decided
+ * — and scored — on the server. Anything that does not look like a leg is
+ * skipped, never guessed.
+ */
+export function indexedLegs(payload, now = Date.now()) {
+  if (typeof payload !== 'string' || payload.length === 0) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return [];
+  }
+  const bets = parsed?.wallet?.bets;
+  if (!Array.isArray(bets)) return [];
+
+  const out = [];
+  for (const bet of bets) {
+    if (!bet || typeof bet.id !== 'string' || !Array.isArray(bet.legs)) continue;
+    if (bet.status !== 'pending' && !(Number(bet.settledAt) >= now - SETTLED_INDEX_MS)) continue;
+    for (const leg of bet.legs) {
+      if (!leg || typeof leg.matchId !== 'string' || typeof leg.market !== 'string') continue;
+      const kickoff = Date.parse(leg.kickoff);
+      if (!Number.isFinite(kickoff)) continue;
+      const league =
+        typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0 ? leg.leagueSlug : LEAGUE_SLUGS[leg.league];
+      if (!league) continue;
+      out.push({
+        betId: bet.id,
+        matchId: leg.matchId,
+        league,
+        market: leg.market,
+        kickoff,
+        day: new Date(kickoff).toISOString().slice(0, 10),
+      });
+      if (out.length >= MAX_BETS) return out;
+    }
+  }
+  return out;
+}
+
+async function readJson(request) {
+  const declared = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_BODY) return { tooLarge: true, value: null };
+  const text = await request.text();
+  if (text.length > MAX_BODY) return { tooLarge: true, value: null };
+  try {
+    return { tooLarge: false, value: JSON.parse(text) };
+  } catch {
+    return { tooLarge: false, value: null };
+  }
+}
+
+async function auth(request, store) {
+  const header = request.headers.get('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (token.length === 0 || token.length > 128) return null;
+  return store.accountByToken(await sha256(token));
+}
+
+/** The public shape of a player: the profile and the ranking numbers. */
+function playerOf(row) {
+  return {
+    name: row.name ?? '',
+    nickname: row.nickname ?? '',
+    xp: Number(row.xp) || 0,
+    wins: Number(row.wins) || 0,
+    settled: Number(row.settled) || 0,
+  };
+}
+
+/** Name, nickname and PIN, refused rather than quietly repaired. */
+function profileOf(body) {
+  const name = typeof body?.name === 'string' ? body.name.trim().replace(/\s+/g, ' ') : '';
+  const nickname = typeof body?.nickname === 'string' ? body.nickname.trim() : '';
+  const pin = typeof body?.pin === 'string' ? body.pin.trim() : '';
+  if (!/^[\p{L}][\p{L}\p{M} .'-]{1,23}$/u.test(name)) {
+    return { error: 'Nome: 2 a 24 letras' };
+  }
+  if (!NICKNAME.test(nickname)) return { error: 'Nickname: 3 a 16 letras, números, . _ -' };
+  if (!PIN_CODE.test(pin)) return { error: 'PIN: 4 a 6 dígitos' };
+  return { name, nickname, nicknameKey: nickname.toLowerCase(), pin };
+}
+
+/**
+ * XP a ticket is worth once the referee closes it: 10 for the ticket, 25 more
+ * when every leg won. Nothing here reads the bank the device uploads, so a
+ * hand-edited backup cannot buy ranking points.
+ */
+export function ticketScore(statuses) {
+  if (!Array.isArray(statuses) || statuses.length === 0) return { xp: 0, wins: 0, settled: 0 };
+  const won = statuses.every((status) => status === 'won');
+  return { xp: TICKET_XP.closed + (won ? TICKET_XP.won : 0), wins: won ? 1 : 0, settled: 1 };
+}
+
+async function register(request, store, origin) {
+  const limited = await throttled(request, store, origin, 'register');
+  if (limited) return limited;
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Banca demasiado grande' }, origin);
+  const profile = profileOf(body.value);
+  if (profile.error) return respond(400, { error: profile.error }, origin);
+
+  const raw = body.value.payload;
+  if (oversize(raw)) return respond(413, { error: 'Banca demasiado grande' }, origin);
+  const payload = raw == null ? null : payloadOf(raw);
+  if (payload === INVALID) return respond(400, { error: 'Banca inválida' }, origin);
+
+  const token = randomToken();
+  const salt = hex(crypto.getRandomValues(new Uint8Array(PIN_SALT_BYTES)));
+  const now = Date.now();
+  // One row serves both the store and the reply, so the two cannot drift.
+  const player = {
+    id: crypto.randomUUID(),
+    name: profile.name,
+    nickname: profile.nickname,
+    nicknameKey: profile.nicknameKey,
+    payload,
+    revision: payload ? 1 : 0,
+    updatedAt: now,
+    // The ranking starts empty: XP only comes from tickets the referee closes.
+    xp: 0,
+    wins: 0,
+    settled: 0,
+  };
+
+  const created = await store.createPlayer({
+    ...player,
+    tokenHash: await sha256(token),
+    pinHash: await hashPin(profile.pin, salt),
+    pinSalt: salt,
+    createdAt: now,
+  });
+  if (!created) return respond(409, { error: 'Esse nickname já está a ser usado' }, origin);
+
+  return respond(
+    201,
+    { accountId: player.id, token, revision: player.revision, updatedAt: now, player: playerOf(player) },
+    origin,
+  );
+}
+
+async function login(request, store, origin) {
+  const limited = await throttled(request, store, origin, 'login');
+  if (limited) return limited;
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
+  const nickname = typeof body.value?.nickname === 'string' ? body.value.nickname.trim() : '';
+  const pin = typeof body.value?.pin === 'string' ? body.value.pin.trim() : '';
+  const refused = respond(401, { error: 'Nickname ou PIN errados' }, origin);
+  if (!NICKNAME.test(nickname) || !PIN_CODE.test(pin)) return refused;
+
+  const player = await store.playerByNickname(nickname.toLowerCase());
+  // Hash even for an unknown nickname, so a wrong name costs what a wrong PIN does.
+  const salt = player?.pinSalt ?? '00'.repeat(PIN_SALT_BYTES);
+  const given = await hashPin(pin, salt);
+  if (!player || !player.pinHash || !sameSecret(given, player.pinHash)) return refused;
+
+  const token = randomToken();
+  await store.addToken(await sha256(token), player.id);
+  return respond(
+    200,
+    {
+      accountId: player.id,
+      token,
+      revision: player.revision,
+      updatedAt: player.updatedAt,
+      payload: player.payload,
+      player: playerOf(player),
+    },
+    origin,
+  );
+}
+
+/** The whole ladder plus this player's row, so the screen never guesses a rank. */
+async function leaderboard(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  const players = await store.leaderboard(100);
+  const rows = players.map((row, index) => ({
+    rank: index + 1,
+    ...playerOf(row),
+    you: row.id === account.id,
+  }));
+  return respond(
+    200,
+    {
+      players: rows,
+      you: rows.find((row) => row.you) ?? null,
+      total: await store.playerCount(),
+    },
+    origin,
+  );
+}
+
+async function pull(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  return respond(
+    200,
+    { revision: account.revision, updatedAt: account.updatedAt, payload: account.payload },
+    origin,
+  );
+}
+
+async function push(request, store, origin, options) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Backup demasiado grande' }, origin);
+  if (!body.value || typeof body.value !== 'object') return respond(400, { error: 'Pedido inválido' }, origin);
+
+  if (oversize(body.value.payload)) return respond(413, { error: 'Backup demasiado grande' }, origin);
+  const payload = payloadOf(body.value.payload);
+  if (payload === INVALID) return respond(400, { error: 'Banca inválida' }, origin);
+
+  const base = body.value.baseRevision;  if (!Number.isInteger(base) || base < 0) return respond(400, { error: 'Revisão inválida' }, origin);
+
+  const now = Date.now();
+
+  // Indexing writes a row per leg, so it only happens when that set actually
+  // changed: most syncs upload the very same bets.
+  const legs = indexedLegs(payload, now);
+  const fingerprint =
+    legs.length === 0
+      ? ''
+      : await sha256(
+          legs
+            .map((leg) => `${leg.betId}|${leg.matchId}|${leg.league}|${leg.market}|${leg.kickoff}`)
+            .sort()
+            .join('\n'),
+        );
+  const changed = (account.legFingerprint ?? null) !== fingerprint;
+
+  if (!(await store.replacePayload(account.id, payload, base, now))) {
+    const latest = await store.accountById(account.id);
+    return respond(
+      409,
+      {
+        error: 'Outro dispositivo escreveu entretanto',
+        revision: latest?.revision ?? 0,
+        updatedAt: latest?.updatedAt ?? 0,
+        payload: latest?.payload ?? null,
+      },
+      origin,
+    );
+  }
+  // Refereeing must never fail the sync itself: if the index cannot be written
+  // the client keeps settling on its own and the next push tries again.
+  if (changed) {
+    try {
+      await store.syncLegs(account.id, legs, now);
+      await store.setLegFingerprint(account.id, fingerprint);
+      options.afterPush?.();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // The ranking is never read from the payload: it moves only when the sweep
+  // closes a ticket. The reply carries the current score so the app can show it.
+  return respond(200, { revision: base + 1, updatedAt: now, player: playerOf(account) }, origin);
+}
+
+/** Settled legs this device has not applied yet, oldest first. */
+async function settlements(request, store, origin, options) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  // Someone is looking at results right now, so this is the referee's moment:
+  // it runs before the reply, inside a deadline, and only for a signed-in
+  // player. A failure here still leaves a useful panel, so it is swallowed.
+  try {
+    await options.beforeSettlements?.();
+  } catch {
+    /* the legs already decided are still worth returning */
+  }
+
+  const raw = Number(new URL(request.url).searchParams.get('after'));
+  const after = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  const legs = await store.settledLegs(account.id, after, SWEEP.delivered);
+  const cursor = legs.reduce((max, leg) => Math.max(max, leg.settledAt), after);
+  return respond(200, { legs, cursor }, origin);
+}
+
+/** Constant-time comparison for the sweep token. */
+function sameSecret(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * The token that authorises a sweep: a bearer header, an `x-admin-token`
+ * header, or `?token=` for schedulers that cannot send headers.
+ */
+function adminTokenOf(request) {
+  const bearer = request.headers.get('authorization') ?? '';
+  if (bearer.startsWith('Bearer ')) return bearer.slice(7).trim();
+  const direct = (request.headers.get('x-admin-token') ?? '').trim();
+  if (direct.length > 0) return direct;
+  return (new URL(request.url).searchParams.get('token') ?? '').trim();
+}
+
+/** Whether this request carries the token the environment expects. */
+function adminAuthorised(request, options) {
+  const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
+  const given = adminTokenOf(request);
+  return expected.length > 0 && given.length > 0 && sameSecret(given, expected);
+}
+
+/**
+ * Sweep for an external scheduler, since this host runs no cron. Safe to call
+ * as often as wanted: every leg write is a compare-and-set on `pending`.
+ */
+async function adminSettle(request, store, origin, options) {
+  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  const result = await sweep(store, { now: Date.now(), push: options.push });
+  return respond(200, { ok: true, ...result }, origin);
+}
+
+/**
+ * Removes one player by nickname, for cleaning up test accounts. Authorised by
+ * the same ADMIN_TOKEN as the sweep, and gone from the ranking immediately.
+ */
+async function adminDeletePlayer(request, store, origin, options) {
+  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
+  const nickname = typeof body.value?.nickname === 'string' ? body.value.nickname.trim() : '';
+  if (!nickname) return respond(400, { error: 'Falta o nickname' }, origin);
+
+  const player = await store.playerByNickname(nickname.toLowerCase());
+  if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
+  await store.deleteAccount(player.id);
+  return respond(200, { ok: true, nickname: player.nickname }, origin);
+}
+
+/**
+ * Deletes the caller's account and everything attached to it: every device
+ * token and the bank itself. Any device can do this for the account it is
+ * signed in to; nobody can delete someone else's.
+ */
+/**
+ * A push subscription is an endpoint plus the two keys the browser generated.
+ * Anything that does not look like one is refused, never stored: the endpoint is
+ * the only address the referee will ever POST a result to.
+ */
+/**
+ * The push services browsers actually use. The endpoint is a URL the Worker
+ * POSTs to, so it is an allowlist and never "whatever the client sent":
+ * otherwise the API would be a way to make the site fetch anyone's URL.
+ */
+const PUSH_HOSTS = [
+  'fcm.googleapis.com',
+  'push.services.mozilla.com',
+  'push.apple.com',
+  'notify.windows.com',
+  'wns.windows.com',
+];
+
+function pushEndpointAllowed(endpoint) {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:') return false;
+    return PUSH_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
+  } catch {
+    return false;
+  }
+}
+
+function subscriptionOf(value) {
+  const endpoint = typeof value?.endpoint === 'string' ? value.endpoint.trim() : '';
+  const p256dh = typeof value?.keys?.p256dh === 'string' ? value.keys.p256dh.trim() : '';
+  const auth = typeof value?.keys?.auth === 'string' ? value.keys.auth.trim() : '';
+  if (!pushEndpointAllowed(endpoint)) return null;
+  if (!/^[A-Za-z0-9_-]{80,200}$/.test(p256dh)) return null;
+  if (!/^[A-Za-z0-9_-]{20,40}$/.test(auth)) return null;
+  return { endpoint, p256dh, auth };
+}
+
+/** The VAPID public key the browser subscribes with; public on purpose. */
+/**
+ * The heartbeat an external scheduler pings when nobody has the app open.
+ * Public on purpose: a cron service has no way to keep `ADMIN_TOKEN` secret,
+ * and the sweep is throttled to the same window the app itself uses, so there
+ * is nothing to abuse and nothing to configure but the URL.
+ */
+async function tick(origin, options) {
+  let swept = null;
+  try {
+    swept = (await options.tick?.()) ?? null;
+  } catch {
+    /* the site is alive even when the sweep failed */
+  }
+  return respond(200, { ok: true, sweep: swept }, origin);
+}
+
+async function pushSubscribe(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
+  const subscription = subscriptionOf(body.value?.subscription ?? body.value);
+  if (!subscription) return respond(400, { error: 'Subscrição inválida' }, origin);
+
+  await store.savePushSub(account.id, subscription, Date.now());
+  return respond(201, { ok: true }, origin);
+}
+
+async function pushUnsubscribe(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  const fromQuery = new URL(request.url).searchParams.get('endpoint') ?? '';
+  const body = await readJson(request);
+  const endpoint = fromQuery || (typeof body.value?.endpoint === 'string' ? body.value.endpoint : '');
+  if (!endpoint) return respond(400, { error: 'Falta o endpoint' }, origin);
+
+  await store.deletePushSub(endpoint.trim(), account.id);
+  return respond(204, undefined, origin);
+}
+
+/** Read-only proof that the scheduled sweep runs: last run and what it did. */
+async function heartbeat(store, origin) {
+  const last = await store.lastSweep();
+  return respond(
+    200,
+    {
+      lastSweepAt: last?.at ?? null,
+      lastSweepIso: last ? new Date(last.at).toISOString() : null,
+      lastSweep: last?.detail ?? null,
+      now: Date.now(),
+    },
+    origin,
+  );
+}
+
+async function deleteAccount(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  await store.deleteAccount(account.id);
+  return respond(204, undefined, origin);
+}
+
+/** Routes `/api/*`; anything else is not this API's business. */
+export async function handleApi(request, store, options = {}) {
+  const origin = request.headers.get('origin');
+  const path = new URL(request.url).pathname.replace(/^\/api/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  if (method === 'OPTIONS') {
+    const allow = allowedOrigin(origin);
+    if (!allow) return new Response(null, { status: 403 });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'access-control-allow-origin': allow,
+        'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+        'access-control-allow-headers': 'authorization,content-type',
+        'access-control-max-age': '86400',
+        vary: 'origin',
+      },
+    });
+  }
+
+  if (method === 'POST' && path === '/register') return register(request, store, origin);
+  if (method === 'POST' && path === '/login') return login(request, store, origin);
+  if (method === 'GET' && path === '/leaderboard') return leaderboard(request, store, origin);
+  if (method === 'GET' && path === '/sync') return pull(request, store, origin);
+  if (method === 'PUT' && path === '/sync') return push(request, store, origin, options);
+  if (method === 'GET' && path === '/settlements') return settlements(request, store, origin, options);
+  if (method === 'GET' && path === '/push/key') return respond(200, { key: options.push?.publicKey ?? '' }, origin);
+  if (method === 'POST' && path === '/push') return pushSubscribe(request, store, origin);
+  if (method === 'DELETE' && path === '/push') return pushUnsubscribe(request, store, origin);
+  if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);
+  if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
+  if (method === 'GET' && path === '/tick') return tick(origin, options);
+  if (method === 'POST' && path === '/admin/player/delete') {
+    return adminDeletePlayer(request, store, origin, options);
+  }
+  if (method === 'DELETE' && path === '/account') return deleteAccount(request, store, origin);
+  return respond(404, { error: 'Rota desconhecida' }, origin);
+}
+
+/** In-memory store: the Vite dev server and the tests use it. */
+export function memoryStore() {
+  const accounts = new Map();
+  const tokens = new Map();
+      const attempts = new Map();
+    const legs = new Map();
+    const scored = new Map();
+    const pushSubs = new Map();
+    let sweepState = null;
+  const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
+  const betKey = (accountId, betId) => `${accountId}|${betId}`;
+
+  return {
+    async ready() {},
+    async createPlayer(row) {
+      for (const other of accounts.values()) {
+        if (other.nicknameKey === row.nicknameKey) return false;
+      }
+      accounts.set(row.id, { ...row });
+      tokens.set(row.tokenHash, row.id);
+      return true;
+    },
+    async playerByNickname(nicknameKey) {
+      for (const row of accounts.values()) if (row.nicknameKey === nicknameKey) return row;
+      return null;
+    },
+    async addScore(id, { xp, wins, settled }) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, {
+        ...row,
+        xp: (Number(row.xp) || 0) + xp,
+        wins: (Number(row.wins) || 0) + wins,
+        settled: (Number(row.settled) || 0) + settled,
+      });
+    },
+    async leaderboard(limit) {
+      return [...accounts.values()]
+        .filter((row) => typeof row.nickname === 'string')
+        .sort(
+          (a, b) =>
+            (b.xp ?? 0) - (a.xp ?? 0) ||
+            (b.wins ?? 0) - (a.wins ?? 0) ||
+            String(a.nickname).localeCompare(String(b.nickname)),
+        )
+        .slice(0, limit);
+    },
+    async playerCount() {
+      return [...accounts.values()].filter((row) => typeof row.nickname === 'string').length;
+    },
+    async setLegFingerprint(id, fingerprint) {
+      const row = accounts.get(id);
+      if (row) accounts.set(id, { ...row, legFingerprint: fingerprint });
+    },
+    async accountByToken(tokenHash) {
+      const id = tokens.get(tokenHash);
+      return id ? accounts.get(id) ?? null : null;
+    },
+    async accountById(id) {
+      return accounts.get(id) ?? null;
+    },
+    async addToken(tokenHash, accountId) {
+      tokens.set(tokenHash, accountId);
+    },
+    async replacePayload(id, payload, baseRevision, updatedAt) {
+      const row = accounts.get(id);
+      if (!row || row.revision !== baseRevision) return false;
+      accounts.set(id, { ...row, payload, revision: baseRevision + 1, updatedAt });
+      return true;
+    },
+    async bumpAttempt(bucket, windowMs, now) {
+      const row = attempts.get(bucket);
+      const fresh = !row || row.expiresAt <= now;
+      const next = { count: fresh ? 1 : row.count + 1, expiresAt: fresh ? now + windowMs : row.expiresAt };
+      attempts.set(bucket, next);
+      return next;
+    },
+    async deleteAccount(id) {
+      accounts.delete(id);
+      for (const [hash, owner] of tokens) if (owner === id) tokens.delete(hash);
+      for (const [key, leg] of legs) if (leg.accountId === id) legs.delete(key);
+      for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
+      for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
+    },
+    async savePushSub(accountId, sub, now) {
+      pushSubs.set(sub.endpoint, { ...sub, accountId, createdAt: now });
+    },
+    async pushSubsFor(accountId) {
+      return [...pushSubs.values()]
+        .filter((row) => row.accountId === accountId)
+        .slice(0, 10)
+        .map(({ endpoint, p256dh, auth }) => ({ endpoint, p256dh, auth }));
+    },
+    async deletePushSub(endpoint, accountId) {
+      const row = pushSubs.get(endpoint);
+      if (row && row.accountId === accountId) pushSubs.delete(endpoint);
+    },
+    async markSweep(at, detail) {
+      sweepState = { at, detail };
+    },
+    async lastSweep() {
+      return sweepState;
+    },
+    // Legs are only ever added: the row keeps the moment it first arrived, which
+    // is what the ranking later compares with the real kick-off.
+    async syncLegs(accountId, indexed, now) {
+      for (const leg of indexed.slice(0, SWEEP.legs)) {
+        const key = legKey(accountId, leg.betId, leg.matchId);
+        if (!legs.has(key)) {
+          legs.set(key, { accountId, ...leg, status: 'pending', score: null, settledAt: null, indexedAt: now });
+        }
+      }
+    },
+    async dueLegGroups(cutoff, limit) {
+      const groups = new Map();
+      for (const leg of legs.values()) {
+        if (leg.status !== 'pending' || leg.kickoff > cutoff) continue;
+        const key = `${leg.league}|${leg.day}`;
+        const group = groups.get(key) ?? { league: leg.league, day: leg.day, first: leg.kickoff };
+        group.first = Math.min(group.first, leg.kickoff);
+        groups.set(key, group);
+      }
+      return [...groups.values()]
+        .sort((a, b) => a.first - b.first)
+        .slice(0, limit)
+        .map(({ league, day }) => ({ league, day }));
+    },
+    async pendingLegsFor(league, day, cutoff, limit) {
+      return [...legs.values()]
+        .filter((leg) => leg.status === 'pending' && leg.league === league && leg.day === day && leg.kickoff <= cutoff)
+        .slice(0, limit)
+        .map(({ accountId, betId, matchId, market, kickoff, indexedAt }) => ({
+          accountId,
+          betId,
+          matchId,
+          market,
+          kickoff,
+          indexedAt: indexedAt ?? 0,
+        }));
+    },
+    async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff }) {
+      const leg = legs.get(legKey(accountId, betId, matchId));
+      if (!leg || leg.status !== 'pending') return false;
+      legs.set(legKey(accountId, betId, matchId), { ...leg, status, score, settledAt: now, realKickoff });
+      return true;
+    },
+    async expireLegs(cutoff, now) {
+      const expired = [];
+      for (const [key, leg] of legs) {
+        if (leg.status !== 'pending' || leg.kickoff > cutoff) continue;
+        legs.set(key, { ...leg, status: 'void', score: null, settledAt: now, realKickoff: null });
+        expired.push({ accountId: leg.accountId, betId: leg.betId });
+      }
+      return expired;
+    },
+    async legsOfBet(accountId, betId) {
+      return [...legs.values()]
+        .filter((leg) => leg.accountId === accountId && leg.betId === betId)
+        .map((leg) => ({ status: leg.status, realKickoff: leg.realKickoff ?? null, indexedAt: leg.indexedAt ?? 0 }));
+    },
+    async claimTicket(accountId, betId, now) {
+      const key = betKey(accountId, betId);
+      if (scored.has(key)) return false;
+      for (const leg of legs.values()) {
+        if (leg.accountId === accountId && leg.betId === betId && leg.status === 'pending') return false;
+      }
+      scored.set(key, now);
+      return true;
+    },
+    async settledLegs(accountId, after, limit) {
+      return [...legs.values()]
+        .filter((leg) => leg.accountId === accountId && leg.status !== 'pending' && (leg.settledAt ?? 0) > after)
+        .sort((a, b) => (a.settledAt ?? 0) - (b.settledAt ?? 0))
+        .slice(0, limit)
+        .map((leg) => ({
+          betId: leg.betId,
+          matchId: leg.matchId,
+          status: leg.status,
+          score: leg.score,
+          settledAt: leg.settledAt,
+        }));
+    },
+    async pruneLegs(cutoff) {
+      for (const [key, leg] of legs) {
+        if (leg.status !== 'pending' && (leg.settledAt ?? 0) <= cutoff) legs.delete(key);
+      }
+    },
+  };
+}
+
+const SCHEMA = [
+  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, created_at INTEGER)',
+  'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, PRIMARY KEY (account_id, bet_id, match_id))',
+  'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
+  'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
+  'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
+  'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
+];
+
+/** Columns added after accounts existed, so a deployed database keeps its rows. */
+const COLUMNS = [
+  'leg_fingerprint TEXT',
+  'name TEXT',
+  'nickname TEXT',
+  'nickname_key TEXT',
+  'pin_hash TEXT',
+  'pin_salt TEXT',
+  'xp INTEGER NOT NULL DEFAULT 0',
+  'wins INTEGER NOT NULL DEFAULT 0',
+  'settled INTEGER NOT NULL DEFAULT 0',
+  'created_at INTEGER',
+];
+
+/** Columns the leg table gained after it existed, for the same reason. */
+const LEG_COLUMNS = ['indexed_at INTEGER NOT NULL DEFAULT 0', 'real_kickoff INTEGER'];
+
+const PLAYER_COLUMNS =
+  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled';
+
+/** D1 store used by the deployed Worker; the schema is created on first use. */
+export function d1Store(db) {
+  let ready = null;
+  let bumps = 0;
+  const ensure = () => {
+    if (!ready) {
+      ready = db
+        .batch(SCHEMA.map((sql) => db.prepare(sql)))
+        .then(async () => {
+          // SQLite cannot "ADD COLUMN IF NOT EXISTS": on a database that already
+          // has the column this statement fails, which is the expected case.
+          for (const column of COLUMNS) {
+            await db
+              .prepare(`ALTER TABLE accounts ADD COLUMN ${column}`)
+              .run()
+              .catch(() => undefined);
+          }
+          for (const column of LEG_COLUMNS) {
+            await db
+              .prepare(`ALTER TABLE bet_legs ADD COLUMN ${column}`)
+              .run()
+              .catch(() => undefined);
+          }
+          // The old `late` flag became indexed_at + real_kickoff: drop the leftover.
+          await db
+            .prepare('ALTER TABLE bet_legs DROP COLUMN late')
+            .run()
+            .catch(() => undefined);
+          await db
+            .prepare(
+              'CREATE UNIQUE INDEX IF NOT EXISTS accounts_nickname ON accounts (nickname_key) WHERE nickname_key IS NOT NULL',
+            )
+            .run();
+          // Never trust those failures: prove every column is usable before this
+          // store serves anything, or register/login would fail with a 500.
+          await db
+            .prepare(
+              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled FROM accounts LIMIT 1',
+            )
+            .all();
+          await db.prepare('SELECT indexed_at, real_kickoff FROM bet_legs LIMIT 1').all();
+        })
+        .catch((error) => {
+          ready = null;
+          throw error;
+        });
+    }
+    return ready;
+  };
+
+  return {
+    ready: ensure,
+    async createPlayer(row) {
+      await ensure();
+      const result = await db
+        .prepare(
+          `INSERT OR IGNORE INTO accounts
+             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          row.id,
+          row.payload,
+          row.revision,
+          row.updatedAt,
+          row.name,
+          row.nickname,
+          row.nicknameKey,
+          row.pinHash,
+          row.pinSalt,
+          row.xp,
+          row.wins,
+          row.settled,
+          row.createdAt,
+        )
+        .run();
+      if ((result?.meta?.changes ?? 0) === 0) return false;
+      await db.prepare('INSERT INTO tokens (token_hash, account_id) VALUES (?, ?)').bind(row.tokenHash, row.id).run();
+      return true;
+    },
+    async playerByNickname(nicknameKey) {
+      await ensure();
+      const row = await db
+        .prepare(`SELECT ${PLAYER_COLUMNS} FROM accounts WHERE nickname_key = ?`)
+        .bind(nicknameKey)
+        .first();
+      return row ?? null;
+    },
+    async addScore(id, { xp, wins, settled }) {
+      await ensure();
+      await db
+        .prepare('UPDATE accounts SET xp = xp + ?, wins = wins + ?, settled = settled + ? WHERE id = ?')
+        .bind(xp, wins, settled, id)
+        .run();
+    },
+    async leaderboard(limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          `SELECT id, name, nickname, xp, wins, settled FROM accounts
+           WHERE nickname IS NOT NULL
+           ORDER BY xp DESC, wins DESC, nickname ASC LIMIT ?`,
+        )
+        .bind(limit)
+        .all();
+      return rows?.results ?? [];
+    },
+    async playerCount() {
+      await ensure();
+      const row = await db.prepare('SELECT COUNT(*) AS n FROM accounts WHERE nickname IS NOT NULL').first();
+      return Number(row?.n) || 0;
+    },
+    async accountByToken(tokenHash) {
+      await ensure();
+      const row = await db
+        .prepare(
+          `SELECT a.${PLAYER_COLUMNS.split(', ').join(', a.')} FROM tokens t JOIN accounts a ON a.id = t.account_id WHERE t.token_hash = ?`,
+        )
+        .bind(tokenHash)
+        .first();
+      return row ?? null;
+    },
+    async accountById(id) {
+      await ensure();
+      const row = await db.prepare(`SELECT ${PLAYER_COLUMNS} FROM accounts WHERE id = ?`).bind(id).first();
+      return row ?? null;
+    },
+    async addToken(tokenHash, accountId) {
+      await ensure();
+      await db.prepare('INSERT INTO tokens (token_hash, account_id) VALUES (?, ?)').bind(tokenHash, accountId).run();
+    },
+    async replacePayload(id, payload, baseRevision, updatedAt) {
+      await ensure();
+      const result = await db
+        .prepare('UPDATE accounts SET payload = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?')
+        .bind(payload, updatedAt, id, baseRevision)
+        .run();
+      return (result?.meta?.changes ?? 0) > 0;
+    },
+    async setLegFingerprint(id, fingerprint) {
+      await ensure();
+      await db.prepare('UPDATE accounts SET leg_fingerprint = ? WHERE id = ?').bind(fingerprint, id).run();
+    },
+    async bumpAttempt(bucket, windowMs, now) {
+      await ensure();
+      const expiresAt = now + windowMs;
+      const row = await db
+        .prepare(
+          `INSERT INTO attempts (bucket, count, expires_at) VALUES (?, 1, ?)
+           ON CONFLICT(bucket) DO UPDATE SET
+             count = CASE WHEN attempts.expires_at <= ? THEN 1 ELSE attempts.count + 1 END,
+             expires_at = CASE WHEN attempts.expires_at <= ? THEN ? ELSE attempts.expires_at END
+           RETURNING count, expires_at`,
+        )
+        .bind(bucket, expiresAt, now, now, expiresAt)
+        .first();
+      // Expired buckets are only interesting to nobody; sweep them now and then
+      // so the table does not keep a row per address forever.
+      bumps += 1;
+      if (bumps % 500 === 0) await db.prepare('DELETE FROM attempts WHERE expires_at <= ?').bind(now).run();
+      return { count: row?.count ?? 1, expiresAt: row?.expires_at ?? expiresAt };
+    },
+    async deleteAccount(id) {
+      await ensure();
+      await db.batch([
+        db.prepare('DELETE FROM bet_legs WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
+      ]);
+    },
+    async savePushSub(accountId, sub, now) {
+      await ensure();
+      await db
+        .prepare(
+          'INSERT INTO push_subs (endpoint, account_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)\n           ON CONFLICT(endpoint) DO UPDATE SET account_id = excluded.account_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at',
+        )
+        .bind(sub.endpoint, accountId, sub.p256dh, sub.auth, now)
+        .run();
+    },
+    async pushSubsFor(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT endpoint, p256dh, auth FROM push_subs WHERE account_id = ? LIMIT 10')
+        .bind(accountId)
+        .all();
+      return rows?.results ?? [];
+    },
+    async deletePushSub(endpoint, accountId) {
+      await ensure();
+      await db
+        .prepare('DELETE FROM push_subs WHERE endpoint = ? AND account_id = ?')
+        .bind(endpoint, accountId)
+        .run();
+    },
+    /**
+     * Legs are only ever added: a row keeps the moment it first arrived, which
+     * is what the ranking later compares with the real kick-off, and a leg the
+     * client stopped listing still gets decided by the referee.
+     */
+    async syncLegs(accountId, indexed, now) {
+      await ensure();
+      const statements = indexed.slice(0, SWEEP.legs).map((leg) =>
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO bet_legs (account_id, bet_id, match_id, league, day, market, kickoff, indexed_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+          )
+          .bind(accountId, leg.betId, leg.matchId, leg.league, leg.day, leg.market, leg.kickoff, now),
+      );
+      if (statements.length > 0) await db.batch(statements);
+    },
+    async dueLegGroups(cutoff, limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          "SELECT league, day FROM bet_legs WHERE status = 'pending' AND kickoff <= ? GROUP BY league, day ORDER BY MIN(kickoff) ASC LIMIT ?",
+        )
+        .bind(cutoff, limit)
+        .all();
+      return (rows?.results ?? []).map((row) => ({ league: row.league, day: row.day }));
+    },
+    async pendingLegsFor(league, day, cutoff, limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, market, kickoff, indexed_at AS indexedAt FROM bet_legs WHERE status = 'pending' AND league = ? AND day = ? AND kickoff <= ? LIMIT ?",
+        )
+        .bind(league, day, cutoff, limit)
+        .all();
+      return rows?.results ?? [];
+    },
+    async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff }) {
+      await ensure();
+      const result = await db
+        .prepare(
+          "UPDATE bet_legs SET status = ?, score = ?, settled_at = ?, real_kickoff = ? WHERE account_id = ? AND bet_id = ? AND match_id = ? AND status = 'pending'",
+        )
+        .bind(status, score, now, realKickoff, accountId, betId, matchId)
+        .run();
+      return (result?.meta?.changes ?? 0) > 0;
+    },
+    async legsOfBet(accountId, betId) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          'SELECT status, real_kickoff AS realKickoff, indexed_at AS indexedAt FROM bet_legs WHERE account_id = ? AND bet_id = ?',
+        )
+        .bind(accountId, betId)
+        .all();
+      return (rows?.results ?? []).map((row) => ({
+        status: row.status,
+        realKickoff: row.realKickoff === null || row.realKickoff === undefined ? null : Number(row.realKickoff),
+        indexedAt: Number(row.indexedAt) || 0,
+      }));
+    },
+    async claimTicket(accountId, betId, now) {
+      await ensure();
+      const result = await db
+        .prepare(
+          `INSERT OR IGNORE INTO scored_bets (account_id, bet_id, at)
+           SELECT ?, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM bet_legs WHERE account_id = ? AND bet_id = ? AND status = 'pending'
+           )`,
+        )
+        .bind(accountId, betId, now, accountId, betId)
+        .run();
+      return (result?.meta?.changes ?? 0) > 0;
+    },
+    async settledLegs(accountId, after, limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          "SELECT bet_id AS betId, match_id AS matchId, status, score, settled_at AS settledAt FROM bet_legs WHERE account_id = ? AND status <> 'pending' AND settled_at > ? ORDER BY settled_at ASC LIMIT ?",
+        )
+        .bind(accountId, after, limit)
+        .all();
+      return rows?.results ?? [];
+    },
+    async expireLegs(cutoff, now) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          "UPDATE bet_legs SET status = 'void', settled_at = ?, real_kickoff = NULL WHERE status = 'pending' AND kickoff <= ? RETURNING account_id AS accountId, bet_id AS betId",
+        )
+        .bind(now, cutoff)
+        .all();
+      return rows?.results ?? [];
+    },
+    async markSweep(at, detail) {
+      await ensure();
+      await db
+        .prepare(
+          'INSERT INTO sweep_state (id, at, detail) VALUES (?, ?, ?)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at, detail = excluded.detail',
+        )
+        .bind('last', at, JSON.stringify(detail ?? null))
+        .run();
+    },
+    async lastSweep() {
+      await ensure();
+      const row = await db.prepare('SELECT at, detail FROM sweep_state WHERE id = ?').bind('last').first();
+      if (!row) return null;
+      let detail = null;
+      try {
+        detail = row.detail ? JSON.parse(row.detail) : null;
+      } catch {
+        detail = null;
+      }
+      return { at: Number(row.at) || 0, detail };
+    },
+    async pruneLegs(cutoff) {
+      await ensure();
+      await db.prepare("DELETE FROM bet_legs WHERE status <> 'pending' AND settled_at <= ?").bind(cutoff).run();
+    },
+  };
+}
+
+function scoreNumber(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value.replace(/[^0-9]/g, ''));
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * ESPN status wording that means the match will not produce a result.
+ *
+ * A suspended match may still resume and a forfeit is awarded a score, so
+ * neither is annulled here: if they never finish, the missing-match rule takes
+ * over a day after kick-off.
+ */
+const VOID_WORDS = /POSTPON|CANCEL|ABANDON/i;
+
+function annulledEvent(event, competition) {
+  const type = competition?.status?.type ?? event?.status?.type ?? {};
+  return VOID_WORDS.test(`${type.name ?? ''} ${type.description ?? ''}`);
+}
+
+/**
+ * Final scores of one league/day, keyed by the ESPN event id the app uses, plus
+ * the ids the scoreboard reports as cancelled, postponed or abandoned and the
+ * real kick-off of every event it lists.
+ */
+export async function fetchFinalScores(fetchImpl, league, day) {
+  const url = `${ESPN_BASE}/${encodeURIComponent(league)}/scoreboard?dates=${day.replace(/-/g, '')}`;
+  const response = await fetchImpl(url, { headers: { accept: 'application/json' } });
+  if (!response.ok) throw new Error(`ESPN ${response.status}`);
+  const json = await response.json();
+
+  const scores = new Map();
+  const voids = new Set();
+  const starts = new Map();
+  for (const event of Array.isArray(json?.events) ? json.events : []) {
+    const competition = event?.competitions?.[0];
+    const id = String(event?.id ?? competition?.id);
+    const startsAt = Date.parse(event?.date);
+    if (Number.isFinite(startsAt)) starts.set(id, startsAt);
+    if (annulledEvent(event, competition)) {
+      voids.add(id);
+      continue;
+    }
+    const completed = competition?.status?.type?.completed ?? event?.status?.type?.completed;
+    if (!completed) continue;
+    const competitors = Array.isArray(competition?.competitors) ? competition.competitors : [];
+    const home = competitors.find((team) => team?.homeAway === 'home');
+    const away = competitors.find((team) => team?.homeAway === 'away');
+    const gh = scoreNumber(home?.score);
+    const ga = scoreNumber(away?.score);
+    if (gh === null || ga === null) continue;
+    scores.set(id, { gh, ga });
+  }
+  return { scores, voids, starts };
+}
+
+/**
+ * Closes a ticket once its last leg is decided, paying XP only when every leg
+ * was seen by the scoreboard and first reached the server while its real match
+ * was still ahead (or within the grace). The claim is the lock: a re-run, a
+ * cron overlap or a re-upload of the same bet cannot pay it twice.
+ */
+async function closeTicket(store, { accountId, betId }, now) {
+  if (!(await store.claimTicket(accountId, betId, now))) return null;
+  const legs = await store.legsOfBet(accountId, betId);
+  const statuses = legs.map((leg) => leg.status);
+  const countable =
+    legs.length > 0 &&
+    legs.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= leg.indexedAt);
+  if (countable) await store.addScore(accountId, ticketScore(statuses));
+  // The verdict is the whole message of the notification: won, lost or annulled.
+  const status =
+    statuses.length > 0 && statuses.every((status) => status === 'void')
+      ? 'void'
+      : statuses.length > 0 && statuses.every((status) => status === 'won')
+        ? 'won'
+        : 'lost';
+  return { accountId, betId, status };
+}
+
+/**
+ * Decides the legs whose matches already have a final score, and annuls the
+ * ones whose match will never be played as scheduled.
+ *
+ * Every write is a compare-and-set on `status = 'pending'`, so running this
+ * twice (cron overlap, a sync and a cron at once) settles each leg once.
+ */
+export async function sweep(store, options = {}) {
+  const now = Number(options.now) || Date.now();
+  const fetchImpl = options.fetch ?? fetch;
+  const groups = await store.dueLegGroups(now - MATCH_ENDED_AFTER_MS, options.maxGroups ?? SWEEP.groups);
+
+  let settled = 0;
+  let voided = 0;
+  let scored = 0;
+  let fetched = 0;
+  let failed = 0;
+  // Tickets closed by this run, so the phones of their owners can be told.
+  const closed = [];
+
+  for (const group of groups) {
+    let sheet;
+    try {
+      sheet = await fetchFinalScores(fetchImpl, group.league, group.day);
+      fetched += 1;
+    } catch {
+      failed += 1;
+      continue;
+    }
+
+    const legs = await store.pendingLegsFor(group.league, group.day, now - MATCH_ENDED_AFTER_MS, SWEEP.legs);
+    for (const leg of legs) {
+      const final = sheet.scores.get(leg.matchId);
+      if (final) {
+        const status = wins(leg.market, final.gh, final.ga) ? 'won' : 'lost';
+        const changed = await store.settleLeg({
+          accountId: leg.accountId,
+          betId: leg.betId,
+          matchId: leg.matchId,
+          status,
+          score: `${final.gh}-${final.ga}`,
+          now,
+          realKickoff: sheet.starts.get(leg.matchId) ?? null,
+        });
+        if (changed) {
+          settled += 1;
+          const ticket = await closeTicket(store, leg, now);
+          if (ticket) {
+            scored += 1;
+            closed.push(ticket);
+          }
+        }
+        continue;
+      }
+
+      // Postponed and cancelled matches are annulled right away, and a match
+      // the scoreboard no longer lists is annulled a day after kick-off: either
+      // way the leg stops being something the app waits for.
+      const abandoned = sheet.voids.has(leg.matchId) || now - leg.kickoff >= MATCH_VOID_AFTER_MS;
+      if (!abandoned) continue;
+
+      const changed = await store.settleLeg({
+        accountId: leg.accountId,
+        betId: leg.betId,
+        matchId: leg.matchId,
+        status: 'void',
+        score: null,
+        now,
+        realKickoff: sheet.starts.get(leg.matchId) ?? null,
+      });
+      if (changed) {
+        voided += 1;
+        scored += await closeTicket(store, leg, now);
+      }
+    }
+  }
+
+  // A day that never answers would keep its group in the queue for good, so legs
+  // still without a result after a few days are annulled here.
+  const stale = await store.expireLegs(now - MATCH_EXPIRE_AFTER_MS, now);
+  for (const leg of stale) {
+    voided += 1;
+    const ticket = await closeTicket(store, leg, now);
+    if (ticket) {
+      scored += 1;
+      closed.push(ticket);
+    }
+  }
+
+  await store.pruneLegs(now - SWEEP.keepSettledMs);
+
+  // Best effort, after everything is written: a phone that cannot be reached
+  // never costs a settlement, and the next run does not retry it.
+  if (closed.length > 0 && options.push) {
+    try {
+      await notifySettled(store, closed, options.push, { fetch: fetchImpl, now });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return { groups: groups.length, fetched, failed, settled, voided, scored, closed };
+}

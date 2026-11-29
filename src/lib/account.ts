@@ -1,0 +1,334 @@
+/**
+ * The player signed in on this device.
+ *
+ * Registering needs a name, a unique nickname and a 4–6 digit PIN; logging in
+ * is that nickname and PIN. The server answers with a device token, which every
+ * other call carries — no email, no redirects and no third-party cookies, so it
+ * keeps working inside the Android WebView.
+ */
+
+import { useSyncExternalStore } from 'react';
+import { fingerprint } from './backup';
+
+const KEY = 'betbet.account.v2';
+
+export interface Player {
+  name: string;
+  nickname: string;
+  /** Ranking points, accumulated by the server from the tickets it closes. */
+  xp: number;
+  wins: number;
+  settled: number;
+}
+
+export interface AccountState {
+  accountId: string;
+  token: string;
+  player: Player;
+  /** Server revision this device last saw. */
+  revision: number;
+  /** Fingerprint of the payload the server confirmed, to spot local edits. */
+  synced: string | null;
+}
+
+export interface RemoteSnapshot {
+  revision: number;
+  updatedAt: number;
+  payload: string | null;
+}
+
+export class ApiError extends Error {
+  status: number;
+  /** Server copy, present on a 409 so the UI can offer it. */
+  remote?: RemoteSnapshot;
+
+  constructor(message: string, status: number, remote?: RemoteSnapshot) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.remote = remote;
+  }
+}
+
+function playerOf(raw: any): Player {
+  return {
+    name: typeof raw?.name === 'string' ? raw.name : '',
+    nickname: typeof raw?.nickname === 'string' ? raw.nickname : '',
+    xp: Number(raw?.xp) || 0,
+    wins: Number(raw?.wins) || 0,
+    settled: Number(raw?.settled) || 0,
+  };
+}
+
+function load(): AccountState | null {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AccountState;
+    if (typeof parsed?.accountId !== 'string' || typeof parsed.token !== 'string') return null;
+    if (typeof parsed.player?.nickname !== 'string' || parsed.player.nickname.length === 0) return null;
+    return {
+      accountId: parsed.accountId,
+      token: parsed.token,
+      player: playerOf(parsed.player),
+      revision: Number(parsed.revision) || 0,
+      synced: typeof parsed.synced === 'string' ? parsed.synced : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+let state = load();
+const listeners = new Set<() => void>();
+
+function commit(next: AccountState | null) {
+  state = next;
+  try {
+    if (next) localStorage.setItem(KEY, JSON.stringify(next));
+    else localStorage.removeItem(KEY);
+  } catch {
+    /* storage might be unavailable; the session still works */
+  }
+  listeners.forEach((fn) => fn());
+}
+
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+const snapshot = () => state;
+
+export function account(): AccountState | null {
+  return state;
+}
+
+export function useAccount(): AccountState | null {
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Leaves the account on this device; the bank stays local. */
+export function logout() {
+  commit(null);
+}
+
+/**
+ * Deletes the account on the server — its bank, its ranking row and the key of
+ * every device signed in to it. The token of an account that no longer exists
+ * is worthless, so a 401 clears it here too instead of leaving a dead session.
+ */
+export async function removeAccount(): Promise<void> {
+  try {
+    await call<null>('/account', {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${token()}` },
+    });
+  } catch (error) {
+    // A 401 means the account is already gone (deleted from another device), so
+    // the local session is dead either way and the caller can report success.
+    if (!(error instanceof ApiError && error.status === 401)) throw error;
+  }
+  commit(null);
+}
+
+/** Same-origin on the website; the Android shell points this at the site. */
+function endpoint(path: string): string {
+  const raw = import.meta.env.VITE_API_BASE;
+  const base = typeof raw === 'string' ? raw.replace(/\/+$/, '') : '';
+  return `${base}/api${path}`;
+}
+
+async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(endpoint(path), {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init.headers as Record<string, string> | undefined) },
+    });
+  } catch {
+    throw new ApiError('Sem ligação ao servidor', 0);
+  }
+
+  const body = (await response.json().catch(() => null)) as any;
+  if (!response.ok) {
+    const remote: RemoteSnapshot | undefined =
+      response.status === 409 && body && typeof body.revision === 'number'
+        ? {
+            revision: body.revision,
+            updatedAt: Number(body.updatedAt) || 0,
+            payload: typeof body.payload === 'string' ? body.payload : null,
+          }
+        : undefined;
+    throw new ApiError(
+      typeof body?.error === 'string' ? body.error : 'O servidor recusou o pedido',
+      response.status,
+      remote,
+    );
+  }
+  return body as T;
+}
+
+function token(): string {
+  const current = state;
+  if (!current) throw new ApiError('Sem sessão neste dispositivo', 401);
+  return current.token;
+}
+
+/** Authenticated GET, for read-only screens such as the ranking. */
+export function apiGet<T>(path: string): Promise<T> {
+  return call<T>(path, { headers: { authorization: `Bearer ${token()}` } });
+}
+
+interface SessionBody {
+  accountId: string;
+  token: string;
+  revision: number;
+  player: Player;
+  payload?: string | null;
+}
+
+function adopt(body: SessionBody, payload: string | null): AccountState {
+  const next: AccountState = {
+    accountId: body.accountId,
+    token: body.token,
+    player: playerOf(body.player),
+    revision: Number(body.revision) || 0,
+    synced: payload === null ? null : fingerprint(payload),
+  };
+  commit(next);
+  return next;
+}
+
+/** Creates the player and uploads this device's bank: the first-login claim. */
+export async function register(name: string, nickname: string, pin: string, payload: string): Promise<void> {
+  const body = await call<SessionBody>('/register', {
+    method: 'POST',
+    body: JSON.stringify({ name, nickname, pin, payload }),
+  });
+  adopt(body, payload);
+}
+
+/** Logs in and hands back the account's bank, or null when it has none yet. */
+export async function login(nickname: string, pin: string): Promise<string | null> {
+  const body = await call<SessionBody>('/login', {
+    method: 'POST',
+    body: JSON.stringify({ nickname, pin }),
+  });
+  const payload = typeof body.payload === 'string' ? body.payload : null;
+  adopt(body, payload);
+  return payload;
+}
+
+export interface ServerSettlement {
+  betId: string;
+  matchId: string;
+  /** `void` means the match was postponed or cancelled: the leg is annulled. */
+  status: 'won' | 'lost' | 'void';
+  /** Final score as `home-away`; null for an annulled leg. */
+  score: string | null;
+  settledAt: number;
+}
+
+/** Legs the server already decided for this account, oldest first. */
+export function settlements(
+  after: number,
+  signal?: AbortSignal,
+): Promise<{ legs: ServerSettlement[]; cursor: number }> {
+  const cursor = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0;
+  return call(`/settlements?after=${cursor}`, { headers: { authorization: `Bearer ${token()}` }, signal });
+}
+
+export interface SweepHeartbeat {
+  /** When the referee last looked for results, or null if it never ran. */
+  lastSweepAt: number | null;
+  lastSweepIso: string | null;
+  lastSweep: {
+    ok?: boolean;
+    trigger?: string;
+    groups?: number;
+    settled?: number;
+    voided?: number;
+    running?: boolean;
+    error?: string;
+  } | null;
+  /** The server's clock when the reply was built. */
+  now: number;
+}
+
+/** When results were last checked. Public: it needs no session. */
+export function heartbeat(signal?: AbortSignal): Promise<SweepHeartbeat> {
+  return call<SweepHeartbeat>('/heartbeat', { signal });
+}
+
+/** The VAPID key this browser subscribes with; empty when the server has none. */
+export function pushKey(): Promise<{ key: string }> {
+  return call<{ key: string }>('/push/key');
+}
+
+/** Stores one browser's push subscription on the account. */
+export function pushSubscribe(subscription: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}): Promise<{ ok: boolean }> {
+  return call<{ ok: boolean }>('/push', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token()}` },
+    body: JSON.stringify({ subscription }),
+  });
+}
+
+/** Removes this browser from the account's notifications. */
+export function pushUnsubscribe(endpoint: string): Promise<null> {
+  return call<null>(`/push?endpoint=${encodeURIComponent(endpoint)}`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token()}` },
+  });
+}
+
+export function pull(): Promise<RemoteSnapshot> {
+  return call<RemoteSnapshot>('/sync', { headers: { authorization: `Bearer ${token()}` } });
+}
+
+export async function push(payload: string, baseRevision: number): Promise<RemoteSnapshot> {
+  const body = await call<{ revision: number; updatedAt: number; player?: Player }>('/sync', {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${token()}` },
+    body: JSON.stringify({ payload, baseRevision }),
+  });
+  const current = state;
+  if (current) {
+    // The ranking only moves when the server closes a ticket, so the score of
+    // the session comes back with every sync instead of from the local bank.
+    commit({
+      ...current,
+      revision: body.revision,
+      synced: fingerprint(payload),
+      player: body.player ? playerOf(body.player) : current.player,
+    });
+  }
+  return { revision: body.revision, updatedAt: body.updatedAt, payload };
+}
+
+/**
+ * Keeps this device's bank but drops the synced ancestor, so the next sync asks
+ * which side wins instead of overwriting the local bets.
+ */
+export function holdSession() {
+  const current = state;
+  if (!current) return;
+  commit({ ...current, synced: null });
+}
+
+/** Records that this device now mirrors the given snapshot. */
+export function adoptRemote(remote: RemoteSnapshot) {
+  const current = state;
+  if (!current) return;
+  commit({
+    ...current,
+    revision: remote.revision,
+    synced: remote.payload === null ? null : fingerprint(remote.payload),
+  });
+}

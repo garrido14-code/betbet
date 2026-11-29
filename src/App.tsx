@@ -1,0 +1,1045 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Account } from './components/Account';
+import { BetSlip, type SlipItem } from './components/BetSlip';
+import { BottomNav, type Tab } from './components/BottomNav';
+import { IconInfo, IconLive, IconSlip } from './components/Icons';
+import { MatchCard } from './components/MatchCard';
+import { MatchSheet } from './components/MatchSheet';
+import { Ranking } from './components/Ranking';
+import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
+import { Ticker } from './components/Ticker';
+import { account, heartbeat } from './lib/account';
+import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
+import { createBackup, restoreBackup } from './lib/backup';
+import { LEAGUES, buildMarkets, marketLabel } from './lib/espn';
+import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
+import {
+  loadSpecificDays,
+  loadWindow,
+  merge,
+  readCache,
+  refreshToday,
+  sortMatches,
+  writeCache,
+  type MatchMap,
+} from './lib/feed';
+import { buzz, copyText, shareText, systemNotify } from './lib/native';
+import {
+  RESCUE_POINTS,
+  claimDailyBonus,
+  claimMission,
+  claimRescue,
+  noteMatchSeen,
+  noteOddsRefresh,
+  resetProgress,
+  unlockAchievements,
+  useProgress,
+  type Mission,
+} from './lib/progress';
+import { awaitingTargets, resolveTargets } from './lib/resolve';
+import { applyServerSettlements } from './lib/settle';
+import { flushPush, pushSoon, syncNow } from './lib/sync';
+import type { MarketKey, Match } from './lib/types';
+import {
+  cashOut,
+  cashOutOffer,
+  placeBets,
+  resetWallet,
+  settleMatches,
+  stats as computeStats,
+  betTitle,
+  type Bet,
+  useWallet,
+} from './lib/wallet';
+
+interface Picked {
+  matchId: string;
+  market: MarketKey;
+}
+
+interface ToastState {
+  msg: string;
+  kind: 'ok' | 'win' | 'err';
+}
+
+/** How often a result pass runs while bets are still open. */
+const RESOLVE_EVERY_MS = 5 * 60 * 1000;
+/** A match that came back without a result is not asked again before this. */
+const RESOLVE_COOLDOWN_MS = 10 * 60 * 1000;
+/**
+ * A manual results pull waits longer than the background one: the request is
+ * what wakes the referee, so the answer can take a sweep of two scoreboards.
+ */
+const RESULTS_TIMEOUT_MS = 8000;
+/**
+ * Verdict poll cadence. The worker's reactive sweep runs at most once a minute
+ * (REACTIVE_SWEEP_MS), so polling faster would only re-read the same legs.
+ *
+ * It sits a few seconds past that window on purpose: a poll landing a handful
+ * of milliseconds early is seen as "not due" and pushes the result back a whole
+ * minute, so the margin absorbs clock and network jitter.
+ */
+const SETTLE_POLL_MS = 65 * 1000;
+
+export default function App() {
+  const wallet = useWallet();
+  const progress = useProgress();
+  // Everything settled since the summary was last closed stays unread.
+  const [awayRead, setAwayRead] = useState(awayReadAt);
+  const away = useMemo(() => awaySummary(wallet.bets, awayRead), [wallet.bets, awayRead]);
+  const dismissAway = useCallback(() => setAwayRead(markAwayRead()), []);
+  const st = useMemo(() => computeStats(wallet), [wallet]);
+
+  const [matches, setMatches] = useState<MatchMap>({});
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState(0);
+  const [tab, setTab] = useState<Tab>('jogos');
+  const [day, setDay] = useState(() => todayLocal());
+  const [league, setLeague] = useState<string | null>(null);
+  const [slip, setSlip] = useState<Picked[]>([]);
+  const [slipMode, setSlipMode] = useState<'single' | 'multiple'>('single');
+  const [stakes, setStakes] = useState<Record<string, string>>({});
+  const [multiStake, setMultiStake] = useState('20');
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [checking, setChecking] = useState(false);
+  /** When the referee last looked for results, from the public heartbeat. */
+  const [resultsAt, setResultsAt] = useState<number | null>(null);
+  /** Ages the relative label ("há 3 min") without re-fetching anything. */
+  const [clock, setClock] = useState(() => Date.now());
+  const [pull, setPull] = useState(0);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const pullStart = useRef<number | null>(null);
+  const scores = useRef<Map<string, string>>(new Map());
+  const resolving = useRef<Set<string>>(new Set());
+  const resolveAttempts = useRef<Map<string, number>>(new Map());
+  const matchesRef = useRef<MatchMap>({});
+  const syncStarted = useRef(false);
+  const bankSeen = useRef(false);
+
+  const notify = useCallback((msg: string, kind: ToastState['kind'] = 'ok') => {
+    setToast({ msg, kind });
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  /** Tells the player what a settlement did, a refund included. */
+  const announce = useCallback(
+    (settled: Bet[]) => {
+      if (settled.length === 0) return;
+      const voided = settled.filter((b) => b.status === 'void');
+      if (voided.length > 0) {
+        const refund = voided.reduce((sum, b) => sum + b.payout, 0);
+        notify(
+          voided.length === 1
+            ? `Bilhete anulado · +${refund} pts devolvidos`
+            : `${voided.length} bilhetes anulados · +${refund} pts devolvidos`,
+        );
+        buzz(16);
+        return;
+      }
+      const won = settled.filter((b) => b.status === 'won');
+      if (won.length > 0) {
+        const payout = won.reduce((sum, b) => sum + b.payout, 0);
+        notify(`Bilhete ganho · +${payout} pts`, 'win');
+        buzz(30);
+        return;
+      }
+      notify(`Aposta perdida · ${settled.length} resolvida${settled.length > 1 ? 's' : ''}`, 'err');
+    },
+    [notify],
+  );
+
+  /** Merges fresh matches into the feed and persists them; every load path uses it. */
+  const store = useCallback((list: Match[]) => {
+    setMatches((prev) => {
+      const next = merge(prev, list);
+      writeCache(next);
+      return next;
+    });
+  }, []);
+
+  // ---------------------------------------------------------------- loading
+  useEffect(() => {
+    const cached = readCache();
+    if (cached) {
+      setMatches(cached.matches);
+      setUpdatedAt(cached.at);
+      setLoading(false);
+    }
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const today = todayLocal();
+        const days = [-1, 0, 1, 2, 3].map((n) => addDays(today, n));
+        const list = await loadWindow(days, controller.signal);
+        store(list);
+        setUpdatedAt(Date.now());
+        setOffline(false);
+      } catch {
+        if (!controller.signal.aborted) setOffline(true);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [store]);
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    // Ask the referee for this account’s legs first: a pull-to-refresh settles
+    // even when the feed is stale and the external scheduler has not run.
+    const settled = await applyServerSettlements().catch(() => []);
+    try {
+      const base = todayLocal();
+      const list = await loadWindow([-1, 0, 1, 2, 3].map((n) => addDays(base, n)));
+      store(list);
+      setUpdatedAt(Date.now());
+      setOffline(false);
+      noteOddsRefresh(todayLocal());
+      buzz(10);
+      notify('Odds atualizadas');
+    } catch {
+      setOffline(true);
+      notify('Sem ligação à ESPN', 'err');
+    } finally {
+      setRefreshing(false);
+      announce(settled);
+    }
+  }, [announce, notify, store]);
+
+  // ----------------------------------------------- server settlement (referee)
+  useEffect(() => {
+    let alive = true;
+    const run = () => {
+      if (!alive) return;
+      void applyServerSettlements()
+        .then(announce)
+        .catch(() => undefined);
+    };
+    run();
+    const id = window.setInterval(run, SETTLE_POLL_MS);
+    const onVisible = () => {
+      if (!document.hidden) run();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  // --------------------------------------- how fresh the results on screen are
+  // The heartbeat is public and costs one small read: it says when the referee
+  // last looked, whether that run happened on this device or on another one.
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const beat = await heartbeat();
+        if (alive) setResultsAt(beat.lastSweepAt ?? null);
+      } catch {
+        /* offline: keep the time already known instead of claiming freshness */
+      }
+    };
+    void load();
+    const id = window.setInterval(() => {
+      if (!document.hidden) void load();
+    }, 60000);
+    const tick = window.setInterval(() => setClock(Date.now()), 30000);
+    const onVisible = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+      window.clearInterval(tick);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  // ------------------------------------------------------------ live polling
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      if (document.hidden) return;
+      try {
+        const list = await refreshToday();
+        if (!alive) return;
+        store(list);
+        setUpdatedAt(Date.now());
+        setOffline(false);
+      } catch {
+        if (alive) setOffline(true);
+      }
+    };
+    const id = window.setInterval(tick, 30000);
+    const onVisible = () => {
+      if (!document.hidden) void tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [store]);
+
+  const all = useMemo(() => sortMatches(Object.values(matches)), [matches]);
+  const today = todayLocal();
+  const rescueLeft = progress.lastRescue !== today;
+  const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);
+  const live = useMemo(() => all.filter((m) => m.state === 'in'), [all]);
+  const dayMatches = useMemo(() => all.filter((m) => m.day === day), [all, day]);
+  const visible = useMemo(
+    () => dayMatches.filter((m) => !league || m.league === league),
+    [dayMatches, league],
+  );
+
+  const activeLeagues = useMemo(() => {
+    const set = new Set(dayMatches.map((m) => m.league));
+    return LEAGUES.filter((l) => set.has(l.slug));
+  }, [dayMatches]);
+
+  const groups = useMemo(() => {
+    const map = new Map<string, { name: string; matches: Match[] }>();
+    for (const match of visible) {
+      if (match.state === 'in') continue;
+      const group = map.get(match.league) ?? { name: match.leagueName, matches: [] };
+      group.matches.push(match);
+      map.set(match.league, group);
+    }
+    return [...map.values()];
+  }, [visible]);
+
+  const liveVisible = useMemo(
+    () => live.filter((m) => !league || m.league === league),
+    [live, league],
+  );
+
+  const inPlay = useMemo(
+    () => wallet.bets.filter((b) => b.status === 'pending').reduce((sum, b) => sum + b.stake, 0),
+    [wallet.bets],
+  );
+
+  const slipItems = useMemo<SlipItem[]>(() => {
+    const out: SlipItem[] = [];
+    for (const picked of slip) {
+      const match = matches[picked.matchId];
+      if (!match) continue;
+      const mk = buildMarkets(match);
+      const odds = mk[picked.market];
+      out.push({
+        key: `${picked.matchId}:${picked.market}`,
+        match,
+        market: picked.market,
+        odds,
+        label: marketLabel(match, picked.market),
+        closed: odds === null || match.state === 'post',
+      });
+    }
+    return out;
+  }, [slip, matches]);
+
+  const byId = useMemo(() => new Map(all.map((m) => [m.id, m])), [all]);
+
+  const offers = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const bet of wallet.bets) {
+      if (bet.status !== 'pending') continue;
+      const value = cashOutOffer(bet, byId);
+      if (value !== null) out[bet.id] = value;
+    }
+    return out;
+  }, [wallet.bets, byId]);
+
+  // -------------------------------------------------------------- settlement
+  useEffect(() => {
+    const list = Object.values(matches);
+    if (list.length === 0) return;
+    announce(settleMatches(list));
+  }, [matches, announce]);
+
+  useEffect(() => {
+    matchesRef.current = matches;
+  }, [matches]);
+
+  // ----------------------------------------------- results outside the window
+  // Deliberately independent of the feed: a request started here must not be
+  // cancelled just because the scoreboard polled again in the meantime.
+  useEffect(() => {
+    const run = async () => {
+      const known = new Map(Object.entries(matchesRef.current));
+      const now = Date.now();
+      const targets = awaitingTargets(wallet.bets, known, now).filter((target) => {
+        const last = resolveAttempts.current.get(target.id) ?? 0;
+        return now - last > RESOLVE_COOLDOWN_MS && !resolving.current.has(target.id);
+      });
+      if (targets.length === 0) return;
+
+      for (const target of targets) resolving.current.add(target.id);
+      try {
+        const found = await resolveTargets(targets);
+        for (const target of targets) resolveAttempts.current.set(target.id, Date.now());
+        // Merging is idempotent, so a result that arrives after the effect was
+        // cleaned up (StrictMode remounts, bet changes) is still useful.
+        if (found.length > 0) store(found);
+      } catch {
+        /* offline: the next pass retries once the cooldown expires */
+      } finally {
+        for (const target of targets) resolving.current.delete(target.id);
+      }
+    };
+
+    void run();
+    const id = window.setInterval(() => {
+      if (!document.hidden) void run();
+    }, RESOLVE_EVERY_MS);
+    const onVisible = () => {
+      if (!document.hidden) void run();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [wallet.bets, store]);
+
+  // ------------------------------------------------------------ goal alerts
+  useEffect(() => {
+    const next = new Map(scores.current);
+    for (const match of all) {
+      if (match.state !== 'in') continue;
+      const score = `${match.home.score ?? 0}-${match.away.score ?? 0}`;
+      const before = scores.current.get(match.id);
+      if (before && before !== score) {
+        const line = `${match.home.abbr} ${match.home.score ?? 0}–${match.away.score ?? 0} ${match.away.abbr}`;
+        const when = match.clockText || `${match.minute}'`;
+        notify(`Golo · ${line}`, 'win');
+        systemNotify('Golo!', `${line} · ${match.leagueAbbr} ${when}`);
+        buzz(24);
+      }
+      next.set(match.id, score);
+    }
+    scores.current = next;
+  }, [all, notify]);
+
+  // ------------------------------------------------------- bonus & medals
+  useEffect(() => {
+    const gift = claimDailyBonus(todayLocal());
+    if (!gift) return;
+    buzz(16);
+    const timer = window.setTimeout(
+      () => notify(`Bónus diário +${gift.amount} pts · dia ${gift.streak}`, 'win'),
+      900,
+    );
+    return () => window.clearTimeout(timer);
+  }, [notify]);
+
+  useEffect(() => {
+    const earned: string[] = [];
+    if (wallet.bets.length > 0) earned.push('first');
+    if (wallet.bets.some((b) => b.type === 'multiple')) earned.push('multiple');
+    if (wallet.bets.some((b) => b.status === 'won' && b.odds >= 5)) earned.push('odd5');
+    if (wallet.peak >= 150) earned.push('bank150');
+    if (wallet.bets.some((b) => b.status === 'cashed')) earned.push('cashout');
+    if (st.bestWinStreak >= 3) earned.push('streak3');
+    const gain = unlockAchievements(earned);
+    if (gain > 0) notify(`Conquista desbloqueada · +${gain} pts`, 'win');
+  }, [wallet, st.bestWinStreak, notify]);
+
+  const isSelected = useCallback(
+    (matchId: string, market: MarketKey) => slip.some((s) => s.matchId === matchId && s.market === market),
+    [slip],
+  );
+
+  const toggle = useCallback(
+    (match: Match, market: MarketKey) => {
+      const mk = buildMarkets(match);
+      if (match.state === 'post') {
+        notify('Este jogo já terminou', 'err');
+        return;
+      }
+      if (mk[market] === null) {
+        notify(mk.closedReason ?? 'Mercado indisponível', 'err');
+        return;
+      }
+      const exists = slip.some((s) => s.matchId === match.id && s.market === market);
+      if (exists) {
+        setSlip((prev) => prev.filter((s) => !(s.matchId === match.id && s.market === market)));
+        notify('Removido do bilhete');
+        return;
+      }
+      const key = `${match.id}:${market}`;
+      setSlip((prev) =>
+        prev.some((s) => s.matchId === match.id && s.market === market)
+          ? prev
+          : [...prev, { matchId: match.id, market }],
+      );
+      setStakes((prev) => (prev[key] ? prev : { ...prev, [key]: '10' }));
+      buzz(8);
+      notify('Adicionado ao bilhete');
+    },
+    [notify, slip],
+  );
+
+  const place = useCallback(() => {
+    const valid = slipItems.filter((item) => !item.closed && item.odds !== null);
+    if (valid.length === 0) {
+      notify('Define um valor para apostar', 'err');
+      return;
+    }
+
+    if (slipMode === 'multiple') {
+      const stake = Math.round(Number(multiStake.replace(',', '.')) || 0);
+      if (stake <= 0) {
+        notify('Define o valor da múltipla', 'err');
+        return;
+      }
+      const picks = valid.map((item) => ({
+        match: item.match,
+        market: item.market,
+        odds: item.odds as number,
+        label: item.label,
+        stake,
+      }));
+      const result = placeBets('multiple', picks);
+      if (!result.ok) {
+        notify(result.error ?? 'Não foi possível registar a aposta', 'err');
+        return;
+      }
+      setReceipt({
+        items: picks.map((p) => ({ label: p.label, match: p.match, odds: p.odds, stake: 0 })),
+        total: result.total,
+        potential: Math.round(result.total * result.combined),
+        combined: result.combined,
+      });
+      setSlip([]);
+      setStakes({});
+      buzz(20);
+      notify('Múltipla confirmada', 'win');
+      return;
+    }
+
+    const chosen = valid
+      .map((item) => ({
+        match: item.match,
+        market: item.market,
+        odds: item.odds as number,
+        label: item.label,
+        stake: Math.round(Number((stakes[item.key] ?? '0').replace(',', '.')) || 0),
+      }))
+      .filter((item) => item.stake > 0);
+
+    if (chosen.length === 0) {
+      notify('Define um valor para apostar', 'err');
+      return;
+    }
+
+    const result = placeBets('single', chosen);
+    if (!result.ok) {
+      notify(result.error ?? 'Não foi possível registar a aposta', 'err');
+      return;
+    }
+
+    setReceipt({
+      items: chosen.map((c) => ({ label: c.label, match: c.match, odds: c.odds, stake: c.stake })),
+      total: result.total,
+      potential: chosen.reduce((sum, c) => sum + c.stake * c.odds, 0),
+    });
+    setSlip([]);
+    setStakes({});
+    buzz(20);
+    notify('Apostas confirmadas', 'win');
+  }, [multiStake, notify, slipItems, slipMode, stakes]);
+
+  /**
+   * Results, by hand: asking the server is what wakes the referee, so the
+   * verdicts arrive first; the ESPN days stay as the fallback for a result it
+   * has not managed to fetch yet.
+   */
+  const checkResults = useCallback(async () => {
+    if (checking) return;
+    setChecking(true);
+    const settled = await applyServerSettlements(RESULTS_TIMEOUT_MS).catch(() => [] as Bet[]);
+    const pendingDays = [...new Set(wallet.bets.filter((b) => b.status === 'pending').map((b) => b.legs[0]?.day ?? today))];
+    try {
+      const list = await loadSpecificDays(pendingDays.length > 0 ? pendingDays : [today]);
+      store(list);
+    } catch {
+      /* offline: the verdicts above already closed what the server knew */
+    }
+    setChecking(false);
+    void heartbeat()
+      .then((beat) => setResultsAt(beat.lastSweepAt ?? null))
+      .catch(() => undefined);
+    if (settled.length > 0) announce(settled);
+    else notify('Sem resultados novos');
+  }, [announce, checking, notify, store, today, wallet.bets]);
+
+  const closeBet = useCallback(
+    (id: string) => {
+      const result = cashOut(id, byId);
+      if (!result.ok) {
+        notify(result.error ?? 'Fecho indisponível', 'err');
+        return;
+      }
+      buzz(18);
+      notify(`Aposta fechada · +${result.value} pts`, 'win');
+    },
+    [byId, notify],
+  );
+
+  const exportData = useCallback(() => {
+    const data = createBackup();
+    if (shareText(data, 'Backup BetBet')) {
+      notify('Backup pronto para guardar');
+      return;
+    }
+    if (copyText(data)) {
+      notify('Backup copiado');
+      return;
+    }
+    notify('Não foi possível exportar o backup', 'err');
+  }, [notify]);
+
+  const restoreData = useCallback(
+    (text: string) => {
+      const result = restoreBackup(text);
+      if (!result.ok) {
+        notify(result.error ?? 'Backup inválido', 'err');
+        return false;
+      }
+      setSlip([]);
+      setStakes({});
+      setToast(null);
+      notify(`Backup restaurado · ${result.bets ?? 0} apostas`, 'win');
+      return true;
+    },
+    [notify],
+  );
+
+  /** Drops whatever was half-built for the previous bank. */
+  const bankReplaced = useCallback(() => {
+    setSlip([]);
+    setStakes({});
+    setReceipt(null);
+    setOpenId(null);
+  }, []);
+
+  // One sync per launch: brings in a bank left on another device.
+  useEffect(() => {
+    if (syncStarted.current || !account()) return;
+    syncStarted.current = true;
+    void syncNow().then((outcome) => {
+      if (outcome.step === 'pull') {
+        bankReplaced();
+        notify(outcome.message, 'win');
+        return;
+      }
+      if (outcome.step === 'conflict') {
+        notify('A banca da conta é diferente · abre Conta para escolher', 'err');
+      }
+    });
+  }, [bankReplaced, notify]);
+
+  // Every change to the bank (a bet, a settlement, a cash out, a bonus, a
+  // rescue) is pushed once it settles down, so points earned without betting
+  // reach the account too. The first render is the launch sync's job.
+  useEffect(() => {
+    if (!bankSeen.current) {
+      bankSeen.current = true;
+      return;
+    }
+    pushSoon();
+  }, [wallet.bets, wallet.balance]);
+
+  // Leaving the app must not lose a push that is still waiting out its delay.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden) flushPush();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, []);
+
+  const grantRescue = useCallback(() => {
+    const gain = claimRescue(wallet.balance, todayLocal());
+    if (gain === null) {
+      notify('A banca de recurso já foi usada hoje', 'err');
+      return;
+    }
+    buzz(20);
+    notify(`Banca de recurso · +${gain} pts`, 'win');
+  }, [notify, wallet.balance]);
+
+  /** Opening a match also counts towards the missions that need no stake. */
+  const openCard = useCallback((id: string) => {
+    setOpenId(id);
+    noteMatchSeen(id, todayLocal());
+  }, []);
+
+  const claim = useCallback(
+    (mission: Mission) => {
+      if (claimMission(mission, todayLocal())) {
+        buzz(16);
+        notify(`Missão completa · +${mission.reward} pts`, 'win');
+      }
+    },
+    [notify],
+  );
+
+  const openMatch = openId ? matches[openId] : null;
+  const updatedLabel = updatedAt ? timeOfDay(new Date(updatedAt).toISOString()) : '—';
+  const resultsLabel = resultsAt
+    ? `Resultados actualizados ${sinceLabel(resultsAt, clock)}`
+    : 'Resultados por confirmar';
+  const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
+  const nextMatch = all.find((m) => m.state === 'pre');
+
+  const renderCard = (match: Match) => (
+    <MatchCard
+      key={match.id}
+      match={match}
+      isSelected={(market) => isSelected(match.id, market)}
+      onPick={toggle}
+      onOpen={openCard}
+    />
+  );
+
+  return (
+    <div className="app">
+      <header className="top">
+        <div className="top__row">
+          <div className="brand">
+            <span className="brand__mark">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M2 13h4l2.5-6.5L13 20l3-9 2 2h4"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <span className="brand__txt">
+              <span className="brand__name">BetBet</span>
+              <span className="brand__sub">APOSTAS SIMULADAS</span>
+            </span>
+          </div>
+          <button type="button" className="bal" onClick={() => setTab('conta')}>
+            <b>{pts(wallet.balance)}</b>
+            <span>PTS</span>
+          </button>
+        </div>
+      </header>
+
+      <Ticker matches={all} />
+
+      <main
+        className="main"
+        onTouchStart={(e) => {
+          if (window.scrollY <= 2) pullStart.current = e.touches[0].clientY;
+        }}
+        onTouchMove={(e) => {
+          if (pullStart.current === null) return;
+          const delta = e.touches[0].clientY - pullStart.current;
+          if (delta > 0) setPull(Math.min(delta * 0.45, 70));
+        }}
+        onTouchEnd={() => {
+          const delta = pull;
+          pullStart.current = null;
+          setPull(0);
+          if (delta > 45 && !refreshing) void refresh();
+        }}
+      >
+        <div className={`pull ${pull > 45 ? 'ready' : ''}`} style={{ height: pull }}>
+          {pull > 45 ? 'Larga para atualizar' : pull > 4 ? 'Puxa para atualizar' : ''}
+          {refreshing && pull <= 4 ? 'A atualizar…' : ''}
+        </div>
+
+        {away && (
+          <div className="away">
+            <div className="away__top">
+              <b>Novos resultados</b>
+              <button
+                type="button"
+                className="away__x"
+                aria-label="Fechar resumo"
+                onClick={dismissAway}
+              >
+                ✕
+              </button>
+            </div>
+            <span>{away.count === 1 ? '1 bilhete resolvido' : `${away.count} bilhetes resolvidos`}</span>
+            {away.bets.slice(0, 4).map((bet) => (
+              <div className="away__row" key={bet.id}>
+                <span>{betTitle(bet)}</span>
+                <b style={{ color: bet.status === 'lost' ? '#ff8a70' : 'var(--lime)' }}>
+                  {bet.status === 'lost' ? `-${bet.stake}` : `+${bet.payout}`}
+                </b>
+              </div>
+            ))}
+            {away.count > 4 && <span>e mais {away.count - 4}</span>}
+            <div className="away__row away__net">
+              <span>Saldo</span>
+              <b style={{ color: away.net < 0 ? '#ff8a70' : 'var(--lime)' }}>
+                {away.net >= 0 ? '+' : ''}
+                {away.net} pts
+              </b>
+            </div>
+          </div>
+        )}
+
+        {wallet.balance <= 0 && (
+          <div className="rescue">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <b>Ficaste sem pontos</b>
+              <span>
+                {rescueLeft
+                  ? `Recebe ${RESCUE_POINTS} pts para voltares a apostar. As missões de hoje também dão pontos e não pedem banca.`
+                  : 'Já recebeste a banca de recurso hoje. Volta amanhã ou ganha pontos com as missões de hoje.'}
+              </span>
+            </div>
+            {rescueLeft && (
+              <button type="button" className="rescue__b" onClick={grantRescue}>
+                +{RESCUE_POINTS} PTS
+              </button>
+            )}
+          </div>
+        )}
+
+        {tab === 'jogos' && (
+          <>
+            <section className="hero">
+              <div className="hero__top">
+                <span className="kicker">A TUA BANCA</span>
+                <span className="kicker" style={{ color: 'var(--lime)' }}>
+                  ODDS REAIS
+                </span>
+              </div>
+              <div className="hero__bal">
+                <b>{pts(wallet.balance)}</b>
+                <span>PONTOS</span>
+              </div>
+              <div className="hero__bar">
+                <i style={{ width: `${balancePct}%` }} />
+              </div>
+              <div className="hero__foot">
+                <span>
+                  EM JOGO <b>{pts(inPlay)}</b>
+                </span>
+                <span>
+                  APOSTAS <b>{st.total}</b>
+                </span>
+                <span>
+                  ROI <b>{st.staked > 0 ? `${signed(st.roi, 1)}%` : '—'}</b>
+                </span>
+              </div>
+            </section>
+
+            <div className="row kicker" style={{ marginTop: 13 }}>
+              <button type="button" className="kicker__btn" onClick={() => void refresh()}>
+                {offline ? 'SEM LIGAÇÃO · DADOS EM CACHE' : `ATUALIZADO ${updatedLabel}`}
+              </button>
+              <span className="spacer" />
+              <span>{live.length} EM DIRETO</span>
+            </div>
+
+            <div className="results">
+              <span className="results__when">{resultsLabel}</span>
+              <button
+                type="button"
+                className="results__btn"
+                onClick={() => void checkResults()}
+                disabled={checking}
+              >
+                {checking ? 'A actualizar…' : 'Actualizar resultados'}
+              </button>
+            </div>
+
+            <div className="days">
+              {days.map((d) => (
+                <button
+                  type="button"
+                  key={d}
+                  className={`day ${d === day ? 'on' : ''}`}
+                  onClick={() => setDay(d)}
+                >
+                  {dayChip(d)}
+                </button>
+              ))}
+            </div>
+
+            {activeLeagues.length > 1 && (
+              <div className="leagues">
+                <button
+                  type="button"
+                  className={`lg-chip ${league === null ? 'on' : ''}`}
+                  onClick={() => setLeague(null)}
+                >
+                  TODAS
+                </button>
+                {activeLeagues.map((l) => (
+                  <button
+                    type="button"
+                    key={l.slug}
+                    className={`lg-chip ${league === l.slug ? 'on' : ''}`}
+                    onClick={() => setLeague(league === l.slug ? null : l.slug)}
+                  >
+                    {l.abbr}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {liveVisible.length > 0 && (
+              <>
+                <div className="sec">
+                  <h2>Em direto</h2>
+                  <span className="line" />
+                  <span className="count">{liveVisible.length}</span>
+                </div>
+                <div className="list">{liveVisible.map(renderCard)}</div>
+              </>
+            )}
+
+            {loading && visible.length === 0 && (
+              <div className="list" style={{ marginTop: 16 }}>
+                <div className="sk" />
+                <div className="sk" />
+                <div className="sk" />
+              </div>
+            )}
+
+            {!loading && groups.length === 0 && liveVisible.length === 0 && (
+              <div className="empty" style={{ marginTop: 16 }}>
+                <IconInfo />
+                <h3>Sem jogos</h3>
+                <p>Não há partidas com mercado neste dia. Experimenta outro dia ou outra liga.</p>
+              </div>
+            )}
+
+            {groups.map((group) => (
+              <section key={group.name}>
+                <div className="sec">
+                  <h2>{group.name}</h2>
+                  <span className="line" />
+                  <span className="count">{group.matches.length}</span>
+                </div>
+                <div className="list">{group.matches.map(renderCard)}</div>
+              </section>
+            ))}
+          </>
+        )}
+
+        {tab === 'vivo' && (
+          <>
+            <div className="sec" style={{ marginTop: 6 }}>
+              <h2>Ao vivo</h2>
+              <span className="line" />
+              <span className="count">{live.length}</span>
+            </div>
+            <p className="muted" style={{ marginBottom: 12 }}>
+              As odds ao vivo recalculam a cada 30 segundos com o resultado e o minuto de jogo. Com os
+              alertas ativos, cada golo avisa-te.
+            </p>
+            {live.length === 0 ? (
+              <div className="empty">
+                <IconLive />
+                <h3>Nenhum jogo em curso</h3>
+                <p>
+                  {nextMatch
+                    ? `O próximo arranca ${dayChip(nextMatch.day) === 'HOJE' ? 'hoje' : 'em breve'} às ${timeOfDay(nextMatch.kickoff)} — ${nextMatch.home.short} vs ${nextMatch.away.short}.`
+                    : 'Assim que houver jogos em curso, aparecem aqui com mercados a mexer.'}
+                </p>
+              </div>
+            ) : (
+              <div className="list">{live.map(renderCard)}</div>
+            )}
+          </>
+        )}
+
+        {tab === 'bilhete' && (
+          <BetSlip
+            items={slipItems}
+            stakes={stakes}
+            balance={wallet.balance}
+            mode={slipMode}
+            multiStake={multiStake}
+            onMode={setSlipMode}
+            onMultiStake={setMultiStake}
+            onStake={(key, value) => setStakes((prev) => ({ ...prev, [key]: value }))}
+            onRemove={(key) => {
+              setSlip((prev) => prev.filter((s) => `${s.matchId}:${s.market}` !== key));
+            }}
+            onPlace={place}
+            onBrowse={() => setTab('jogos')}
+          />
+        )}
+
+        {tab === 'ranking' && <Ranking />}
+
+        {tab === 'conta' && (
+          <Account
+            wallet={wallet}
+            stats={st}
+            offers={offers}
+            today={today}
+            checking={checking}
+            resultsLabel={resultsLabel}
+            onCheck={checkResults}
+            onCashOut={closeBet}
+            onClaim={claim}
+            onExport={exportData}
+            onRestore={restoreData}
+            onBankReplaced={bankReplaced}
+            onReset={() => {
+              if (window.confirm('Reiniciar a banca com 100 pontos? O histórico, missões e conquistas são apagados.')) {
+                resetWallet();
+                resetProgress();
+                setSlip([]);
+                setStakes({});
+                notify('Banca reiniciada');
+              }
+            }}
+          />
+        )}
+      </main>
+
+      {slip.length > 0 && tab !== 'bilhete' && (
+        <button type="button" className="slipbar" onClick={() => setTab('bilhete')}>
+          <span className="row" style={{ gap: 8 }}>
+            <IconSlip />
+            <span className="slipbar__txt">
+              {slip.length} {slip.length === 1 ? 'seleção' : 'seleções'}
+            </span>
+          </span>
+          <span className="slipbar__cta">Abrir bilhete ›</span>
+        </button>
+      )}
+
+      <BottomNav tab={tab} onChange={setTab} slipCount={slip.length} />
+
+      {openMatch && (
+        <MatchSheet
+          match={openMatch}
+          isSelected={(market) => isSelected(openMatch.id, market)}
+          onPick={(market) => toggle(openMatch, market)}
+          onClose={() => setOpenId(null)}
+        />
+      )}
+
+      {receipt && <ReceiptCard data={receipt} onClose={() => setReceipt(null)} />}
+
+      {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
+    </div>
+  );
+}

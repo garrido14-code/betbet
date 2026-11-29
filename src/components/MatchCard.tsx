@@ -1,0 +1,95 @@
+import { buildMarkets, leagueLabel, marketShort } from '../lib/espn';
+import { kickoffRelative, timeOfDay } from '../lib/format';
+import type { MarketKey, Match } from '../lib/types';
+import { Crest, OddButton, ProbBar } from './ui';
+
+interface Props {
+  match: Match;
+  isSelected: (market: MarketKey) => boolean;
+  onPick: (match: Match, market: MarketKey) => void;
+  onOpen: (id: string) => void;
+}
+
+function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
+  const team = match[side];
+  const other = side === 'home' ? match.away : match.home;
+  const showScore = match.state !== 'pre';
+  const cls =
+    showScore && team.score !== null && other.score !== null
+      ? team.score > other.score
+        ? 'win'
+        : team.score < other.score
+          ? 'lose'
+          : ''
+      : '';
+  return (
+    <div className={`team ${cls}`}>
+      <Crest team={team} />
+      <span className="team__n">{team.short}</span>
+      {showScore && <span className="team__s">{team.score ?? 0}</span>}
+    </div>
+  );
+}
+
+export function MatchCard({ match, isSelected, onPick, onOpen }: Props) {
+  const mk = buildMarkets(match);
+  const live = match.state === 'in';
+  const post = match.state === 'post';
+  const hasAny = mk.home !== null || mk.over25 !== null;
+  const closed = (market: MarketKey) => post || mk[market] === null;
+
+  return (
+    <article
+      className={`match ${live ? 'is-live' : ''}`}
+      onClick={() => onOpen(match.id)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') onOpen(match.id);
+      }}
+    >
+      <div className="m-top">
+        <span className="lg">{leagueLabel(match)}</span>
+        <span className="grow" />
+        {live && (
+          <span className="chip-live">
+            <i className="dot" />
+            {match.clockText || `${match.minute}'`}
+          </span>
+        )}
+        {post && <span className="chip-ft">{match.detail || 'FT'}</span>}
+        {!live && !post && (
+          <span className="chip-time">
+            {timeOfDay(match.kickoff)} · {kickoffRelative(match.kickoff)}
+          </span>
+        )}
+      </div>
+
+      <div className="m-teams">
+        <TeamRow match={match} side="home" />
+        <TeamRow match={match} side="away" />
+      </div>
+
+      {live && mk.probs && <ProbBar probs={mk.probs} />}
+
+      {hasAny ? (
+        <div className="mkts">
+          {(['home', 'draw', 'away', 'over25', 'under25'] as MarketKey[]).map((market) => (
+            <OddButton
+              key={market}
+              label={marketShort(market)}
+              value={mk[market]}
+              selected={isSelected(market)}
+              disabled={closed(market)}
+              onPick={() => onPick(match, market)}
+            />
+          ))}
+        </div>
+      ) : (
+        <p className="muted" style={{ marginTop: 4 }}>
+          {post ? 'Jogo terminado.' : 'Sem mercado disponível para este jogo.'}
+        </p>
+      )}
+    </article>
+  );
+}

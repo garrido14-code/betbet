@@ -1,0 +1,537 @@
+import { createRequire } from 'node:module';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { d1Store } from './api.js';
+
+// Loaded through require so the Vite module resolver never has to know
+// `node:sqlite`: it is a builtin this test only needs at run time.
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+
+/**
+ * The deployed store talks to D1, so its SQL never runs under vitest. This
+ * shim gives it a real SQLite engine instead (node:sqlite), which is the same
+ * dialect D1 uses: the statements are parsed and executed for real, not faked.
+ */
+function sqliteD1(db) {
+  const statement = (sql) => {
+    let args = [];
+    const api = {
+      bind(...values) {
+        args = values;
+        return api;
+      },
+      async run() {
+        const result = db.prepare(sql).run(...args);
+        return { meta: { changes: Number(result.changes) } };
+      },
+      async all() {
+        return { results: db.prepare(sql).all(...args) };
+      },
+      async first() {
+        return db.prepare(sql).get(...args) ?? null;
+      },
+    };
+    return api;
+  };
+  return {
+    prepare: statement,
+    // D1 runs a batch in one transaction, so a failure leaves nothing behind.
+    async batch(statements) {
+      db.exec('BEGIN');
+      try {
+        const results = [];
+        for (const item of statements) results.push(await item.run());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+}
+
+const HOUR = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR;
+const KICKOFF = Date.parse('2026-11-25T18:00:00.000Z');
+const NOW = KICKOFF + 3 * HOUR;
+const DAY = '2026-11-25';
+const ACCOUNT = 'acc-1';
+/** A kick-off old enough to be annulled, and the cutoff the store derives from it. */
+const STALE = KICKOFF - 4 * DAY_MS;
+const EXPIRE_CUTOFF = KICKOFF - 3 * DAY_MS;
+
+const indexed = (betId, matchId, kickoff = KICKOFF) => ({
+  betId,
+  matchId,
+  league: 'por.1',
+  market: 'home',
+  kickoff,
+  day: DAY,
+});
+
+let db;
+let store;
+
+beforeEach(async () => {
+  db = new DatabaseSync(':memory:');
+  store = d1Store(sqliteD1(db));
+  await store.ready();
+});
+
+/** A leg the referee has already decided, so the ticket can be claimed. */
+const decide = (matchId, betId = 'b-1', status = 'won') =>
+  store.settleLeg({
+    accountId: ACCOUNT,
+    betId,
+    matchId,
+    status,
+    score: '2-0',
+    now: NOW,
+    realKickoff: KICKOFF,
+  });
+
+const statuses = async (betId = 'b-1') =>
+  (await store.legsOfBet(ACCOUNT, betId)).map((leg) => leg.status).sort();
+
+/** An accounts row, for the routes that only read the profile and the ranking. */
+const addAccount = (id, { nickname = null, revision = 0, xp = 0, wins = 0, settled = 0 } = {}) =>
+  db
+    .prepare(
+      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled)
+       VALUES (?, ?, ?, 'Nome', ?, ?, ?, ?, ?)`,
+    )
+    .run(id, revision, NOW, nickname, nickname?.toLowerCase() ?? null, xp, wins, settled);
+
+describe('D1 claimTicket', () => {
+  it('claims a closed ticket once and refuses a replay', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-1', '402')], NOW);
+    await decide('401');
+    await decide('402');
+
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(true);
+    // A second sweep, a cron overlap or a re-upload must not pay twice.
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW + 60_000)).toBe(false);
+    const rows = db.prepare('SELECT account_id, bet_id, at FROM scored_bets').all();
+    expect(rows).toHaveLength(1);
+  });
+
+  it('refuses a ticket that still has an open leg, then accepts it', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-1', '402')], NOW);
+    await decide('401');
+
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(false);
+
+    await decide('402');
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(true);
+  });
+
+  it('keeps tickets of different accounts and different bets apart', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-2', '401')], NOW);
+    // The very same match feeds two different bets: each is its own ticket.
+    await decide('401', 'b-1');
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(true);
+    expect(await store.claimTicket(ACCOUNT, 'b-2', NOW)).toBe(false);
+
+    await decide('401', 'b-2');
+    expect(await store.claimTicket(ACCOUNT, 'b-2', NOW)).toBe(true);
+    // A claim never leaks to another account with the same bet id.
+    expect(await store.claimTicket('acc-2', 'b-1', NOW)).toBe(true);
+  });
+});
+
+describe('D1 expireLegs', () => {
+  it('annuls only the pending legs older than the cutoff', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401', STALE), indexed('b-1', '402', KICKOFF)], NOW);
+    await store.syncLegs(ACCOUNT, [indexed('b-2', '403', STALE)], NOW);
+    expect(await decide('403', 'b-2')).toBe(true);
+
+    // Only the stale bet is announced; the decided leg of b-2 is left alone.
+    expect(await store.expireLegs(EXPIRE_CUTOFF, NOW)).toEqual([{ accountId: ACCOUNT, betId: 'b-1' }]);
+    // The leg still inside its window stays pending.
+    expect(await statuses()).toEqual(['pending', 'void']);
+    // An annulled leg carries no score, so it can never look like a result.
+    const row = db
+      .prepare("SELECT status, score, real_kickoff FROM bet_legs WHERE match_id = '401'")
+      .get();
+    expect(row).toEqual({ status: 'void', score: null, real_kickoff: null });
+  });
+
+  it('returns nothing when every leg is still inside its window', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401', KICKOFF)], NOW);
+    expect(await store.expireLegs(EXPIRE_CUTOFF, NOW)).toEqual([]);
+    expect(await statuses()).toEqual(['pending']);
+  });
+
+  it('releases the ticket once its last pending leg expires', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401', STALE), indexed('b-1', '402', STALE)], NOW);
+    expect(await decide('401')).toBe(true);
+
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(false);
+
+    // The decided leg is left alone; only the stale pending one is annulled.
+    expect(await store.expireLegs(EXPIRE_CUTOFF, NOW)).toEqual([{ accountId: ACCOUNT, betId: 'b-1' }]);
+    expect(await statuses()).toEqual(['void', 'won']);
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(true);
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(false);
+  });
+});
+
+describe('D1 settleLeg', () => {
+  it('decides a pending leg once and refuses every later write', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401')], NOW);
+    expect(await decide('401')).toBe(true);
+
+    // A cron overlap or a later, different score cannot rewrite a decided leg.
+    expect(await decide('401', 'b-1', 'lost')).toBe(false);
+
+    const row = db
+      .prepare('SELECT status, score, settled_at, real_kickoff FROM bet_legs WHERE match_id = ?')
+      .get('401');
+    expect(row).toEqual({ status: 'won', score: '2-0', settled_at: NOW, real_kickoff: KICKOFF });
+  });
+
+  it('refuses a leg it never indexed', async () => {
+    expect(await decide('999')).toBe(false);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM bet_legs').get().n).toBe(0);
+  });
+});
+
+describe('D1 dueLegGroups', () => {
+  it('one group per league and day, oldest kick-off first', async () => {
+    await store.syncLegs(
+      ACCOUNT,
+      [
+        indexed('b-1', '401', KICKOFF),
+        // Same league and day as the leg above: one group, keyed by the earliest.
+        indexed('b-2', '402', KICKOFF - HOUR),
+        { ...indexed('b-3', '501', KICKOFF - 2 * HOUR), league: 'esp.1', day: '2026-11-24' },
+        { ...indexed('b-4', '601', KICKOFF - DAY_MS), league: 'ing.1', day: '2026-11-24' },
+      ],
+      NOW,
+    );
+
+    expect(await store.dueLegGroups(NOW, 10)).toEqual([
+      { league: 'ing.1', day: '2026-11-24' },
+      { league: 'esp.1', day: '2026-11-24' },
+      { league: 'por.1', day: '2026-11-25' },
+    ]);
+  });
+
+  it('ignores legs still ahead and legs already decided', async () => {
+    await store.syncLegs(
+      ACCOUNT,
+      [
+        { ...indexed('b-1', '401', NOW + HOUR), league: 'esp.1' },
+        indexed('b-2', '402', KICKOFF),
+        { ...indexed('b-3', '403', KICKOFF), league: 'ita.1' },
+      ],
+      NOW,
+    );
+    expect(await decide('402', 'b-2')).toBe(true);
+
+    expect(await store.dueLegGroups(NOW, 10)).toEqual([{ league: 'ita.1', day: DAY }]);
+  });
+
+  it('caps how many groups one sweep may fetch', async () => {
+    await store.syncLegs(
+      ACCOUNT,
+      [
+        { ...indexed('b-1', '401', KICKOFF - 3 * HOUR), league: 'ing.1' },
+        { ...indexed('b-2', '402', KICKOFF - 2 * HOUR), league: 'esp.1' },
+        { ...indexed('b-3', '403', KICKOFF - HOUR), league: 'ita.1' },
+      ],
+      NOW,
+    );
+
+    expect(await store.dueLegGroups(NOW, 2)).toEqual([
+      { league: 'ing.1', day: DAY },
+      { league: 'esp.1', day: DAY },
+    ]);
+  });
+});
+
+describe('D1 syncLegs', () => {
+  it('keeps the first arrival of a leg and never rewrites it', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401', KICKOFF)], NOW);
+    // The same leg comes back later with another kick-off: the first wins, so
+    // indexed_at keeps pointing at the moment that leg really reached us.
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401', KICKOFF + 24 * 60 * 60 * 1000)], NOW + 60_000);
+
+    const rows = db
+      .prepare('SELECT market, kickoff, indexed_at, status FROM bet_legs WHERE match_id = ?')
+      .all('401');
+    expect(rows).toEqual([{ market: 'home', kickoff: KICKOFF, indexed_at: NOW, status: 'pending' }]);
+  });
+
+  it('does not reopen a decided leg', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401')], NOW);
+    expect(await decide('401')).toBe(true);
+
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401')], NOW + 60_000);
+    // Still decided: a re-upload cannot put the leg back in the sweep's queue.
+    expect(await statuses()).toEqual(['won']);
+  });
+});
+
+describe('D1 addScore', () => {
+  const insertAccount = (id) =>
+    db
+      .prepare(
+        'INSERT INTO accounts (id, nickname, nickname_key, updated_at, xp, wins, settled) VALUES (?, ?, ?, ?, 0, 0, 0)',
+      )
+      .run(id, id, id, NOW);
+  const score = (id) => db.prepare('SELECT xp, wins, settled FROM accounts WHERE id = ?').get(id);
+
+  it('adds the XP a closed ticket is worth', async () => {
+    insertAccount(ACCOUNT);
+    await store.addScore(ACCOUNT, { xp: 35, wins: 1, settled: 1 });
+    // The three counters are added independently, so they must not be swapped.
+    await store.addScore(ACCOUNT, { xp: 10, wins: 1, settled: 0 });
+
+    expect(score(ACCOUNT)).toEqual({ xp: 45, wins: 2, settled: 1 });
+  });
+
+  it('only touches the account it was given', async () => {
+    insertAccount(ACCOUNT);
+    insertAccount('acc-2');
+
+    await store.addScore(ACCOUNT, { xp: 35, wins: 1, settled: 1 });
+    expect(score('acc-2')).toEqual({ xp: 0, wins: 0, settled: 0 });
+  });
+
+  it('does nothing for an account that no longer exists', async () => {
+    await expect(store.addScore('gone', { xp: 10, wins: 1, settled: 1 })).resolves.toBeUndefined();
+  });
+});
+
+describe('D1 pruneLegs', () => {
+  it('drops decided legs past the retention window and nothing else', async () => {
+    const longAgo = NOW - 40 * DAY_MS;
+    await store.syncLegs(
+      ACCOUNT,
+      [indexed('b-1', '401'), indexed('b-2', '402'), indexed('b-3', '403')],
+      NOW,
+    );
+    // 401 stays pending, 402 was decided long ago, 403 was decided just now.
+    expect(
+      await store.settleLeg({
+        accountId: ACCOUNT,
+        betId: 'b-2',
+        matchId: '402',
+        status: 'won',
+        score: '2-0',
+        now: longAgo,
+        realKickoff: KICKOFF,
+      }),
+    ).toBe(true);
+    expect(await decide('403', 'b-3')).toBe(true);
+
+    await store.pruneLegs(NOW - 30 * DAY_MS);
+
+    const left = db
+      .prepare('SELECT match_id FROM bet_legs ORDER BY match_id')
+      .all()
+      .map((row) => row.match_id);
+    expect(left).toEqual(['401', '403']);
+  });
+});
+
+describe('D1 replacePayload', () => {
+  it('only replaces the revision the device based its upload on', async () => {
+    addAccount(ACCOUNT);
+    expect(await store.replacePayload(ACCOUNT, 'first', 0, NOW)).toBe(true);
+    // Another device already wrote: the stale base revision is refused.
+    expect(await store.replacePayload(ACCOUNT, 'stale', 0, NOW + 1_000)).toBe(false);
+
+    expect(db.prepare('SELECT payload, revision, updated_at FROM accounts WHERE id = ?').get(ACCOUNT)).toEqual({
+      payload: 'first',
+      revision: 1,
+      updated_at: NOW,
+    });
+
+    expect(await store.replacePayload(ACCOUNT, 'second', 1, NOW + 2_000)).toBe(true);
+    expect(db.prepare('SELECT payload, revision FROM accounts WHERE id = ?').get(ACCOUNT)).toEqual({
+      payload: 'second',
+      revision: 2,
+    });
+  });
+
+  it('refuses an account that does not exist', async () => {
+    expect(await store.replacePayload('gone', 'x', 0, NOW)).toBe(false);
+  });
+});
+
+describe('D1 bumpAttempt', () => {
+  const WINDOW = 60_000;
+
+  it('counts attempts inside one fixed window', async () => {
+    expect(await store.bumpAttempt('login:abc', WINDOW, NOW)).toEqual({ count: 1, expiresAt: NOW + WINDOW });
+    // A later attempt does not push the window back: that would make the limit
+    // impossible to reach for a client that keeps trying.
+    expect(await store.bumpAttempt('login:abc', WINDOW, NOW + 1_000)).toEqual({
+      count: 2,
+      expiresAt: NOW + WINDOW,
+    });
+  });
+
+  it('starts over once the window has expired', async () => {
+    await store.bumpAttempt('login:abc', WINDOW, NOW);
+    // The window ends exactly at NOW + WINDOW, so that instant is already a new one.
+    expect(await store.bumpAttempt('login:abc', WINDOW, NOW + WINDOW)).toEqual({
+      count: 1,
+      expiresAt: NOW + 2 * WINDOW,
+    });
+  });
+
+  it('keeps one counter per bucket', async () => {
+    await store.bumpAttempt('login:abc', WINDOW, NOW);
+    await store.bumpAttempt('login:abc', WINDOW, NOW + 1);
+    expect(await store.bumpAttempt('login:def', WINDOW, NOW + 2)).toEqual({
+      count: 1,
+      expiresAt: NOW + 2 + WINDOW,
+    });
+  });
+});
+
+describe('D1 leaderboard', () => {
+  it('ranks by xp, then wins, then nickname, without unregistered rows', async () => {
+    addAccount('a1', { nickname: 'ana', xp: 30, wins: 1 });
+    addAccount('a2', { nickname: 'bia', xp: 30, wins: 2 });
+    addAccount('a3', { nickname: 'caio', xp: 40 });
+    addAccount('a4', { nickname: 'zulu', xp: 30, wins: 1 });
+    // A row that never finished registering has no nickname to show.
+    addAccount('a5', { xp: 99 });
+
+    const rows = await store.leaderboard(10);
+    expect(rows.map((row) => row.nickname)).toEqual(['caio', 'bia', 'ana', 'zulu']);
+  });
+
+  it('honours the limit', async () => {
+    addAccount('a1', { nickname: 'ana', xp: 30 });
+    addAccount('a2', { nickname: 'bia', xp: 20 });
+    addAccount('a3', { nickname: 'caio', xp: 10 });
+
+    expect((await store.leaderboard(2)).map((row) => row.nickname)).toEqual(['ana', 'bia']);
+  });
+});
+
+describe('D1 playerCount', () => {
+  it('counts only players with a profile', async () => {
+    expect(await store.playerCount()).toBe(0);
+    addAccount('a1', { nickname: 'ana' });
+    addAccount('a2', { nickname: 'bia' });
+    addAccount('a3');
+
+    expect(await store.playerCount()).toBe(2);
+  });
+});
+
+describe('D1 settledLegs', () => {
+  const at = (hoursAgo) => NOW - hoursAgo * HOUR;
+  const settle = (matchId, betId, status, now, accountId = ACCOUNT) =>
+    store.settleLeg({
+      accountId,
+      betId,
+      matchId,
+      status,
+      score: status === 'void' ? null : '2-0',
+      now,
+      realKickoff: KICKOFF,
+    });
+
+  beforeEach(async () => {
+    await store.syncLegs(
+      ACCOUNT,
+      [indexed('b-1', '401'), indexed('b-2', '402'), indexed('b-3', '403'), indexed('b-4', '404')],
+      NOW,
+    );
+    await store.syncLegs('acc-2', [indexed('b-9', '409')], NOW);
+    expect(await settle('401', 'b-1', 'won', at(3))).toBe(true);
+    expect(await settle('402', 'b-2', 'lost', at(2))).toBe(true);
+    expect(await settle('403', 'b-3', 'void', at(1))).toBe(true);
+    // Same instant as 403, but another account: it belongs to that player only.
+    expect(await settle('409', 'b-9', 'won', at(1), 'acc-2')).toBe(true);
+    // 404 stays pending and is never delivered.
+  });
+
+  it('delivers what was decided after the cursor, for this account only', async () => {
+    expect(await store.settledLegs(ACCOUNT, at(2), 10)).toEqual([
+      { betId: 'b-3', matchId: '403', status: 'void', score: null, settledAt: at(1) },
+    ]);
+  });
+
+  it('delivers oldest first up to the limit', async () => {
+    const rows = await store.settledLegs(ACCOUNT, 0, 2);
+    expect(rows.map((row) => [row.betId, row.settledAt])).toEqual([
+      ['b-1', at(3)],
+      ['b-2', at(2)],
+    ]);
+  });
+});
+
+describe('D1 attempts cleanup', () => {
+  it('sweeps expired buckets on the five-hundredth bump, keeping the live ones', async () => {
+    const insert = db.prepare('INSERT INTO attempts (bucket, count, expires_at) VALUES (?, ?, ?)');
+    insert.run('login:past', 5, NOW - 1);
+    insert.run('login:boundary', 5, NOW);
+    insert.run('login:live', 5, NOW + 1);
+
+    const buckets = () =>
+      db
+        .prepare('SELECT bucket FROM attempts ORDER BY bucket')
+        .all()
+        .map((row) => row.bucket);
+
+    // The cleanup only runs every 500 bumps, so the 499th must not touch a thing.
+    for (let i = 0; i < 499; i += 1) await store.bumpAttempt('clean:abc', 60_000, NOW);
+    expect(buckets()).toEqual(['clean:abc', 'login:boundary', 'login:live', 'login:past']);
+
+    await store.bumpAttempt('clean:abc', 60_000, NOW);
+    // Expired at this instant (`<= now`) goes, one second later stays.
+    expect(buckets()).toEqual(['clean:abc', 'login:live']);
+  });
+});
+
+describe('D1 deleteAccount', () => {
+  const count = (sql, ...args) => db.prepare(sql).get(...args).n;
+
+  it('removes the legs, claims, tokens and row of that account only', async () => {
+    const insert = db.prepare(
+      'INSERT INTO accounts (id, nickname, nickname_key, updated_at) VALUES (?, ?, ?, ?)',
+    );
+    insert.run(ACCOUNT, 'Teste', 'teste', NOW);
+    insert.run('acc-2', 'Outro', 'outro', NOW);
+    db.prepare('INSERT INTO tokens (token_hash, account_id) VALUES (?, ?)').run('h1', ACCOUNT);
+    db.prepare('INSERT INTO tokens (token_hash, account_id) VALUES (?, ?)').run('h2', 'acc-2');
+
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-2', '402')], NOW);
+    await store.syncLegs('acc-2', [indexed('b-1', '401')], NOW);
+    expect(await decide('401')).toBe(true);
+    expect(await decide('402', 'b-2')).toBe(true);
+    expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(true);
+    expect(await store.claimTicket(ACCOUNT, 'b-2', NOW)).toBe(true);
+
+    await store.deleteAccount(ACCOUNT);
+
+    expect(count('SELECT COUNT(*) AS n FROM accounts WHERE id = ?', ACCOUNT)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM tokens WHERE account_id = ?', ACCOUNT)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM bet_legs WHERE account_id = ?', ACCOUNT)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM scored_bets WHERE account_id = ?', ACCOUNT)).toBe(0);
+
+    // The other player keeps every row, including the very same match.
+    expect(count('SELECT COUNT(*) AS n FROM accounts WHERE id = ?', 'acc-2')).toBe(1);
+    expect(count('SELECT COUNT(*) AS n FROM tokens WHERE account_id = ?', 'acc-2')).toBe(1);
+    expect(count('SELECT COUNT(*) AS n FROM bet_legs WHERE account_id = ?', 'acc-2')).toBe(1);
+  });
+
+  it('is safe to repeat, since the API also deletes on request', async () => {
+    db.prepare('INSERT INTO accounts (id, nickname, nickname_key, updated_at) VALUES (?, ?, ?, ?)').run(
+      ACCOUNT,
+      'Teste',
+      'teste',
+      NOW,
+    );
+    await store.deleteAccount(ACCOUNT);
+    await expect(store.deleteAccount(ACCOUNT)).resolves.toBeUndefined();
+  });
+});

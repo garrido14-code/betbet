@@ -1,0 +1,305 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Match } from './types';
+import {
+  START_BALANCE,
+  awaitingResult,
+  cashOut,
+  cashOutOffer,
+  combinedOdds,
+  getWallet,
+  placeBets,
+  resetWallet,
+  settleMatches,
+  validateWallet,
+  walletSnapshot,
+  wins,
+} from './wallet';
+
+function team(abbr: string) {
+  return { name: abbr, short: abbr, abbr, logo: null, score: null, form: null, id: abbr };
+}
+
+function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
+  return {
+    id,
+    league: 'eng.1',
+    leagueName: 'Premier League',
+    leagueAbbr: 'ING',
+    kickoff: '2026-11-24T20:00:00Z',
+    day: '2026-11-24',
+    state: 'pre',
+    minute: 0,
+    clockText: '',
+    detail: '',
+    home: team('ARS'),
+    away: team('CHE'),
+    venue: null,
+    raw: { home: 2, draw: 3.4, away: 3.8, totalLine: 2.5, over: 1.9, under: 1.95, provider: 'test' },
+    ...overrides,
+  };
+}
+
+function finalMatch(id: string, goalsHome: number, goalsAway: number): Match {
+  const match = makeMatch(id, { state: 'post', minute: 90 });
+  return {
+    ...match,
+    home: { ...match.home, score: goalsHome },
+    away: { ...match.away, score: goalsAway },
+  };
+}
+
+const pick = (match: Match, stake = 10, market: 'home' | 'away' = 'home') => ({
+  match,
+  market,
+  odds: 2,
+  label: market,
+  stake,
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  resetWallet();
+});
+
+describe('wins', () => {
+  it.each([
+    ['home', 2, 1, true],
+    ['home', 1, 1, false],
+    ['draw', 1, 1, true],
+    ['draw', 2, 1, false],
+    ['away', 0, 3, true],
+    ['away', 2, 2, false],
+    ['over25', 2, 1, true],
+    ['over25', 1, 1, false],
+    ['under25', 1, 1, true],
+    ['under25', 2, 1, false],
+    ['btts', 1, 1, true],
+    ['btts', 2, 0, false],
+    ['bttsNo', 2, 0, true],
+    ['bttsNo', 1, 1, false],
+    ['dc1x', 2, 1, true],
+    ['dc1x', 0, 1, false],
+    ['dcx2', 1, 1, true],
+    ['dcx2', 2, 1, false],
+    ['dc12', 2, 1, true],
+    ['dc12', 1, 1, false],
+    ['hcpHome', 2, 0, true],
+    ['hcpHome', 2, 1, false],
+    ['hcpAway', 2, 1, true],
+    ['hcpAway', 3, 0, false],
+    ['homeOver15', 2, 0, true],
+    ['homeOver15', 1, 0, false],
+    ['awayOver15', 0, 2, true],
+    ['awayOver15', 0, 1, false],
+  ] as const)('%s %i-%i → %s', (market, goalsHome, goalsAway, expected) => {
+    expect(wins(market, goalsHome, goalsAway)).toBe(expected);
+  });
+});
+
+describe('placeBets', () => {
+  it('rejects an empty slip', () => {
+    expect(placeBets('single', []).ok).toBe(false);
+  });
+
+  it('rejects a zero stake', () => {
+    const result = placeBets('single', [pick(makeMatch('m1'), 0)]);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('Define um valor por aposta');
+  });
+
+  it('rejects a multiple with one selection', () => {
+    expect(placeBets('multiple', [pick(makeMatch('m1'))]).ok).toBe(false);
+  });
+
+  it('rejects two selections from the same match', () => {
+    const match = makeMatch('m1');
+    const result = placeBets('multiple', [pick(match), pick(match, 10, 'away')]);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('Seleções do mesmo jogo não podem combinar');
+  });
+
+  it('rejects a stake above the balance', () => {
+    const result = placeBets('single', [pick(makeMatch('m1'), START_BALANCE + 1)]);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('Pontos insuficientes');
+  });
+
+  it('takes the stake out of the balance and keeps the bet pending', () => {
+    const result = placeBets('single', [pick(makeMatch('m1'), 10)]);
+    expect(result.ok).toBe(true);
+    const wallet = getWallet();
+    expect(wallet.balance).toBe(START_BALANCE - 10);
+    expect(wallet.bets).toHaveLength(1);
+    expect(wallet.bets[0].status).toBe('pending');
+    expect(wallet.bets[0].potential).toBe(20);
+  });
+
+  it('multiplies the odds of a multiple', () => {
+    expect(combinedOdds([pick(makeMatch('m1')), pick(makeMatch('m2')), pick(makeMatch('m3'))])).toBe(8);
+    const result = placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
+    expect(result.combined).toBe(4);
+    expect(getWallet().balance).toBe(START_BALANCE - 10);
+  });
+});
+
+describe('settleMatches', () => {
+  it('pays a winning single', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const settled = settleMatches([finalMatch('m1', 2, 1)]);
+    expect(settled).toHaveLength(1);
+    expect(settled[0].status).toBe('won');
+    expect(settled[0].payout).toBe(20);
+    expect(settled[0].finalScore).toBe('2–1');
+    expect(getWallet().balance).toBe(START_BALANCE + 10);
+  });
+
+  it('voids a losing single without paying', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const settled = settleMatches([finalMatch('m1', 0, 2)]);
+    expect(settled[0].status).toBe('lost');
+    expect(settled[0].payout).toBe(0);
+    expect(getWallet().balance).toBe(START_BALANCE - 10);
+  });
+
+  it('leaves bets alone while the match is still playing', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const live = makeMatch('m1', { state: 'in', minute: 60 });
+    expect(settleMatches([live])).toHaveLength(0);
+    expect(getWallet().bets[0].status).toBe('pending');
+  });
+
+  it('ignores a match that is not loaded at all', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    expect(settleMatches([finalMatch('other', 2, 1)])).toHaveLength(0);
+    expect(getWallet().bets[0].status).toBe('pending');
+  });
+
+  it('loses a multiple as soon as one leg fails', () => {
+    placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
+    const settled = settleMatches([finalMatch('m1', 0, 1)]);
+    expect(settled).toHaveLength(1);
+    expect(settled[0].status).toBe('lost');
+    expect(getWallet().balance).toBe(START_BALANCE - 10);
+  });
+
+  it('pays a multiple when every leg wins', () => {
+    placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
+    settleMatches([finalMatch('m1', 2, 0)]);
+    expect(getWallet().bets[0].status).toBe('pending');
+    const settled = settleMatches([finalMatch('m1', 2, 0), finalMatch('m2', 3, 1)]);
+    expect(settled).toHaveLength(1);
+    expect(settled[0].status).toBe('won');
+    expect(settled[0].payout).toBe(40);
+    expect(getWallet().balance).toBe(START_BALANCE + 30);
+  });
+});
+
+describe('cash out', () => {
+  const offers = (match: Match) => new Map([[match.id, match]]);
+
+  it('offers 90% of the fair value before kick-off', () => {
+    const match = makeMatch('m1');
+    placeBets('single', [pick(match, 10)]);
+    const bet = getWallet().bets[0];
+    expect(cashOutOffer(bet, offers(match))).toBe(9);
+  });
+
+  it('credits the offer and closes the bet', () => {
+    const match = makeMatch('m1');
+    placeBets('single', [pick(match, 10)]);
+    const bet = getWallet().bets[0];
+    const result = cashOut(bet.id, offers(match));
+    expect(result.ok).toBe(true);
+    expect(result.value).toBe(9);
+    const wallet = getWallet();
+    expect(wallet.balance).toBe(START_BALANCE - 1);
+    expect(wallet.bets[0].status).toBe('cashed');
+    expect(wallet.bets[0].payout).toBe(9);
+    expect(wallet.bets[0].settledAt).not.toBeNull();
+  });
+
+  it('has no offer for a bet that already lost', () => {
+    const match = makeMatch('m1');
+    placeBets('single', [pick(match, 10)]);
+    settleMatches([finalMatch('m1', 0, 1)]);
+    expect(cashOutOffer(getWallet().bets[0], offers(match))).toBeNull();
+  });
+
+  it('has no offer once the bet is already closed', () => {
+    const match = makeMatch('m1');
+    placeBets('single', [pick(match, 10)]);
+    const bet = getWallet().bets[0];
+    cashOut(bet.id, offers(match));
+    expect(cashOutOffer(getWallet().bets[0], offers(match))).toBeNull();
+  });
+
+  it('still prices a multiple whose first leg already won', () => {
+    const first = makeMatch('m1');
+    const second = makeMatch('m2');
+    placeBets('multiple', [pick(first), pick(second)]);
+    settleMatches([finalMatch('m1', 2, 1)]);
+
+    const inPlay: Match = {
+      ...makeMatch('m2', { state: 'in', minute: 10 }),
+      home: { ...second.home, score: 1 },
+      away: { ...second.away, score: 0 },
+    };
+    const bet = getWallet().bets[0];
+    expect(bet.status).toBe('pending');
+    expect(bet.legs[0].status).toBe('won');
+
+    const offer = cashOutOffer(bet, new Map([
+      ['m1', finalMatch('m1', 2, 1)],
+      ['m2', inPlay],
+    ]));
+    expect(offer).not.toBeNull();
+    expect(offer as number).toBeGreaterThan(0);
+  });
+
+  it('has no offer once the outcome is decided on the pitch', () => {
+    const decided: Match = {
+      ...makeMatch('m1', { state: 'in', minute: 70 }),
+      home: { ...makeMatch('m1').home, score: 3 },
+      away: { ...makeMatch('m1').away, score: 0 },
+    };
+    placeBets('single', [pick(decided, 10)]);
+    expect(cashOutOffer(getWallet().bets[0], offers(decided))).toBeNull();
+  });
+});
+
+describe('awaitingResult', () => {
+  it('flags a bet whose match should already be over', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const bet = getWallet().bets[0];
+    expect(awaitingResult(bet, Date.parse('2026-11-24T23:30:00Z'))).toBe(true);
+  });
+
+  it('does not flag a bet that kicked off recently', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const bet = getWallet().bets[0];
+    expect(awaitingResult(bet, Date.parse('2026-11-24T20:30:00Z'))).toBe(false);
+  });
+
+  it('does not flag a settled bet', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    settleMatches([finalMatch('m1', 1, 0)]);
+    expect(awaitingResult(getWallet().bets[0], Date.parse('2027-01-01T00:00:00Z'))).toBe(false);
+  });
+});
+
+describe('validateWallet', () => {
+  it('accepts a wallet taken from the app', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const copy = validateWallet(JSON.parse(JSON.stringify(walletSnapshot())));
+    expect(copy).not.toBeNull();
+    expect(copy!.balance).toBe(START_BALANCE - 10);
+    expect(copy!.bets).toHaveLength(1);
+  });
+
+  it('rejects impossible balances and shapes', () => {
+    expect(validateWallet({ balance: -1, bets: [] })).toBeNull();
+    expect(validateWallet({ balance: 100, bets: 'nope' })).toBeNull();
+    expect(validateWallet({ balance: 100, bets: [{}] })).toBeNull();
+    expect(validateWallet(null)).toBeNull();
+  });
+});

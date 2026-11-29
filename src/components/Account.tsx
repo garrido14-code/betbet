@@ -1,0 +1,595 @@
+import { useState } from 'react';
+import { oddText, pts, signed, timeOfDay } from '../lib/format';
+import { useAccount } from '../lib/account';
+import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
+import { PushAvisos } from './PushAvisos';
+import {
+  deleteAccount,
+  keepLocal,
+  keepRemote,
+  signOut,
+  syncNow,
+  useSyncStatus,
+  type SyncOutcome,
+} from '../lib/sync';
+import { divisionOf, nextDivision } from '../lib/ranking';
+import {
+  ACHIEVEMENTS,
+  MISSIONS,
+  missionClaimed,
+  missionCount,
+  useProgress,
+  type Mission,
+} from '../lib/progress';
+import { START_BALANCE, awaitingResult, betTitle, type Stats, type Wallet } from '../lib/wallet';
+import { IconInfo, IconRefresh } from './Icons';
+
+function statusLabel(status: 'pending' | 'won' | 'lost' | 'cashed' | 'void') {
+  if (status === 'won') return { cls: 'badge won', txt: 'Ganha' };
+  if (status === 'lost') return { cls: 'badge lost', txt: 'Perdida' };
+  if (status === 'cashed') return { cls: 'badge cashed', txt: 'Fechada' };
+  if (status === 'void') return { cls: 'badge cashed', txt: 'Anulada' };
+  return { cls: 'badge pend', txt: 'Aberta' };
+}
+
+function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: number }> }) {
+  if (timeline.length < 2) return null;
+  const w = 300;
+  const h = 76;
+  const pad = 6;
+  const values = timeline.map((p) => p.balance);
+  const min = Math.min(...values, START_BALANCE);
+  const max = Math.max(...values, START_BALANCE);
+  const span = max - min || 1;
+  const step = (w - pad * 2) / (timeline.length - 1);
+  const y = (v: number) => h - pad - ((v - min) / span) * (h - pad * 2);
+  const line = timeline
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${(pad + i * step).toFixed(1)},${y(p.balance).toFixed(1)}`)
+    .join(' ');
+  const area = `${line} L${(pad + (timeline.length - 1) * step).toFixed(1)},${h} L${pad},${h} Z`;
+  const last = values[values.length - 1];
+  const up = last >= START_BALANCE;
+
+  return (
+    <div className="chart">
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label="Evolução da banca">
+        <defs>
+          <linearGradient id="bankFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={up ? 'rgba(201,251,75,.35)' : 'rgba(255,85,51,.3)'} />
+            <stop offset="100%" stopColor="rgba(0,0,0,0)" />
+          </linearGradient>
+        </defs>
+        <path d={area} fill="url(#bankFill)" />
+        <path d={line} fill="none" stroke={up ? 'var(--lime)' : 'var(--ember)'} strokeWidth="1.8" />
+        <line
+          x1={pad}
+          x2={w - pad}
+          y1={y(START_BALANCE)}
+          y2={y(START_BALANCE)}
+          stroke="rgba(255,255,255,.16)"
+          strokeDasharray="3 4"
+        />
+      </svg>
+      <div className="chart__foot">
+        <span>Início {START_BALANCE} pts</span>
+        <b style={{ color: up ? 'var(--lime)' : '#ff8a70' }}>{pts(last)} pts</b>
+      </div>
+    </div>
+  );
+}
+
+export function Account({
+  wallet,
+  stats,
+  offers,
+  today,
+  checking,
+  resultsLabel,
+  onCheck,
+  onCashOut,
+  onClaim,
+  onExport,
+  onRestore,
+  onBankReplaced,
+  onReset,
+}: {
+  wallet: Wallet;
+  stats: Stats;
+  offers: Record<string, number>;
+  today: string;
+  checking: boolean;
+  /** How fresh the referee's verdicts are, already as text. */
+  resultsLabel: string;
+  onCheck: () => void;
+  onCashOut: (id: string) => void;
+  onClaim: (mission: Mission) => void;
+  onExport: () => void;
+  onRestore: (text: string) => boolean;
+  onBankReplaced: () => void;
+  onReset: () => void;
+}) {
+  const progress = useProgress();
+  const [haptics, setHapticsState] = useState(() => hapticsEnabled());
+  const [backupText, setBackupText] = useState('');
+  const syncAccount = useAccount();
+  const [syncBusy, setSyncBusy] = useState(false);
+  const syncStatus = useSyncStatus();
+  const xp = syncAccount?.player.xp ?? 0;
+  const division = divisionOf(xp);
+  const nextDivisionUp = nextDivision(xp);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const withBusy = async (job: () => Promise<void>) => {
+    setSyncBusy(true);
+    try {
+      await job();
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const runSync = (job: () => Promise<SyncOutcome>) =>
+    withBusy(async () => {
+      const outcome = await job();
+      if (outcome.step === 'pull') onBankReplaced();
+    });
+  const inPlay = wallet.bets
+    .filter((b) => b.status === 'pending')
+    .reduce((sum, b) => sum + b.stake, 0);
+  const settledCount = stats.won + stats.lost;
+  const open = wallet.bets.filter((b) => b.status === 'pending');
+
+  return (
+    <div>
+      <section className="hero" style={{ marginTop: 4 }}>
+        <div className="hero__top">
+          <span className="kicker">A TUA BANCA</span>
+          <span className="kicker" style={{ color: '#8b98a5' }}>
+            <span className={`div-chip div-${division.id}`}>{division.label}</span>
+          </span>
+        </div>
+        <div className="hero__bal">
+          <b>{pts(wallet.balance)}</b>
+          <span>PONTOS</span>
+        </div>
+        <div className="hero__bar">
+          <i
+            style={{
+              width: `${Math.min(100, (wallet.balance / Math.max(wallet.peak, START_BALANCE)) * 100)}%`,
+            }}
+          />
+        </div>
+        <div className="hero__foot">
+          <span>
+            EM JOGO <b>{pts(inPlay)}</b>
+          </span>
+          <span>
+            PICO <b>{pts(wallet.peak)}</b>
+          </span>
+          <span>
+            XP <b>{pts(xp)}</b>
+          </span>
+        </div>
+      </section>
+
+      {open.length > 0 && (
+        <>
+          <div className="sec">
+            <h2>Apostas abertas</h2>
+            <span className="line" />
+            <span className="count">{open.length}</span>
+          </div>
+          {open.slice(0, 6).map((bet) => {
+            const offer = offers[bet.id];
+            return (
+              <div className="open-bet" key={bet.id}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="hist__t">{betTitle(bet)}</div>
+                  <div className="hist__s">
+                    odd {oddText(bet.odds)} · {bet.stake} pts · potencial {pts(bet.potential)}
+                  </div>
+                </div>
+                {offer ? (
+                  <button type="button" className="cashout" onClick={() => onCashOut(bet.id)}>
+                    Fechar
+                    <b>+{pts(offer)}</b>
+                  </button>
+                ) : awaitingResult(bet) ? (
+                  <span className="kicker" style={{ maxWidth: 84, textAlign: 'right', lineHeight: 1.4 }}>
+                    A CONFIRMAR RESULTADO
+                  </span>
+                ) : (
+                  <span className="kicker">—</span>
+                )}
+              </div>
+            );
+          })}
+          <span className="kicker" style={{ display: 'block', marginTop: 12 }}>
+            {resultsLabel}
+          </span>
+          <button type="button" className="cta ghost" style={{ marginTop: 8 }} onClick={onCheck} disabled={checking}>
+            <span className="row" style={{ justifyContent: 'center' }}>
+              <IconRefresh />
+              {checking ? 'A actualizar resultados…' : 'Actualizar resultados'}
+            </span>
+          </button>
+        </>
+      )}
+
+      <div className="sec">
+        <h2>Desempenho</h2>
+        <span className="line" />
+        <span className="count">{stats.total} apostas</span>
+      </div>
+
+      <div className="stat-grid">
+        <div className={`stat ${stats.profit >= 0 ? 'good' : 'bad'}`}>
+          <b>{stats.staked > 0 ? signed(stats.profit) : '—'}</b>
+          <span>Lucro / prejuízo</span>
+        </div>
+        <div className="stat">
+          <b>{settledCount > 0 ? `${stats.won}–${stats.lost}` : '—'}</b>
+          <span>Acertos / falhas</span>
+        </div>
+        <div className="stat">
+          <b>{settledCount > 0 ? `${stats.winRate.toFixed(0)}%` : '—'}</b>
+          <span>Taxa de acerto</span>
+        </div>
+        <div className="stat">
+          <b>{settledCount > 0 ? pts(stats.biggestWin) : '—'}</b>
+          <span>Melhor aposta (pts)</span>
+        </div>
+        <div className="stat">
+          <b>{stats.pending}</b>
+          <span>Em aberto</span>
+        </div>
+        <div className="stat">
+          <b>{stats.bestWinStreak}</b>
+          <span>Melhor sequência</span>
+        </div>
+      </div>
+
+      <BankrollChart timeline={stats.timeline} />
+
+      <div className="sec">
+        <h2>Missões de hoje</h2>
+        <span className="line" />
+        <span className="count">+{MISSIONS.reduce((s, m) => s + m.reward, 0)} pts</span>
+      </div>
+      {MISSIONS.map((mission) => {
+        const count = Math.min(missionCount(mission.id, wallet.bets, today), mission.need);
+        const done = count >= mission.need;
+        const claimed = missionClaimed(mission.id, today);
+        return (
+          <div className={`mission ${done ? 'done' : ''}`} key={mission.id}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="mission__t">{mission.label}</div>
+              <div className="mission__bar">
+                <i style={{ width: `${(count / mission.need) * 100}%` }} />
+              </div>
+            </div>
+            <span className="mission__n">
+              {count}/{mission.need}
+            </span>
+            <button
+              type="button"
+              className="mission__b"
+              disabled={!done || claimed}
+              onClick={() => onClaim(mission)}
+            >
+              {claimed ? 'Feita' : `+${mission.reward}`}
+            </button>
+          </div>
+        );
+      })}
+
+      <div className="sec">
+        <h2>Conquistas</h2>
+        <span className="line" />
+        <span className="count">
+          {ACHIEVEMENTS.filter((a) => progress.achievements.includes(a.id)).length}/{ACHIEVEMENTS.length}
+        </span>
+      </div>
+      <div className="achv-grid">
+        {ACHIEVEMENTS.map((a) => {
+          const earned = progress.achievements.includes(a.id);
+          return (
+            <div className={`achv ${earned ? 'on' : ''}`} key={a.id}>
+              <b>{a.label}</b>
+              <span>{earned ? `+${a.reward} pts` : a.hint}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      {stats.byLeague.length > 0 && (
+        <>
+          <div className="sec">
+            <h2>Por liga</h2>
+            <span className="line" />
+          </div>
+          <div className="tbl">
+            {stats.byLeague.slice(0, 6).map((row) => (
+              <div className="tbl__row" key={row.key}>
+                <b>{row.key}</b>
+                <span>{row.bets} ap.</span>
+                <span className={row.profit >= 0 ? 'up' : 'down'}>
+                  {row.profit >= 0 ? '+' : ''}
+                  {row.profit}
+                </span>
+                <span>{row.staked > 0 ? `${row.roi.toFixed(0)}%` : '—'}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {stats.byMarket.length > 0 && (
+        <>
+          <div className="sec">
+            <h2>Por mercado</h2>
+            <span className="line" />
+          </div>
+          <div className="tbl">
+            {stats.byMarket.slice(0, 6).map((row) => (
+              <div className="tbl__row" key={row.key}>
+                <b>{row.key}</b>
+                <span>{row.bets} ap.</span>
+                <span className={row.profit >= 0 ? 'up' : 'down'}>
+                  {row.profit >= 0 ? '+' : ''}
+                  {row.profit}
+                </span>
+                <span>{row.staked > 0 ? `${row.roi.toFixed(0)}%` : '—'}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="sec">
+        <h2>Histórico</h2>
+        <span className="line" />
+      </div>
+
+      {wallet.bets.length === 0 ? (
+        <div className="empty">
+          <IconInfo />
+          <h3>Ainda sem apostas</h3>
+          <p>Quando confirmares o primeiro bilhete, ele aparece aqui com o resultado assim que o jogo terminar.</p>
+        </div>
+      ) : (
+        <div>
+          {wallet.bets.slice(0, 40).map((bet) => {
+            const badge =
+              bet.status === 'pending' && awaitingResult(bet)
+                ? { cls: 'badge pend', txt: 'A confirmar' }
+                : statusLabel(bet.status);
+            const detail = bet.legs
+              .map((leg) => `${leg.label} @ ${oddText(leg.odds)}`)
+              .join(' · ');
+            return (
+              <div className="hist" key={bet.id}>
+                <div className="hist__main">
+                  <div className="hist__t">{betTitle(bet)}</div>
+                  <div className="hist__s">
+                    {detail} · {bet.stake} pts
+                    {bet.finalScore
+                      ? ` · ${bet.finalScore}`
+                      : bet.legs[0]
+                        ? ` · ${timeOfDay(bet.legs[0].kickoff)}`
+                        : ''}
+                  </div>
+                </div>
+                <div className="hist__r">
+                  <b
+                    style={{
+                      color:
+                        bet.status === 'won'
+                          ? 'var(--lime)'
+                          : bet.status === 'lost'
+                            ? '#ff8a70'
+                            : '#c3d0da',
+                    }}
+                  >
+                    {bet.status === 'won'
+                      ? `+${bet.payout}`
+                      : bet.status === 'lost'
+                        ? `-${bet.stake}`
+                        : bet.status === 'cashed' || bet.status === 'void'
+                          ? `+${bet.payout}`
+                          : '—'}
+                  </b>
+                  <span className={badge.cls}>{badge.txt}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="sec">
+        <h2>Conta</h2>
+        <span className="line" />
+      </div>
+      <p className="muted">
+        {syncAccount
+          ? `Sessão de @${syncAccount.player.nickname}${syncAccount.player.name ? ` · ${syncAccount.player.name}` : ''}. A banca vai para o servidor e o XP vem dos bilhetes que ele fecha: entra com o nickname e o PIN em qualquer telemóvel.`
+          : 'Entra com o teu nickname e o teu PIN.'}
+      </p>
+      {syncAccount && (
+        <>
+          <div className="sync-row">
+            <span className="kicker">CONTA LIGADA · REV {syncAccount.revision}</span>
+            <button type="button" className="cta ghost sync-btn" disabled={syncBusy} onClick={() => void runSync(syncNow)}>
+              {syncBusy ? 'A sincronizar…' : 'Sincronizar'}
+            </button>
+          </div>
+          <div className="xp-strip">
+            <span className={`div-chip div-${division.id}`}>{division.label}</span>
+            <b>{pts(xp)} XP</b>
+            <span>
+              {nextDivisionUp ? `${pts(nextDivisionUp.min - xp)} XP para ${nextDivisionUp.label}` : 'No topo da liga'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="cta ghost sync-btn"
+            style={{ color: '#ff9b84', borderColor: 'rgba(255,85,51,.35)' }}
+            onClick={() => void signOut()}
+          >
+            Sair da conta
+          </button>
+          {confirmDelete ? (
+            <div className="sync-conflict">
+              <b>Apagar a conta?</b>
+              <span>
+                A conta e a banca que está no servidor são apagadas e os outros dispositivos perdem a
+                ligação. A banca deste dispositivo fica como está. Não há como desfazer.
+              </span>
+              <div className="backup-row">
+                <button
+                  type="button"
+                  className="cta ghost sync-btn"
+                  disabled={syncBusy}
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="cta"
+                  style={{ marginTop: 0, background: 'var(--ember)', color: '#fff' }}
+                  disabled={syncBusy}
+                  onClick={() =>
+                    void withBusy(async () => {
+                      await deleteAccount();
+                      setConfirmDelete(false);
+                    })
+                  }
+                >
+                  {syncBusy ? 'A apagar…' : 'Apagar conta'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="cta ghost sync-btn"
+              style={{ color: '#ff9b84', borderColor: 'rgba(255,85,51,.35)' }}
+              onClick={() => setConfirmDelete(true)}
+            >
+              Apagar conta
+            </button>
+          )}
+        </>
+      )}
+
+      {syncStatus.conflict && (
+        <div className="sync-conflict">
+          <b>Duas versões desta banca</b>
+          <span>Escolhe qual fica; a outra é substituída.</span>
+          <div className="backup-row">
+            <button type="button" className="cta ghost sync-btn" disabled={syncBusy} onClick={() => void runSync(keepRemote)}>
+              Usar a da conta
+            </button>
+            <button type="button" className="cta" disabled={syncBusy} onClick={() => void runSync(keepLocal)}>
+              Ficar com esta
+            </button>
+          </div>
+        </div>
+      )}
+      {syncStatus.note && <p className="muted">{syncStatus.note}</p>}
+
+      <PushAvisos />
+
+      <div className="sec">
+        <h2>Backup</h2>
+        <span className="line" />
+      </div>
+      <p className="muted">
+        Exporta a banca, o histórico, as missões e as conquistas num ficheiro de texto. Serve para mudar
+        de telemóvel ou recuperar depois de limpar os dados da app.
+      </p>
+      <button type="button" className="cta ghost" style={{ marginTop: 10 }} onClick={onExport}>
+        Exportar backup
+      </button>
+      <textarea
+        className="inp backup-box"
+        placeholder="Cola aqui um backup (JSON) para restaurar"
+        value={backupText}
+        onChange={(e) => setBackupText(e.target.value)}
+        spellCheck={false}
+        aria-label="Conteúdo do backup"
+      />
+      <div className="backup-row">
+        <button
+          type="button"
+          className="cta ghost"
+          style={{ marginTop: 0 }}
+          onClick={() => setBackupText(pasteText())}
+        >
+          Colar
+        </button>
+        <button
+          type="button"
+          className="cta"
+          disabled={backupText.trim().length === 0}
+          onClick={() => {
+            if (!window.confirm('Restaurar este backup? A banca e o histórico atuais são substituídos.')) {
+              return;
+            }
+            if (onRestore(backupText)) setBackupText('');
+          }}
+        >
+          Restaurar
+        </button>
+      </div>
+
+      <div className="sec">
+        <h2>Definições</h2>
+        <span className="line" />
+      </div>
+      <button type="button" className="cta ghost" onClick={requestNotifications}>
+        Ativar alertas de golos
+      </button>
+      <label className="toggle">
+        <span>Vibração ao apostar</span>
+        <input
+          type="checkbox"
+          checked={haptics}
+          onChange={(e) => {
+            setHaptics(e.target.checked);
+            setHapticsState(e.target.checked);
+          }}
+        />
+        <i />
+      </label>
+
+      <div className="sec">
+        <h2>Sobre a app</h2>
+        <span className="line" />
+      </div>
+      <p className="muted">
+        <b>BetBet</b> é um simulador: apostas feitas com pontos, sem dinheiro real, entre amigos que
+        criam conta com nome, nickname e PIN. Os jogos, resultados e odds chegam da API pública da ESPN; as odds 1X2 e de
+        golos são as do mercado (DraftKings) e as restantes — ao vivo, dupla chance, ambas marcam,
+        handicap e golos por equipa — são calculadas a partir dessas expectativas, do resultado e do
+        minuto de jogo.
+      </p>
+      <p className="muted" style={{ marginTop: 8 }}>
+        A banca, o histórico, as missões e as conquistas ficam neste dispositivo e sobem para a conta
+        sempre que mudam. O XP que aparece no ranking é calculado no servidor a partir dessa banca;
+        «Apagar conta» remove a cópia guardada.
+      </p>
+
+      <button
+        type="button"
+        className="cta ghost"
+        style={{ marginTop: 14, color: '#ff9b84', borderColor: 'rgba(255,85,51,.35)' }}
+        onClick={onReset}
+      >
+        Reiniciar banca com {START_BALANCE} pontos
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,175 @@
+/**
+ * The way in.
+ *
+ * There is no guest mode: a participant registers with a name, a unique
+ * nickname and a PIN, and from then on logs in with the nickname and PIN. The
+ * gate sits in front of the whole app so nothing can be played signed out.
+ */
+
+import { useEffect, useState, type FormEvent } from 'react';
+import App from '../App';
+import { ApiError, holdSession, login, register, useAccount } from '../lib/account';
+import { createBackup, restoreBackup } from '../lib/backup';
+import { pts } from '../lib/format';
+import { loginBankDecision, noteConflict } from '../lib/sync';
+import { useWallet } from '../lib/wallet';
+
+type Mode = 'register' | 'login';
+
+const NICK = /^[A-Za-z0-9_.-]{3,16}$/;
+const PIN = /^[0-9]{4,6}$/;
+
+export function Gate() {
+  const session = useAccount();
+  return session ? <App /> : <AuthScreen />;
+}
+
+function AuthScreen() {
+  const wallet = useWallet();
+  const [mode, setMode] = useState<Mode>('register');
+  const [name, setName] = useState('');
+  const [nickname, setNickname] = useState('');
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setError('');
+  }, [mode]);
+
+  const trimmedName = name.trim().replace(/\s+/g, ' ');
+  const trimmedNick = nickname.trim();
+  const ready =
+    PIN.test(pin) &&
+    NICK.test(trimmedNick) &&
+    (mode === 'login' || trimmedName.length >= 2);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !ready) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (mode === 'register') {
+        await register(trimmedName, trimmedNick, pin, createBackup());
+        return;
+      }
+      // Read this device's bank before the session changes anything, so a
+      // local bet placed while signed out is never replaced without a word.
+      const local = createBackup();
+      const remote = await login(trimmedNick, pin);
+      if (remote) {
+        if (loginBankDecision(local, remote) === 'adopt') {
+          const restored = restoreBackup(remote);
+          if (!restored.ok) setError(restored.error ?? 'A banca da conta não pôde ser lida');
+        } else {
+          holdSession();
+          noteConflict();
+        }
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Não foi possível falar com o servidor');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth">
+      <div className="auth__brand">
+        <span className="brand__mark">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+              d="M2 13h4l2.5-6.5L13 20l3-9 2 2h4"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+        <div>
+          <h1>BetBet</h1>
+          <p>Liga de apostas simuladas entre amigos</p>
+        </div>
+      </div>
+
+      <div className="auth__tabs">
+        <button
+          type="button"
+          className={mode === 'register' ? 'on' : ''}
+          onClick={() => setMode('register')}
+        >
+          Criar conta
+        </button>
+        <button type="button" className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')}>
+          Entrar
+        </button>
+      </div>
+
+      <form className="auth__card" onSubmit={submit}>
+        {mode === 'register' && (
+          <label className="field">
+            <span>Nome</span>
+            <input
+              className="inp"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Como te chamas"
+              maxLength={24}
+              autoComplete="name"
+              required
+            />
+          </label>
+        )}
+        <label className="field">
+          <span>Nickname</span>
+          <input
+            className="inp"
+            value={nickname}
+            onChange={(e) => setNickname(e.target.value)}
+            placeholder="O nome no ranking"
+            maxLength={16}
+            autoCapitalize="none"
+            autoComplete="username"
+            spellCheck={false}
+            required
+          />
+        </label>
+        <label className="field">
+          <span>PIN</span>
+          <input
+            className="inp"
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/[^0-9]/g, ''))}
+            placeholder="4 a 6 dígitos"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            maxLength={6}
+            autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+            required
+          />
+        </label>
+
+        {error && <p className="auth__error">{error}</p>}
+
+        <button type="submit" className="cta" disabled={busy || !ready}>
+          {busy ? 'A entrar…' : mode === 'register' ? 'Criar conta e entrar' : 'Entrar'}
+        </button>
+
+        <p className="auth__hint">
+          {mode === 'register'
+            ? `A tua banca de ${pts(wallet.balance)} pts sobe para a conta e passa a contar para o ranking.`
+            : 'Entrar traz para este dispositivo a banca guardada na conta.'}
+        </p>
+      </form>
+
+      <div className="auth__rules">
+        <b>Como se joga</b>
+        <span>Todos começam com 100 pontos e apostam nos jogos reais que a app mostra.</span>
+        <span>Cada bilhete que o servidor fecha vale 10 XP; se todas as pernas ganharem, mais 25 XP.</span>
+        <span>O ranking é dos participantes: do Bronze à Lenda, sobe quem soma mais XP.</span>
+      </div>
+    </div>
+  );
+}

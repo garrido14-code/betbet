@@ -1,0 +1,11 @@
+{
+  "entrypoint": "worker/index.js",
+  "compatibilityDate": "2026-11-01",
+  "modules": [
+    { "name": "worker/index.js", "type": "esm", "path": "./worker/index.js" },
+    { "name": "worker/api.js", "type": "esm", "path": "./worker/api.js" },
+    { "name": "worker/push.js", "type": "esm", "path": "./worker/push.js" }
+  ],
+  "assetsDirectory": "./dist",
+  "spa": true
+}

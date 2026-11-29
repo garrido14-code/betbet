@@ -1,0 +1,303 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { handleApi, memoryStore, ticketScore } from './api.js';
+
+const AT = '2026-11-26T10:00:00.000Z';
+
+const settledBet = (status, stake, payout) => ({
+  id: `b-${status}-${stake}`,
+  type: 'single',
+  legs: [],
+  odds: 2,
+  stake,
+  potential: stake * 2,
+  placedAt: 1,
+  status,
+  payout,
+  settledAt: 2,
+  finalScore: '1-0',
+});
+
+const bank = (balance, bets = []) =>
+  JSON.stringify({
+    app: 'betbet',
+    version: 1,
+    at: AT,
+    wallet: { balance, bets, createdAt: 1, peak: balance },
+    progress: {},
+  });
+
+function send(store, method, path, { body, token, ip = '198.51.100.7', options } = {}) {
+  const headers = { 'content-type': 'application/json', 'cf-connecting-ip': ip };
+  if (token) headers.authorization = `Bearer ${token}`;
+  return handleApi(
+    new Request(`https://betbet.test/api${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    store,
+    options,
+  );
+}
+
+function register(store, { name = 'Ana', nickname = 'ana', pin = '1234', payload = bank(100), ip } = {}) {
+  return send(store, 'POST', '/register', { body: { name, nickname, pin, payload }, ip });
+}
+
+async function openAccount(store, balance = 100) {
+  const response = await register(store, { payload: bank(balance) });
+  return response.json();
+}
+
+describe('registration and login', () => {
+  let store;
+
+  beforeEach(() => {
+    store = memoryStore();
+  });
+
+  it('creates a player holding the bank this device had', async () => {
+    const response = await register(store, { payload: bank(228) });
+    expect(response.status).toBe(201);
+    const account = await response.json();
+    expect(typeof account.accountId).toBe('string');
+    expect(account.revision).toBe(1);
+    expect(account.player).toMatchObject({ name: 'Ana', nickname: 'ana', xp: 0, wins: 0 });
+
+    const pulled = await (await send(store, 'GET', '/sync', { token: account.token })).json();
+    expect(pulled.revision).toBe(1);
+    expect(JSON.parse(pulled.payload).wallet.balance).toBe(228);
+  });
+
+  it('refuses a malformed name, nickname or PIN', async () => {
+    expect((await register(store, { name: 'A' })).status).toBe(400);
+    expect((await register(store, { nickname: 'ab' })).status).toBe(400);
+    expect((await register(store, { nickname: 'com espaço' })).status).toBe(400);
+    expect((await register(store, { pin: '12' })).status).toBe(400);
+    expect((await register(store, { pin: 'abcd' })).status).toBe(400);
+  });
+
+  it('refuses a nickname another player already uses, whatever its case', async () => {
+    expect((await register(store, { nickname: 'Rafa' })).status).toBe(201);
+    const duplicate = await register(store, { nickname: 'rafa', ip: '203.0.113.5' });
+    expect(duplicate.status).toBe(409);
+    expect((await duplicate.json()).error).toMatch(/nickname/i);
+  });
+
+  it('logs in with nickname and PIN and brings the bank back', async () => {
+    await register(store, { nickname: 'rafa', pin: '4321', payload: bank(175) });
+
+    const response = await send(store, 'POST', '/login', { body: { nickname: 'RAFA', pin: '4321' } });
+    expect(response.status).toBe(200);
+    const session = await response.json();
+    expect(session.player.nickname).toBe('rafa');
+
+    const pulled = await (await send(store, 'GET', '/sync', { token: session.token })).json();
+    expect(JSON.parse(pulled.payload).wallet.balance).toBe(175);
+  });
+
+  it('refuses a wrong PIN and an unknown nickname the same way', async () => {
+    await register(store, { nickname: 'rafa', pin: '4321' });
+    expect((await send(store, 'POST', '/login', { body: { nickname: 'rafa', pin: '0000' } })).status).toBe(401);
+    expect((await send(store, 'POST', '/login', { body: { nickname: 'ninguem', pin: '4321' } })).status).toBe(401);
+  });
+
+  it('refuses a payload that is not a BetBet backup', async () => {
+    const response = await register(store, { payload: JSON.stringify({ app: 'other' }) });
+    expect(response.status).toBe(400);
+  });
+
+  it('caps registrations and logins per address', async () => {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect((await register(store, { nickname: `jogador${attempt}`, ip: '203.0.113.9' })).status).toBe(201);
+    }
+    const blocked = await register(store, { nickname: 'jogador99', ip: '203.0.113.9' });
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect((await register(store, { nickname: 'jogador99', ip: '203.0.113.10' })).status).toBe(201);
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      expect(
+        (await send(store, 'POST', '/login', { body: { nickname: 'jogador0', pin: '0000' }, ip: '203.0.113.20' }))
+          .status,
+      ).toBe(401);
+    }
+    expect(
+      (await send(store, 'POST', '/login', { body: { nickname: 'jogador0', pin: '0000' }, ip: '203.0.113.20' })).status,
+    ).toBe(429);
+  });
+
+  it('deletes the account and signs out every device', async () => {
+    const account = await openAccount(store, 140);
+    const second = await (
+      await send(store, 'POST', '/login', { body: { nickname: 'ana', pin: '1234' }, ip: '203.0.113.30' })
+    ).json();
+
+    expect((await send(store, 'DELETE', '/account')).status).toBe(401);
+    expect((await send(store, 'DELETE', '/account', { token: account.token })).status).toBe(204);
+
+    expect((await send(store, 'GET', '/sync', { token: account.token })).status).toBe(401);
+    expect((await send(store, 'GET', '/sync', { token: second.token })).status).toBe(401);
+  });
+});
+
+describe('sync API', () => {
+  let store;
+
+  beforeEach(() => {
+    store = memoryStore();
+  });
+
+  it('rejects a token it did not issue', async () => {
+    expect((await send(store, 'GET', '/sync', { token: 'nope' })).status).toBe(401);
+  });
+
+  it('advances the revision and answers a stale write with the server copy', async () => {
+    const account = await openAccount(store, 100);
+
+    const first = await send(store, 'PUT', '/sync', {
+      body: { payload: bank(150), baseRevision: 1 },
+      token: account.token,
+    });
+    expect(first.status).toBe(200);
+    expect((await first.json()).revision).toBe(2);
+
+    const stale = await send(store, 'PUT', '/sync', {
+      body: { payload: bank(90), baseRevision: 1 },
+      token: account.token,
+    });
+    expect(stale.status).toBe(409);
+    const conflict = await stale.json();
+    expect(conflict.revision).toBe(2);
+    expect(JSON.parse(conflict.payload).wallet.balance).toBe(150);
+  });
+
+  it('refuses a payload above the sync ceiling', async () => {
+    const account = await openAccount(store, 100);
+    const huge = 'a'.repeat(256 * 1024 + 1);
+
+    const pushed = await send(store, 'PUT', '/sync', { body: { payload: huge, baseRevision: 1 }, token: account.token });
+    expect(pushed.status).toBe(413);
+
+    const created = await register(store, { nickname: 'bia', payload: huge, ip: '203.0.113.4' });
+    expect(created.status).toBe(413);
+
+    const pulled = await (await send(store, 'GET', '/sync', { token: account.token })).json();
+    expect(pulled.revision).toBe(1);
+  });
+
+  it('refuses a body above the ceiling before parsing it', async () => {
+    const account = await openAccount(store, 100);
+    const response = await send(store, 'PUT', '/sync', { body: { payload: 'x'.repeat(300 * 1024) }, token: account.token });
+    expect(response.status).toBe(413);
+  });
+
+  it('does not expose a maintenance route', async () => {
+    expect((await send(store, 'POST', '/admin/purge', { body: { before: Date.now() } })).status).toBe(404);
+  });
+});
+
+describe('admin account removal', () => {
+  let store;
+  const secret = 'segredo-de-teste';
+  const admin = { adminToken: secret };
+  const asAdmin = { token: secret, options: admin };
+
+  beforeEach(() => {
+    store = memoryStore();
+  });
+
+  it('deletes a player by nickname, taking it out of the ranking', async () => {
+    await register(store, { nickname: 'lixo1', ip: '203.0.113.41' });
+    await register(store, { nickname: 'lixo2', ip: '203.0.113.42' });
+    const keep = await (await register(store, { nickname: 'fica', ip: '203.0.113.43' })).json();
+
+    for (const nickname of ['LIXO1', 'lixo2']) {
+      const removed = await send(store, 'POST', '/admin/player/delete', { body: { nickname }, ...asAdmin });
+      expect(removed.status).toBe(200);
+      expect((await removed.json()).nickname).toBe(nickname.toLowerCase());
+    }
+
+    const board = await (await send(store, 'GET', '/leaderboard', { token: keep.token })).json();
+    expect(board.total).toBe(1);
+    expect(board.players.map((p) => p.nickname)).toEqual(['fica']);
+
+    expect((await send(store, 'POST', '/login', { body: { nickname: 'lixo1', pin: '1234' } })).status).toBe(401);
+  });
+
+  it('refuses without the admin token or with the wrong one', async () => {
+    await register(store, { nickname: 'lixo1', ip: '203.0.113.41' });
+    expect((await send(store, 'POST', '/admin/player/delete', { body: { nickname: 'lixo1' } })).status).toBe(401);
+    expect(
+      (await send(store, 'POST', '/admin/player/delete', { body: { nickname: 'lixo1' }, options: {} })).status,
+    ).toBe(401);
+    expect(
+      (
+        await send(store, 'POST', '/admin/player/delete', {
+          body: { nickname: 'lixo1' },
+          options: { adminToken: 'errado' },
+        })
+      ).status,
+    ).toBe(401);
+  });
+
+  it('answers 404 for a nickname nobody uses and 400 without one', async () => {
+    const missing = await send(store, 'POST', '/admin/player/delete', {
+      body: { nickname: 'ninguem' },
+      ...asAdmin,
+    });
+    expect(missing.status).toBe(404);
+    expect(
+      (await send(store, 'POST', '/admin/player/delete', { body: {}, ...asAdmin })).status,
+    ).toBe(400);
+  });
+});
+
+describe('XP and ranking', () => {
+  let store;
+
+  beforeEach(() => {
+    store = memoryStore();
+  });
+
+  it('pays a closed ticket 10, and 25 more only when every leg won', () => {
+    expect(ticketScore(['won'])).toEqual({ xp: 35, wins: 1, settled: 1 });
+    expect(ticketScore(['won', 'won'])).toEqual({ xp: 35, wins: 1, settled: 1 });
+    expect(ticketScore(['won', 'lost'])).toEqual({ xp: 10, wins: 0, settled: 1 });
+    // An annulled leg closes the ticket without turning it into a win.
+    expect(ticketScore(['won', 'void'])).toEqual({ xp: 10, wins: 0, settled: 1 });
+    expect(ticketScore([])).toEqual({ xp: 0, wins: 0, settled: 0 });
+  });
+
+  it('ignores the XP a hand-edited bank claims', async () => {
+    const account = await openAccount(store, 100);
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: { payload: bank(99999, [settledBet('won', 10, 99999)]), baseRevision: 1 },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
+    expect((await pushed.json()).player).toMatchObject({ xp: 0, wins: 0, settled: 0 });
+
+    const board = await (await send(store, 'GET', '/leaderboard', { token: account.token })).json();
+    expect(board.you).toMatchObject({ rank: 1, nickname: 'ana', xp: 0, wins: 0, settled: 0 });
+  });
+
+  it('ranks the players by XP and marks the caller', async () => {
+    const ana = await (await register(store, { name: 'Ana', nickname: 'ana' })).json();
+    const rafa = await (await register(store, { name: 'Rafa', nickname: 'rafa', ip: '203.0.113.11' })).json();
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.12' })).json();
+    await store.addScore(rafa.accountId, { xp: 36, wins: 1, settled: 1 });
+    await store.addScore(ana.accountId, { xp: 10, wins: 0, settled: 1 });
+
+    const board = await (await send(store, 'GET', '/leaderboard', { token: bia.token })).json();
+    expect(board.total).toBe(3);
+    expect(board.players.map((p) => p.nickname)).toEqual(['rafa', 'ana', 'bia']);
+    expect(board.players.map((p) => p.rank)).toEqual([1, 2, 3]);
+    expect(board.players[2]).toMatchObject({ nickname: 'bia', you: true });
+    expect(board.you).toMatchObject({ rank: 3, xp: 0 });
+  });
+
+  it('keeps the ladder behind a session', async () => {
+    expect((await send(store, 'GET', '/leaderboard')).status).toBe(401);
+  });
+});
