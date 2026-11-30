@@ -1562,6 +1562,13 @@ img {
   text-transform: uppercase;
 }
 
+.stamp.warn {
+  color: #f0b15e;
+  border-color: #f0b15e;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+}
+
 .perf {
   position: relative;
   border-top: 1.5px dashed rgba(255, 255, 255, 0.15);

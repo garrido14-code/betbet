@@ -20,7 +20,7 @@ const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
 export const UNCONFIRMED_ODDS_TAG = 'Odds por confirmar';
 
 /** Explains, before a bet is accepted, what an unconfirmed odd means. */
-export const UNCONFIRMED_ODDS_NOTE = `O feed de resultados não confirma há mais de ${STALE_MINUTES} minutos. As odds podem ter mudado; o bilhete fica registado com as que vês agora.`;
+export const UNCONFIRMED_ODDS_NOTE = `O feed não está confirmado: ou não confirma há mais de ${STALE_MINUTES} minutos, ou não foi possível falar com o servidor. As odds podem ter mudado; o bilhete fica registado com as que vês agora.`;
 
 /** One line in the slip: the bet cannot be accepted without an extra tap. */
 export const UNCONFIRMED_ODDS_WARNING = 'Odds por confirmar — vais ter de confirmar antes de apostar.';
@@ -35,4 +35,25 @@ export const UNCONFIRMED_ODDS_WARNING = 'Odds por confirmar — vais ter de conf
 export function resultsStale(lastConfirmedAt: number | null, now: number): boolean {
   if (lastConfirmedAt === null) return false;
   return now - lastConfirmedAt > STALE_RESULTS_MS;
+}
+
+export type FeedState = 'unknown' | 'confirmed' | 'unconfirmed';
+
+/**
+ * What the screen may say about the feed.
+ *
+ * `unknown` is the only silent state, and it lasts only while the first
+ * heartbeat is still in flight: the screen must not accuse the feed before it
+ * has had a chance to answer. A failed heartbeat is different from silence — it
+ * means offline or a server that refused, so the odds on screen cannot be
+ * confirmed and the feed counts as `unconfirmed`.
+ */
+export function feedState(
+  lastConfirmedAt: number | null,
+  heartbeatFailed: boolean,
+  now: number,
+): FeedState {
+  if (heartbeatFailed) return 'unconfirmed';
+  if (lastConfirmedAt === null) return 'unknown';
+  return now - lastConfirmedAt > STALE_RESULTS_MS ? 'unconfirmed' : 'confirmed';
 }

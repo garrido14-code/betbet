@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { STALE_RESULTS_MS, resultsStale } from './freshness';
+import { STALE_RESULTS_MS, feedState, resultsStale } from './freshness';
 
 const NOW = Date.UTC(2026, 10, 30, 0, 30, 0);
 
@@ -20,5 +20,24 @@ describe('resultsStale', () => {
 
   it('tolerates a server clock that answers ahead of ours', () => {
     expect(resultsStale(NOW + 60_000, NOW)).toBe(false);
+  });
+});
+
+describe('feedState', () => {
+  it('stays unknown while the first heartbeat has not answered', () => {
+    expect(feedState(null, false, NOW)).toBe('unknown');
+  });
+
+  it('is confirmed while the feed keeps confirming', () => {
+    expect(feedState(NOW - 30_000, false, NOW)).toBe('confirmed');
+  });
+
+  it('is unconfirmed once the last confirmation is old', () => {
+    expect(feedState(NOW - STALE_RESULTS_MS - 1, false, NOW)).toBe('unconfirmed');
+  });
+
+  it('treats a failed heartbeat as unconfirmed, however recent the last answer', () => {
+    expect(feedState(NOW - 30_000, true, NOW)).toBe('unconfirmed');
+    expect(feedState(null, true, NOW)).toBe('unconfirmed');
   });
 });

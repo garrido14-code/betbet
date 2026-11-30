@@ -39,6 +39,8 @@ export interface Bet {
   payout: number;
   settledAt: number | null;
   finalScore: string | null;
+  /** Accepted through the confirmation step for odds the feed had not confirmed. */
+  oddsUnconfirmed?: boolean;
 }
 
 export interface Wallet {
@@ -225,8 +227,13 @@ export interface TicketResult {
   combined: number;
 }
 
-export function placeBets(mode: BetType, picks: PickInput[]): TicketResult {
+export function placeBets(
+  mode: BetType,
+  picks: PickInput[],
+  options: { unconfirmedOdds?: boolean } = {},
+): TicketResult {
   const now = Date.now();
+  const unconfirmed = options.unconfirmedOdds || undefined;
   if (picks.length === 0) return { ok: false, error: 'Bilhete vazio', total: 0, combined: 0 };
   if (picks.some((p) => p.stake <= 0 || !isFinite(p.stake))) {
     return { ok: false, error: 'Define um valor por aposta', total: 0, combined: 0 };
@@ -254,6 +261,7 @@ export function placeBets(mode: BetType, picks: PickInput[]): TicketResult {
       payout: 0,
       settledAt: null,
       finalScore: null,
+      oddsUnconfirmed: unconfirmed,
     };
     commit({
       ...state,
@@ -279,6 +287,7 @@ export function placeBets(mode: BetType, picks: PickInput[]): TicketResult {
     payout: 0,
     settledAt: null,
     finalScore: null,
+    oddsUnconfirmed: unconfirmed,
   }));
 
   commit({

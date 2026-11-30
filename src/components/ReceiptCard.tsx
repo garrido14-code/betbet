@@ -6,6 +6,8 @@ export interface ReceiptData {
   total: number;
   potential: number;
   combined?: number;
+  /** Accepted through the confirmation step for odds the feed had not confirmed. */
+  unconfirmed?: boolean;
 }
 
 export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () => void }) {
@@ -29,7 +31,11 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
                 {timeOfDay(new Date().toISOString())}
               </div>
             </div>
-            <span className="stamp">Confirmado</span>
+            {data.unconfirmed ? (
+              <span className="stamp warn">Odds por confirmar</span>
+            ) : (
+              <span className="stamp">Confirmado</span>
+            )}
           </div>
 
           <div className="perf" />

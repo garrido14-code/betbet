@@ -14,7 +14,7 @@ import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, buildMarkets, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
-import { STALE_WARNING, resultsStale as staleResults } from './lib/freshness';
+import { STALE_WARNING, feedState } from './lib/freshness';
 import {
   loadSpecificDays,
   loadWindow,
@@ -112,12 +112,14 @@ export default function App() {
   const [resultsAt, setResultsAt] = useState<number | null>(null);
   /** What the last sweep asked the feed and how much of it answered. */
   const [lastSweep, setLastSweep] = useState<SweepHeartbeat['lastSweep']>(null);
+  /** A heartbeat attempt failed: offline, or the server could not answer. */
+  const [heartbeatFailed, setHeartbeatFailed] = useState(false);
   /** Ages the relative label ("há 3 min") without re-fetching anything. */
   const [clock, setClock] = useState(() => Date.now());
   /** The confirmation step before a bet is accepted with unconfirmed odds. */
   const [askOdds, setAskOdds] = useState(false);
-  /** The feed's last confirmation is old: the odds on screen are unconfirmed. */
-  const resultsStale = staleResults(resultsAt, clock);
+  /** The odds on screen come from a feed the server has not confirmed. */
+  const oddsUnconfirmed = feedState(resultsAt, heartbeatFailed, clock) === 'unconfirmed';
   const [pull, setPull] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const pullStart = useRef<number | null>(null);
@@ -252,9 +254,12 @@ export default function App() {
         if (alive) {
           setResultsAt(beat.lastConfirmedAt ?? beat.lastSweepAt ?? null);
           setLastSweep(beat.lastSweep ?? null);
+          setHeartbeatFailed(false);
         }
       } catch {
-        /* offline: keep the time already known instead of claiming freshness */
+        // Offline or a server that refused: the odds cannot be confirmed, so
+        // say so instead of keeping the last happy answer forever.
+        if (alive) setHeartbeatFailed(true);
       }
     };
     void load();
@@ -509,7 +514,7 @@ export default function App() {
     [notify, slip],
   );
 
-  const submitBets = useCallback(() => {
+  const submitBets = useCallback((unconfirmed: boolean) => {
     const valid = slipItems.filter((item) => !item.closed && item.odds !== null);
     if (valid.length === 0) {
       notify('Define um valor para apostar', 'err');
@@ -529,7 +534,7 @@ export default function App() {
         label: item.label,
         stake,
       }));
-      const result = placeBets('multiple', picks);
+      const result = placeBets('multiple', picks, { unconfirmedOdds: unconfirmed });
       if (!result.ok) {
         notify(result.error ?? 'Não foi possível registar a aposta', 'err');
         return;
@@ -539,6 +544,7 @@ export default function App() {
         total: result.total,
         potential: Math.round(result.total * result.combined),
         combined: result.combined,
+        unconfirmed,
       });
       setSlip([]);
       setStakes({});
@@ -562,7 +568,7 @@ export default function App() {
       return;
     }
 
-    const result = placeBets('single', chosen);
+    const result = placeBets('single', chosen, { unconfirmedOdds: unconfirmed });
     if (!result.ok) {
       notify(result.error ?? 'Não foi possível registar a aposta', 'err');
       return;
@@ -572,6 +578,7 @@ export default function App() {
       items: chosen.map((c) => ({ label: c.label, match: c.match, odds: c.odds, stake: c.stake })),
       total: result.total,
       potential: chosen.reduce((sum, c) => sum + c.stake * c.odds, 0),
+      unconfirmed,
     });
     setSlip([]);
     setStakes({});
@@ -584,12 +591,12 @@ export default function App() {
    * acceptance goes through a confirmation step instead of the one-tap bet.
    */
   const place = useCallback(() => {
-    if (resultsStale) {
+    if (oddsUnconfirmed) {
       setAskOdds(true);
       return;
     }
-    submitBets();
-  }, [resultsStale, submitBets]);
+    submitBets(false);
+  }, [oddsUnconfirmed, submitBets]);
 
   /**
    * Results, by hand: asking the server is what wakes the referee, so the
@@ -612,8 +619,9 @@ export default function App() {
       .then((beat) => {
         setResultsAt(beat.lastConfirmedAt ?? beat.lastSweepAt ?? null);
         setLastSweep(beat.lastSweep ?? null);
+        setHeartbeatFailed(false);
       })
-      .catch(() => undefined);
+      .catch(() => setHeartbeatFailed(true));
     if (settled.length > 0) announce(settled);
     else notify('Sem resultados novos');
   }, [announce, checking, notify, store, today, wallet.bets]);
@@ -745,7 +753,7 @@ export default function App() {
       isSelected={(market) => isSelected(match.id, market)}
       onPick={toggle}
       onOpen={openCard}
-      unconfirmed={resultsStale}
+      unconfirmed={oddsUnconfirmed}
     />
   );
 
@@ -899,7 +907,7 @@ export default function App() {
               >
                 {checking ? 'A actualizar…' : 'Actualizar resultados'}
               </button>
-              {resultsStale && (
+              {oddsUnconfirmed && (
                 <span className="results__warn">
                   {STALE_WARNING}
                 </span>
@@ -1023,7 +1031,7 @@ export default function App() {
             }}
             onPlace={place}
             onBrowse={() => setTab('jogos')}
-            unconfirmed={resultsStale}
+            unconfirmed={oddsUnconfirmed}
           />
         )}
 
@@ -1037,7 +1045,7 @@ export default function App() {
             today={today}
             checking={checking}
             resultsLabel={resultsLabel}
-            resultsStale={resultsStale}
+            resultsStale={oddsUnconfirmed}
             lastSweep={lastSweep}
             onCheck={checkResults}
             onCashOut={closeBet}
@@ -1078,7 +1086,7 @@ export default function App() {
           isSelected={(market) => isSelected(openMatch.id, market)}
           onPick={(market) => toggle(openMatch, market)}
           onClose={() => setOpenId(null)}
-          unconfirmed={resultsStale}
+          unconfirmed={oddsUnconfirmed}
         />
       )}
 
@@ -1088,7 +1096,7 @@ export default function App() {
           onCancel={() => setAskOdds(false)}
           onAccept={() => {
             setAskOdds(false);
-            submitBets();
+            submitBets(true);
           }}
         />
       )}

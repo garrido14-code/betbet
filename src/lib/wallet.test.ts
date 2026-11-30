@@ -134,6 +134,16 @@ describe('placeBets', () => {
     expect(wallet.bets[0].potential).toBe(20);
   });
 
+  it('remembers a bet accepted with unconfirmed odds', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)], { unconfirmedOdds: true });
+    expect(getWallet().bets[0].oddsUnconfirmed).toBe(true);
+  });
+
+  it('leaves the flag off a bet the feed confirmed', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    expect(getWallet().bets[0].oddsUnconfirmed).toBeUndefined();
+  });
+
   it('multiplies the odds of a multiple', () => {
     expect(combinedOdds([pick(makeMatch('m1')), pick(makeMatch('m2')), pick(makeMatch('m3'))])).toBe(8);
     const result = placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
