@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { oddText, pts, signed, timeOfDay } from '../lib/format';
+import { STALE_WARNING } from '../lib/freshness';
 import { useAccount } from '../lib/account';
 import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
 import { PushAvisos } from './PushAvisos';
@@ -212,7 +213,7 @@ export function Account({
 
       {resultsStale ? (
         <span className="results__warn">
-                    Varredura parada — os resultados podem estar velhos.
+        {STALE_WARNING}
         </span>
       ) : null}
       <span className="kicker" style={{ display: 'block', marginTop: 8 }}>

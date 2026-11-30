@@ -2282,6 +2282,7 @@ textarea.backup-box::placeholder {
 /* Results freshness: the referee runs on traffic, so the app says when. */
 .results {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 10px;
@@ -2326,6 +2327,13 @@ textarea.backup-box::placeholder {
   letter-spacing: 0.06em;
   line-height: 1.45;
   color: #ff8a70;
+}
+
+/* In the results panel the warning takes a line of its own, under the button. */
+.results .results__warn {
+  flex: 1 0 100%;
+  margin-top: 4px;
+  letter-spacing: 0.04em;
 }
 
 .results__btn:disabled {

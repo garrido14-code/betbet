@@ -13,7 +13,7 @@ import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, buildMarkets, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
-import { sweepStale } from './lib/freshness';
+import { STALE_WARNING, sweepStale } from './lib/freshness';
 import {
   loadSpecificDays,
   loadWindow,
@@ -865,6 +865,11 @@ export default function App() {
               >
                 {checking ? 'A actualizar…' : 'Actualizar resultados'}
               </button>
+              {resultsStale && (
+                <span className="results__warn">
+                  {STALE_WARNING}
+                </span>
+              )}
             </div>
 
             <div className="days">

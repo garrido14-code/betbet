@@ -7,6 +7,9 @@
  */
 export const STALE_SWEEP_MS = 15 * 60 * 1000;
 
+/** The warning's only wording, so every screen that shows it says the same. */
+export const STALE_WARNING = 'Varredura parada — os resultados podem estar velhos.';
+
 /**
  * Whether the heartbeat's last sweep is old enough to warn about.
  *
