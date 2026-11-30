@@ -167,23 +167,21 @@ export default {
   },
 
   /**
-   * For a host that does attach a cron trigger: same sweep, same heartbeat.
-   * The Sites manifest has no field for one, so in practice `fetch` drives it.
+   * A cron trigger on the Worker itself: same sweep and heartbeat as the
+   * external tick, so a result closes with nobody on the site.
    */
   async scheduled(controller, env) {
     const store = storeFor(env);
     if (!store) return;
-    const now = Date.now();
-    const trigger = controller?.cron ?? 'cron';
     try {
       await store.ready();
-      const result = await sweep(store, { now, push: pushConfigFromEnv(env) });
-      const { closed, ...detail } = result;
-      await store.markSweep(now, { ok: true, trigger, ...detail });
-    } catch (error) {
-      await store
-        .markSweep(now, { ok: false, trigger, error: String(error?.message ?? error) })
-        .catch(() => undefined);
+    } catch {
+      return;
     }
+    await sweepIfDue(store, 'scheduler', {
+      every: SCHEDULER_SWEEP_MS,
+      maxGroups: SCHEDULER_GROUPS,
+      push: pushConfigFromEnv(env),
+    });
   },
 };
