@@ -11,10 +11,12 @@ const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
 
 /**
  * How often the referee runs on its own. The Sites manifest accepts no cron
- * field, so nothing can wake the Worker on a schedule: every `/api/*` request
- * checks this and sweeps when it is due, which keeps results coming while the
- * app is in use. A cron trigger, where a host supports one, calls the same
- * code through `scheduled` below.
+ * field (`triggers` is rejected; only entrypoint, compatibilityDate, modules,
+ * compatibilityFlags, assetsDirectory, spa, runtime, realtime and cache are
+ * allowed), so the Worker cannot be woken here on a schedule: every `/api/*`
+ * request checks this and sweeps when it is due, and the external scheduler
+ * pings `/api/tick` every few minutes. `scheduled` below runs the same code on
+ * a host that does support Cron Triggers.
  */
 const SWEEP_EVERY_MS = 10 * 60 * 1000;
 
