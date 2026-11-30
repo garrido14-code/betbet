@@ -85,6 +85,7 @@ export function Account({
   today,
   checking,
   resultsLabel,
+  resultsStale,
   onCheck,
   onCashOut,
   onClaim,
@@ -100,6 +101,8 @@ export function Account({
   checking: boolean;
   /** How fresh the referee's verdicts are, already as text. */
   resultsLabel: string;
+  /** True when the last sweep is old enough that the results may be stale. */
+  resultsStale: boolean;
   onCheck: () => void;
   onCashOut: (id: string) => void;
   onClaim: (mission: Mission) => void;
@@ -204,17 +207,23 @@ export function Account({
               </div>
             );
           })}
-          <span className="kicker" style={{ display: 'block', marginTop: 12 }}>
-            {resultsLabel}
-          </span>
-          <button type="button" className="cta ghost" style={{ marginTop: 8 }} onClick={onCheck} disabled={checking}>
-            <span className="row" style={{ justifyContent: 'center' }}>
-              <IconRefresh />
-              {checking ? 'A actualizar resultados…' : 'Actualizar resultados'}
-            </span>
-          </button>
         </>
       )}
+
+      {resultsStale ? (
+        <span className="results__warn">
+                    Varredura parada — os resultados podem estar velhos.
+        </span>
+      ) : null}
+      <span className="kicker" style={{ display: 'block', marginTop: 8 }}>
+        {resultsLabel}
+      </span>
+      <button type="button" className="cta ghost" style={{ marginTop: 8 }} onClick={onCheck} disabled={checking}>
+        <span className="row" style={{ justifyContent: 'center' }}>
+          <IconRefresh />
+          {checking ? 'A actualizar resultados…' : 'Actualizar resultados'}
+        </span>
+      </button>
 
       <div className="sec">
         <h2>Desempenho</h2>

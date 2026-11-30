@@ -13,6 +13,7 @@ import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, buildMarkets, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
+import { sweepStale } from './lib/freshness';
 import {
   loadSpecificDays,
   loadWindow,
@@ -700,6 +701,7 @@ export default function App() {
   const resultsLabel = resultsAt
     ? `Resultados actualizados ${sinceLabel(resultsAt, clock)}`
     : 'Resultados por confirmar';
+  const resultsStale = sweepStale(resultsAt, clock);
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
@@ -995,6 +997,7 @@ export default function App() {
             today={today}
             checking={checking}
             resultsLabel={resultsLabel}
+            resultsStale={resultsStale}
             onCheck={checkResults}
             onCashOut={closeBet}
             onClaim={claim}
