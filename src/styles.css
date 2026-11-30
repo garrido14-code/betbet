@@ -1454,6 +1454,11 @@ img {
   color: #ff8a70;
 }
 
+.badge.unco {
+  background: rgba(240, 177, 94, 0.14);
+  color: #f0b15e;
+}
+
 /* ------------------------------------------------------------------ nav */
 .nav {
   position: fixed;

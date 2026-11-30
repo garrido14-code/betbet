@@ -200,6 +200,11 @@ export function Account({
                   <div className="hist__s">
                     odd {oddText(bet.odds)} · {bet.stake} pts · potencial {pts(bet.potential)}
                   </div>
+                  {bet.oddsUnconfirmed && (
+                    <span className="badge unco" style={{ marginTop: 4 }}>
+                      Odds por confirmar
+                    </span>
+                  )}
                 </div>
                 {offer ? (
                   <button type="button" className="cashout" onClick={() => onCashOut(bet.id)}>
@@ -425,6 +430,9 @@ export function Account({
                           : '—'}
                   </b>
                   <span className={badge.cls}>{badge.txt}</span>
+                  {bet.oddsUnconfirmed && (
+                    <span className="badge unco">Odds por confirmar</span>
+                  )}
                 </div>
               </div>
             );
