@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { oddText, pts, signed, timeOfDay } from '../lib/format';
 import { STALE_WARNING } from '../lib/freshness';
-import { useAccount } from '../lib/account';
+import { useAccount, type SweepHeartbeat } from '../lib/account';
 import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
 import { PushAvisos } from './PushAvisos';
 import {
@@ -31,6 +31,11 @@ function statusLabel(status: 'pending' | 'won' | 'lost' | 'cashed' | 'void') {
   if (status === 'cashed') return { cls: 'badge cashed', txt: 'Fechada' };
   if (status === 'void') return { cls: 'badge cashed', txt: 'Anulada' };
   return { cls: 'badge pend', txt: 'Aberta' };
+}
+
+/** "1 grupo" / "3 grupos", so the sweep counts read like Portuguese. */
+function countOf(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: number }> }) {
@@ -87,6 +92,7 @@ export function Account({
   checking,
   resultsLabel,
   resultsStale,
+  lastSweep,
   onCheck,
   onCashOut,
   onClaim,
@@ -104,6 +110,8 @@ export function Account({
   resultsLabel: string;
   /** True when the last sweep is old enough that the results may be stale. */
   resultsStale: boolean;
+  /** What the last sweep found: how many groups answered and how many failed. */
+  lastSweep: SweepHeartbeat['lastSweep'];
   onCheck: () => void;
   onCashOut: (id: string) => void;
   onClaim: (mission: Mission) => void;
@@ -219,6 +227,13 @@ export function Account({
       <span className="kicker" style={{ display: 'block', marginTop: 8 }}>
         {resultsLabel}
       </span>
+      {lastSweep && !lastSweep.running ? (
+        <span className="kicker" style={{ display: 'block', marginTop: 6, letterSpacing: '0.08em' }}>
+          {lastSweep.ok === false
+            ? 'Última varredura falhou antes de pedir resultados'
+            : `Última varredura · ${countOf(lastSweep.groups ?? 0, 'grupo', 'grupos')} · ${countOf(lastSweep.fetched ?? 0, 'respondeu', 'responderam')} · ${countOf(lastSweep.failed ?? 0, 'falhou', 'falharam')}`}
+        </span>
+      ) : null}
       <button type="button" className="cta ghost" style={{ marginTop: 8 }} onClick={onCheck} disabled={checking}>
         <span className="row" style={{ justifyContent: 'center' }}>
           <IconRefresh />

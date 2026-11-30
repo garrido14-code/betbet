@@ -245,10 +245,17 @@ export interface SweepHeartbeat {
   /** When the referee last looked for results, or null if it never ran. */
   lastSweepAt: number | null;
   lastSweepIso: string | null;
+  /** When the feed last answered cleanly; the clock the app trusts for results. */
+  lastConfirmedAt: number | null;
+  lastConfirmedIso: string | null;
   lastSweep: {
     ok?: boolean;
     trigger?: string;
     groups?: number;
+    /** Groups whose scoreboard was fetched in this run. */
+    fetched?: number;
+    /** Groups the feed refused in this run. */
+    failed?: number;
     settled?: number;
     voided?: number;
     running?: boolean;

@@ -126,6 +126,9 @@ export interface SyncStore {
   /** Records a scheduled sweep, so a run is visible even when it changes nothing. */
   markSweep(at: number, detail: Omit<SweepResult, 'closed'> & { ok: boolean; cron?: string | null; error?: string }): Promise<void>;
   lastSweep(): Promise<{ at: number; detail: unknown } | null>;
+  /** When the feed last answered every group a sweep asked about. */
+  markConfirmed(at: number): Promise<void>;
+  lastConfirmed(): Promise<number | null>;
   /** One row per browser; the endpoint is the only address a result is pushed to. */
   savePushSub(accountId: string, sub: PushSubscriptionRow, now: number): Promise<void>;
   pushSubsFor(accountId: string): Promise<PushSubscriptionRow[]>;

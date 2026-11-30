@@ -671,12 +671,18 @@ async function pushUnsubscribe(request, store, origin) {
 /** Read-only proof that the scheduled sweep runs: last run and what it did. */
 async function heartbeat(store, origin) {
   const last = await store.lastSweep();
+  const confirmedAt = await store.lastConfirmed();
   return respond(
     200,
     {
       lastSweepAt: last?.at ?? null,
       lastSweepIso: last ? new Date(last.at).toISOString() : null,
       lastSweep: last?.detail ?? null,
+      // When the feed last answered without a failure. The app warns on this
+      // clock, not on the sweep's: a sweep that runs while the feed is down
+      // must not make old results look fresh.
+      lastConfirmedAt: confirmedAt ?? null,
+      lastConfirmedIso: confirmedAt ? new Date(confirmedAt).toISOString() : null,
       now: Date.now(),
     },
     origin,
@@ -739,6 +745,7 @@ export function memoryStore() {
     const scored = new Map();
     const pushSubs = new Map();
     let sweepState = null;
+  let confirmedAt = null;
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
   const betKey = (accountId, betId) => `${accountId}|${betId}`;
 
@@ -832,6 +839,12 @@ export function memoryStore() {
     },
     async lastSweep() {
       return sweepState;
+    },
+    async markConfirmed(at) {
+      confirmedAt = at;
+    },
+    async lastConfirmed() {
+      return confirmedAt;
     },
     // Legs are only ever added: the row keeps the moment it first arrived, which
     // is what the ranking later compares with the real kick-off.
@@ -1264,6 +1277,22 @@ export function d1Store(db) {
       }
       return { at: Number(row.at) || 0, detail };
     },
+    // The feed's last clean answer lives apart from the sweep's own row, so a
+    // failing sweep can never age it into looking fresh.
+    async markConfirmed(at) {
+      await ensure();
+      await db
+        .prepare(
+          "INSERT INTO sweep_state (id, at, detail) VALUES ('confirmed', ?, NULL)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at",
+        )
+        .bind(at)
+        .run();
+    },
+    async lastConfirmed() {
+      await ensure();
+      const row = await db.prepare("SELECT at FROM sweep_state WHERE id = 'confirmed'").first();
+      return row ? Number(row.at) || 0 : null;
+    },
     async pruneLegs(cutoff) {
       await ensure();
       await db.prepare("DELETE FROM bet_legs WHERE status <> 'pending' AND settled_at <= ?").bind(cutoff).run();
@@ -1454,6 +1483,11 @@ export async function sweep(store, options = {}) {
       /* ignore */
     }
   }
+
+  // The feed confirmed what it was asked about when nothing failed; a sweep
+  // with no group due also confirms it, because there was nothing to doubt.
+  // Recorded here so every sweep path (cron, tick, sync, manual) stamps it.
+  if (failed === 0) await store.markConfirmed?.(now);
 
   return { groups: groups.length, fetched, failed, settled, voided, scored, closed };
 }

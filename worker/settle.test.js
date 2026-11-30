@@ -581,3 +581,51 @@ describe('settlement referee', () => {
     expect((await response.json()).ok).toBe(true);
   });
 });
+
+describe('heartbeat freshness', () => {
+  let store;
+  let account;
+
+  beforeEach(async () => {
+    store = memoryStore();
+    account = await openAccount(store);
+  });
+
+  it('confirms the feed only when no group failed', async () => {
+    await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
+
+    const down = vi.fn(async () => new Response('down', { status: 503 }));
+    const refused = await sweep(store, { now: NOW, fetch: down });
+    expect(refused.failed).toBe(1);
+    expect(await store.lastConfirmed()).toBeNull();
+
+    const good = await sweep(store, { now: NOW + 60_000, fetch: fakeEspn(scoreboard('401', 2, 0)) });
+    expect(good.failed).toBe(0);
+    expect(await store.lastConfirmed()).toBe(NOW + 60_000);
+  });
+
+  it('gives the heartbeat the feed clock and the sweep counts separately', async () => {
+    const twoBets = [
+      pendingBet([leg({ matchId: '401' })]),
+      { ...pendingBet([leg({ matchId: '402' })]), id: 'b-2' },
+    ];
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank(twoBets), baseRevision: 1 },
+      token: account.token,
+    });
+
+    await sweep(store, { now: NOW, fetch: fakeEspn(scoreboard('401', 2, 0)) });
+    expect(await store.lastConfirmed()).toBe(NOW);
+
+    // A later sweep runs, but the feed refuses the group still waiting.
+    const down = vi.fn(async () => new Response('down', { status: 503 }));
+    const failed = await sweep(store, { now: NOW + 60_000, fetch: down });
+    const { closed, ...detail } = failed;
+    await store.markSweep(NOW + 60_000, { ok: true, trigger: 'test', ...detail });
+
+    const beat = await (await send(store, 'GET', '/heartbeat')).json();
+    expect(beat.lastSweepAt).toBe(NOW + 60_000);
+    expect(beat.lastConfirmedAt).toBe(NOW);
+    expect(beat.lastSweep).toMatchObject({ groups: 1, fetched: 0, failed: 1 });
+  });
+});

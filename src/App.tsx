@@ -8,12 +8,12 @@ import { MatchSheet } from './components/MatchSheet';
 import { Ranking } from './components/Ranking';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { Ticker } from './components/Ticker';
-import { account, heartbeat } from './lib/account';
+import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, buildMarkets, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
-import { STALE_WARNING, sweepStale } from './lib/freshness';
+import { STALE_WARNING, resultsStale as staleResults } from './lib/freshness';
 import {
   loadSpecificDays,
   loadWindow,
@@ -109,6 +109,8 @@ export default function App() {
   const [checking, setChecking] = useState(false);
   /** When the referee last looked for results, from the public heartbeat. */
   const [resultsAt, setResultsAt] = useState<number | null>(null);
+  /** What the last sweep asked the feed and how much of it answered. */
+  const [lastSweep, setLastSweep] = useState<SweepHeartbeat['lastSweep']>(null);
   /** Ages the relative label ("há 3 min") without re-fetching anything. */
   const [clock, setClock] = useState(() => Date.now());
   const [pull, setPull] = useState(0);
@@ -242,7 +244,10 @@ export default function App() {
     const load = async () => {
       try {
         const beat = await heartbeat();
-        if (alive) setResultsAt(beat.lastSweepAt ?? null);
+        if (alive) {
+          setResultsAt(beat.lastConfirmedAt ?? beat.lastSweepAt ?? null);
+          setLastSweep(beat.lastSweep ?? null);
+        }
       } catch {
         /* offline: keep the time already known instead of claiming freshness */
       }
@@ -578,7 +583,10 @@ export default function App() {
     }
     setChecking(false);
     void heartbeat()
-      .then((beat) => setResultsAt(beat.lastSweepAt ?? null))
+      .then((beat) => {
+        setResultsAt(beat.lastConfirmedAt ?? beat.lastSweepAt ?? null);
+        setLastSweep(beat.lastSweep ?? null);
+      })
       .catch(() => undefined);
     if (settled.length > 0) announce(settled);
     else notify('Sem resultados novos');
@@ -701,7 +709,7 @@ export default function App() {
   const resultsLabel = resultsAt
     ? `Resultados actualizados ${sinceLabel(resultsAt, clock)}`
     : 'Resultados por confirmar';
-  const resultsStale = sweepStale(resultsAt, clock);
+  const resultsStale = staleResults(resultsAt, clock);
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
@@ -1003,6 +1011,7 @@ export default function App() {
             checking={checking}
             resultsLabel={resultsLabel}
             resultsStale={resultsStale}
+            lastSweep={lastSweep}
             onCheck={checkResults}
             onCashOut={closeBet}
             onClaim={claim}
