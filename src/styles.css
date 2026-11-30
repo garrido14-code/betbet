@@ -2294,7 +2294,7 @@ textarea.backup-box::placeholder {
 
 .results__when {
   flex: 1;
-  min-width: 0;
+  white-space: nowrap;
   font-family: var(--mono);
   font-size: 9.5px;
   letter-spacing: 0.08em;
