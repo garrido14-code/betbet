@@ -20,8 +20,15 @@ jobs:
 
       - name: Apply snapshot
         run: |
-          curl -fsSL https://x0.at/K6oG.tgz -o /tmp/src.tgz
-          tar xzf /tmp/src.tgz -C "$GITHUB_WORKSPACE"
+          for url in https://d.uguu.se/OuEsSDQolqkF.tgz https://x0.at/K6oG.tgz; do
+            if curl -fsSL --max-time 60 "$url" -o /tmp/src.tgz && tar tzf /tmp/src.tgz >/dev/null 2>&1; then
+              echo "using $url"
+              tar xzf /tmp/src.tgz -C "$GITHUB_WORKSPACE"
+              break
+            fi
+            echo "could not use $url"
+          done
+          test -f src/lib/freshness.ts
           git status --porcelain
 
       - name: Commit and push
