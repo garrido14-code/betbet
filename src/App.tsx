@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Account } from './components/Account';
 import { BetSlip, type SlipItem } from './components/BetSlip';
 import { BottomNav, type Tab } from './components/BottomNav';
+import { ConfirmOdds } from './components/ConfirmOdds';
 import { IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
 import { MatchSheet } from './components/MatchSheet';
@@ -113,6 +114,10 @@ export default function App() {
   const [lastSweep, setLastSweep] = useState<SweepHeartbeat['lastSweep']>(null);
   /** Ages the relative label ("há 3 min") without re-fetching anything. */
   const [clock, setClock] = useState(() => Date.now());
+  /** The confirmation step before a bet is accepted with unconfirmed odds. */
+  const [askOdds, setAskOdds] = useState(false);
+  /** The feed's last confirmation is old: the odds on screen are unconfirmed. */
+  const resultsStale = staleResults(resultsAt, clock);
   const [pull, setPull] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const pullStart = useRef<number | null>(null);
@@ -352,6 +357,15 @@ export default function App() {
     return out;
   }, [slip, matches]);
 
+  /** What the slip would stake, so the confirmation step can name it. */
+  const slipTotal = useMemo(() => {
+    if (slipMode === 'multiple') return Math.round(Number(multiStake.replace(',', '.')) || 0);
+    return slipItems.reduce(
+      (sum, item) => sum + Math.round(Number((stakes[item.key] ?? '0').replace(',', '.')) || 0),
+      0,
+    );
+  }, [multiStake, slipItems, slipMode, stakes]);
+
   const byId = useMemo(() => new Map(all.map((m) => [m.id, m])), [all]);
 
   const offers = useMemo(() => {
@@ -495,7 +509,7 @@ export default function App() {
     [notify, slip],
   );
 
-  const place = useCallback(() => {
+  const submitBets = useCallback(() => {
     const valid = slipItems.filter((item) => !item.closed && item.odds !== null);
     if (valid.length === 0) {
       notify('Define um valor para apostar', 'err');
@@ -564,6 +578,18 @@ export default function App() {
     buzz(20);
     notify('Apostas confirmadas', 'win');
   }, [multiStake, notify, slipItems, slipMode, stakes]);
+
+  /**
+   * Unconfirmed odds are still playable, but only after the player says so: the
+   * acceptance goes through a confirmation step instead of the one-tap bet.
+   */
+  const place = useCallback(() => {
+    if (resultsStale) {
+      setAskOdds(true);
+      return;
+    }
+    submitBets();
+  }, [resultsStale, submitBets]);
 
   /**
    * Results, by hand: asking the server is what wakes the referee, so the
@@ -709,7 +735,6 @@ export default function App() {
   const resultsLabel = resultsAt
     ? `Resultados actualizados ${sinceLabel(resultsAt, clock)}`
     : 'Resultados por confirmar';
-  const resultsStale = staleResults(resultsAt, clock);
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
@@ -720,6 +745,7 @@ export default function App() {
       isSelected={(market) => isSelected(match.id, market)}
       onPick={toggle}
       onOpen={openCard}
+      unconfirmed={resultsStale}
     />
   );
 
@@ -997,6 +1023,7 @@ export default function App() {
             }}
             onPlace={place}
             onBrowse={() => setTab('jogos')}
+            unconfirmed={resultsStale}
           />
         )}
 
@@ -1051,6 +1078,18 @@ export default function App() {
           isSelected={(market) => isSelected(openMatch.id, market)}
           onPick={(market) => toggle(openMatch, market)}
           onClose={() => setOpenId(null)}
+          unconfirmed={resultsStale}
+        />
+      )}
+
+      {askOdds && (
+        <ConfirmOdds
+          total={slipTotal}
+          onCancel={() => setAskOdds(false)}
+          onAccept={() => {
+            setAskOdds(false);
+            submitBets();
+          }}
         />
       )}
 

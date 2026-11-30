@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Team } from '../lib/types';
 import { oddText } from '../lib/format';
+import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
 
 export function Crest({ team, size = 21 }: { team: Team; size?: number }) {
   const [failed, setFailed] = useState(false);
@@ -34,6 +35,7 @@ export function OddButton({
   onPick,
   big,
   edge,
+  unconfirmed,
 }: {
   label: string;
   value: number | null;
@@ -42,6 +44,8 @@ export function OddButton({
   onPick: () => void;
   big?: boolean;
   edge?: number | null;
+  /** The feed has not confirmed these odds: mark them and keep them pickable. */
+  unconfirmed?: boolean;
 }) {
   const prev = useRef<number | null>(value);
   const [flash, setFlash] = useState<'up' | 'down' | null>(null);
@@ -66,6 +70,7 @@ export function OddButton({
         big ? 'big' : '',
         selected ? 'sel' : '',
         disabled || value === null ? 'dis' : '',
+        unconfirmed ? 'unco' : '',
         flash ? `flash-${flash}` : '',
       ]
         .filter(Boolean)
@@ -76,6 +81,9 @@ export function OddButton({
       }}
       disabled={disabled || value === null}
       aria-pressed={selected}
+      aria-label={
+        unconfirmed ? `${label} ${oddText(value)} — ${UNCONFIRMED_ODDS_TAG.toLowerCase()}` : undefined
+      }
     >
       <span className="odd__k">{label}</span>
       <span className="odd__v">{oddText(value)}</span>

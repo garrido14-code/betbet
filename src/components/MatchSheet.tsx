@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MARKET_GROUPS, buildMarkets, fetchMatchEvents, fetchStandings, leagueLabel, marketShort, standingFor } from '../lib/espn';
 import { kickoffRelative, timeOfDay } from '../lib/format';
+import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
 import type { MarketKey, Match, MatchEvent, Standing } from '../lib/types';
 import { IconClose } from './Icons';
 import { Crest, FormPills, OddButton, ProbBar, SourceTag } from './ui';
@@ -10,11 +11,14 @@ export function MatchSheet({
   isSelected,
   onPick,
   onClose,
+  unconfirmed,
 }: {
   match: Match;
   isSelected: (market: MarketKey) => boolean;
   onPick: (market: MarketKey) => void;
   onClose: () => void;
+  /** Odds come from a feed that has not confirmed for a while. */
+  unconfirmed?: boolean;
 }) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
@@ -128,6 +132,8 @@ export function MatchSheet({
           </div>
         </div>
 
+        {unconfirmed && !post && <p className="odds-unco">{UNCONFIRMED_ODDS_TAG}</p>}
+
         {events.length > 0 && (
           <div className="evts">
             <div className="mkts-label">
@@ -164,6 +170,7 @@ export function MatchSheet({
                     disabled={mk[market] === null || post}
                     onPick={() => onPick(market)}
                     edge={mk.value[market] ?? null}
+                    unconfirmed={unconfirmed}
                     big
                   />
                 ))}

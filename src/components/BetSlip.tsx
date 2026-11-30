@@ -1,5 +1,6 @@
 import { oddText, pts } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
+import { UNCONFIRMED_ODDS_WARNING } from '../lib/freshness';
 import { IconClose, IconTicket } from './Icons';
 
 export interface SlipItem {
@@ -23,6 +24,8 @@ interface Props {
   onRemove: (key: string) => void;
   onPlace: () => void;
   onBrowse: () => void;
+  /** The feed has not confirmed these odds: they must be accepted on purpose. */
+  unconfirmed?: boolean;
 }
 
 const QUICK = [10, 25, 50];
@@ -41,6 +44,7 @@ export function BetSlip({
   onRemove,
   onPlace,
   onBrowse,
+  unconfirmed,
 }: Props) {
   if (items.length === 0) {
     return (
@@ -113,8 +117,10 @@ export function BetSlip({
               <div className="slip-item__sel">{item.label}</div>
             </div>
             <div className="slip-odd">
-              <b>{oddText(item.odds)}</b>
-              <span>ODD</span>
+              <b className={unconfirmed ? 'unco' : undefined}>{oddText(item.odds)}</b>
+              <span className={unconfirmed ? 'on' : undefined}>
+                {unconfirmed ? 'POR CONFIRMAR' : 'ODD'}
+              </span>
             </div>
             <button type="button" className="x-btn" onClick={() => onRemove(item.key)} aria-label="Remover">
               <IconClose />
@@ -181,6 +187,12 @@ export function BetSlip({
             </p>
           )}
         </>
+      )}
+
+      {unconfirmed && (
+        <p className="slip-warn" role="status">
+          {UNCONFIRMED_ODDS_WARNING}
+        </p>
       )}
 
       <div className="summary">

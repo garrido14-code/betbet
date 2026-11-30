@@ -2746,3 +2746,65 @@ textarea.backup-box::placeholder {
   margin-left: auto;
   text-align: right;
 }
+
+/* ------------------------------------------- odds from an unconfirmed feed */
+.odds-unco {
+  margin: 0 0 5px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #f0b15e;
+}
+
+.odd.unco {
+  border-color: rgba(240, 177, 94, 0.42);
+}
+
+.odd.unco .odd__v {
+  color: #f3c78c;
+}
+
+.odd.unco.sel .odd__v,
+.odd.unco.sel .odd__k {
+  color: rgba(6, 14, 3, 0.82);
+}
+
+.slip-odd b.unco {
+  color: #f3c78c;
+}
+
+.slip-odd span.on {
+  color: #f0b15e;
+  letter-spacing: 0.04em;
+}
+
+.slip-warn {
+  margin: 14px 0 0;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.45;
+  color: #f0b15e;
+}
+
+.confirm__title {
+  margin: 10px 0 8px;
+  font-family: var(--display);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: #f2f7fb;
+}
+
+.confirm__body {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #9aa8b5;
+}
+
+.confirm__body b {
+  color: #e9f1f7;
+}

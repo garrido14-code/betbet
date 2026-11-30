@@ -1,6 +1,7 @@
 import { buildMarkets, leagueLabel, marketShort } from '../lib/espn';
 import { kickoffRelative, timeOfDay } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
+import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
 import { Crest, OddButton, ProbBar } from './ui';
 
 interface Props {
@@ -8,6 +9,8 @@ interface Props {
   isSelected: (market: MarketKey) => boolean;
   onPick: (match: Match, market: MarketKey) => void;
   onOpen: (id: string) => void;
+  /** Odds come from a feed that has not confirmed for a while. */
+  unconfirmed?: boolean;
 }
 
 function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
@@ -31,7 +34,7 @@ function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
   );
 }
 
-export function MatchCard({ match, isSelected, onPick, onOpen }: Props) {
+export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Props) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
   const post = match.state === 'post';
@@ -72,6 +75,8 @@ export function MatchCard({ match, isSelected, onPick, onOpen }: Props) {
 
       {live && mk.probs && <ProbBar probs={mk.probs} />}
 
+      {unconfirmed && !post && <p className="odds-unco">{UNCONFIRMED_ODDS_TAG}</p>}
+
       {hasAny ? (
         <div className="mkts">
           {(['home', 'draw', 'away', 'over25', 'under25'] as MarketKey[]).map((market) => (
@@ -82,6 +87,7 @@ export function MatchCard({ match, isSelected, onPick, onOpen }: Props) {
               selected={isSelected(market)}
               disabled={closed(market)}
               onPick={() => onPick(match, market)}
+              unconfirmed={unconfirmed}
             />
           ))}
         </div>

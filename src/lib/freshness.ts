@@ -13,6 +13,18 @@ export const STALE_RESULTS_MS = 15 * 60 * 1000;
 /** The warning's only wording, so every screen that shows it says the same. */
 export const STALE_WARNING = 'Resultados sem confirmação — podem estar velhos.';
 
+/** Minutes in the freshness window, for wording that quotes it. */
+const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
+
+/** Marker on odds that come from a feed whose last confirmation is old. */
+export const UNCONFIRMED_ODDS_TAG = 'Odds por confirmar';
+
+/** Explains, before a bet is accepted, what an unconfirmed odd means. */
+export const UNCONFIRMED_ODDS_NOTE = `O feed de resultados não confirma há mais de ${STALE_MINUTES} minutos. As odds podem ter mudado; o bilhete fica registado com as que vês agora.`;
+
+/** One line in the slip: the bet cannot be accepted without an extra tap. */
+export const UNCONFIRMED_ODDS_WARNING = 'Odds por confirmar — vais ter de confirmar antes de apostar.';
+
 /**
  * Whether the feed's last confirmation is old enough to warn about.
  *
