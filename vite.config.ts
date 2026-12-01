@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { handleApi, memoryStore } from './worker/api.js';
+import { handleFeed, type FeedCache } from './worker/feed.js';
 import { seedDevStore } from './worker/dev-seed.js';
 
 const allowed = (process.env.VITE_ALLOWED_HOST ?? '')
@@ -15,8 +16,26 @@ const allowed = (process.env.VITE_ALLOWED_HOST ?? '')
  * Runs the deployed Worker's API in the dev server, backed by memory, so
  * `npm run dev` exercises the same handler and responses as production.
  */
+/**
+ * The dev server has no Workers cache, so `/api/feed` gets this stand-in: same
+ * behaviour, kept in memory for the session.
+ */
+function devFeedCache(): FeedCache {
+  const entries = new Map<string, string>();
+  return {
+    async match(key) {
+      const body = entries.get(key);
+      return body === undefined ? null : new Response(body, { headers: { 'content-type': 'application/json' } });
+    },
+    async put(key, response) {
+      entries.set(key, await response.text());
+    },
+  };
+}
+
 function syncApi(): Plugin {
   const store = memoryStore();
+  const feedCache = devFeedCache();
   // Dev-only: BETBET_SEED=1 fills the in-memory board with players whose XP
   // differ, so the ranking order can be seen without waiting for real matches.
   const seeded = process.env.BETBET_SEED ? seedDevStore(store) : Promise.resolve();
@@ -39,7 +58,9 @@ function syncApi(): Plugin {
             headers: req.headers as unknown as Record<string, string>,
             body: req.method === 'GET' || req.method === 'HEAD' ? undefined : Buffer.concat(chunks),
           });
-          const response = await handleApi(request, store);
+          const response = url.startsWith('/api/feed')
+            ? await handleFeed(request, undefined, { cache: feedCache })
+            : await handleApi(request, store);
           res.statusCode = response.status;
           response.headers.forEach((value, key) => res.setHeader(key, value));
           res.end(await response.text());

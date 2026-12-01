@@ -238,9 +238,85 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
   return out;
 }
 
+// ---------------------------------------------------------- the shared feed
+
+/**
+ * The Worker keeps one cached entry per day for every competition, so the phone
+ * asks it once instead of asking ESPN 220 times. The payload is ESPN's own event
+ * cut down to what `parseEvent` reads; a warm cache answers the whole day in a
+ * single request. Anything the endpoint cannot answer falls back to ESPN directly,
+ * so a feed that breaks never leaves the app without matches.
+ */
+const FEED = '/api/feed';
+/** Leagues a follow-up request may name; one Worker invocation fetches this many. */
+const FEED_CHUNK = 40;
+
+interface FeedReply {
+  at?: number;
+  leagues?: Record<string, unknown[]>;
+  unchanged?: string[];
+  missing?: string[];
+}
+
+async function getFeed(params: Record<string, string>, signal?: AbortSignal): Promise<FeedReply> {
+  const query = new URLSearchParams(params).toString();
+  const res = await fetch(`${FEED}?${query}`, { signal, headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`feed ${res.status}`);
+  return (await res.json()) as FeedReply;
+}
+
+/** Parses a feed reply with the same event contract ESPN sends. */
+function parseFeed(reply: FeedReply): Match[] {
+  const byslug = new Map(LEAGUES.map((league) => [league.slug, league]));
+  const out: Match[] = [];
+  for (const [slug, events] of Object.entries(reply.leagues ?? {})) {
+    const league = byslug.get(slug);
+    if (!league || !Array.isArray(events)) continue;
+    for (const event of events) {
+      const match = parseEvent(event, league);
+      if (match) out.push(match);
+    }
+  }
+  return out;
+}
+
+const bySlug = (slug: string) => LEAGUES.find((league) => league.slug === slug);
+
+/** The moment the live feed last answered, so a poll can ask only for changes. */
+let liveAt = 0;
+
 /** All leagues for a UTC day (yyyyMMdd). */
 export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match[]> {
-  return inBatches(LEAGUES, 8, (l) => fetchLeagueDay(l, day, signal));
+  const stamp = day.replace(/-/g, '');
+  // The first request names no leagues: the Worker answers with everything it has
+  // cached for the day, which is the whole table once anyone has opened the feed.
+  // What is still owed is asked for in chunks it can serve in one invocation.
+  let out: Match[];
+  let pending = LEAGUES.map((league) => league.slug);
+  try {
+    const first = await getFeed({ day: stamp }, signal);
+    out = parseFeed(first);
+    // A league with no fixtures today still arrives as an empty list: what counts
+    // as answered is the key being there, not a match coming out of it.
+    const answered = new Set(Object.keys(first.leagues ?? {}));
+    pending = pending.filter((slug) => !answered.has(slug));
+  } catch {
+    return inBatches(LEAGUES, 8, (l) => fetchLeagueDay(l, day, signal));
+  }
+  for (let round = 0; round < 8 && pending.length > 0; round += 1) {
+    let reply: FeedReply;
+    try {
+      reply = await getFeed({ day: stamp, leagues: pending.slice(0, FEED_CHUNK).join(',') }, signal);
+    } catch {
+      break;
+    }
+    out.push(...parseFeed(reply));
+    const got = new Set(Object.keys(reply.leagues ?? {}));
+    pending = pending.filter((slug) => !got.has(slug));
+  }
+  const left = pending.map(bySlug).filter((league): league is League => Boolean(league));
+  if (left.length > 0) out.push(...(await inBatches(left, 8, (l) => fetchLeagueDay(l, day, signal))));
+  return out;
 }
 
 /**
@@ -251,7 +327,20 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match
 export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise<Match[]> {
   const only = slugs && slugs.length > 0 ? new Set(slugs) : null;
   const list = only ? LEAGUES.filter((league) => only.has(league.slug)) : LEAGUES;
-  return inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal));
+  try {
+    const reply = await getFeed(
+      {
+        day: 'live',
+        leagues: list.map((league) => league.slug).join(','),
+        ...(liveAt > 0 ? { since: String(liveAt) } : {}),
+      },
+      signal,
+    );
+    if (typeof reply.at === 'number' && reply.at > liveAt) liveAt = reply.at;
+    return parseFeed(reply);
+  } catch {
+    return inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal));
+  }
 }
 
 // ----------------------------------------------------------- standings / events
