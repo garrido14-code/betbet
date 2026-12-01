@@ -1068,7 +1068,14 @@ export default function App() {
       </main>
 
       {slip.length > 0 && tab !== 'bilhete' && (
-        <button type="button" className="slipbar" onClick={() => setTab('bilhete')}>
+        <button
+          type="button"
+          className={`slipbar ${openMatch ? 'is-above' : ''}`}
+          onClick={() => {
+            setOpenId(null);
+            setTab('bilhete');
+          }}
+        >
           <span className="row" style={{ gap: 8 }}>
             <IconSlip />
             <span className="slipbar__txt">

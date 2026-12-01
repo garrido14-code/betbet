@@ -305,6 +305,26 @@ describe('settlement referee', () => {
     expect((await store.accountById(account.accountId)).xp).toBe(10);
   });
 
+  it('pays a multiple when one of its legs is annulled, instead of dropping the ticket', async () => {
+    const oldKickoff = new Date(Date.parse(KICKOFF) - 26 * 60 * 60 * 1000).toISOString();
+    const bet = pendingBet([
+      leg({ matchId: '401', kickoff: KICKOFF }),
+      leg({ matchId: '999', kickoff: oldKickoff }),
+    ]);
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([bet]), baseRevision: 1 },
+      token: account.token,
+    });
+
+    // 401 has a result; 999 never shows up in its day, so it is annulled.
+    const result = await sweep(store, { now: NOW, fetch: fakeEspn(scoreboard('401', 2, 0, true, KICKOFF)) });
+    expect(result.settled).toBe(1);
+    expect(result.voided).toBe(1);
+    expect(result.scored).toBe(1);
+    expect(result.closed).toEqual([expect.objectContaining({ status: 'won' })]);
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+  });
+
   it('closes a ticket that only reached the server after the kick-off, without paying it', async () => {
     const lateKickoff = new Date(Date.now() - 90 * 60 * 1000).toISOString();
     const lateBet = pendingBet([leg({ kickoff: lateKickoff })]);

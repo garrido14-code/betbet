@@ -1752,6 +1752,11 @@ textarea.backup-box::placeholder {
   animation: slipIn 0.24s cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
+/* Picking an odd inside the match sheet must not hide the way to the slip. */
+.slipbar.is-above {
+  z-index: 61;
+}
+
 .slipbar svg {
   width: 18px;
   height: 18px;

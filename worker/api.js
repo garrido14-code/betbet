@@ -329,7 +329,10 @@ function profileOf(body) {
  */
 export function ticketScore(statuses) {
   if (!Array.isArray(statuses) || statuses.length === 0) return { xp: 0, wins: 0, settled: 0 };
-  const won = statuses.every((status) => status === 'won');
+  // An annulled leg is worth odds 1: it neither wins nor loses the ticket, which
+  // is also how the phone pays a multiple that lost a selection to a postponement.
+  const decided = statuses.filter((status) => status !== 'void');
+  const won = decided.length > 0 && decided.every((status) => status === 'won');
   return { xp: TICKET_XP.closed + (won ? TICKET_XP.won : 0), wins: won ? 1 : 0, settled: 1 };
 }
 
@@ -1369,17 +1372,18 @@ async function closeTicket(store, { accountId, betId }, now) {
   if (!(await store.claimTicket(accountId, betId, now))) return null;
   const legs = await store.legsOfBet(accountId, betId);
   const statuses = legs.map((leg) => leg.status);
+  // Only the legs the referee decided must prove they reached the server before
+  // their own match: an annulled leg was never played, so a combined ticket must
+  // not lose its ranking credit because one selection was postponed or its
+  // scoreboard never answered.
+  const decided = legs.filter((leg) => leg.status !== 'void');
   const countable =
-    legs.length > 0 &&
-    legs.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= leg.indexedAt);
+    decided.length > 0 &&
+    decided.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= leg.indexedAt);
   if (countable) await store.addScore(accountId, ticketScore(statuses));
   // The verdict is the whole message of the notification: won, lost or annulled.
   const status =
-    statuses.length > 0 && statuses.every((status) => status === 'void')
-      ? 'void'
-      : statuses.length > 0 && statuses.every((status) => status === 'won')
-        ? 'won'
-        : 'lost';
+    decided.length === 0 ? 'void' : decided.every((leg) => leg.status === 'won') ? 'won' : 'lost';
   return { accountId, betId, status };
 }
 

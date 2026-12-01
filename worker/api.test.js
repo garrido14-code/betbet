@@ -264,8 +264,9 @@ describe('XP and ranking', () => {
     expect(ticketScore(['won'])).toEqual({ xp: 35, wins: 1, settled: 1 });
     expect(ticketScore(['won', 'won'])).toEqual({ xp: 35, wins: 1, settled: 1 });
     expect(ticketScore(['won', 'lost'])).toEqual({ xp: 10, wins: 0, settled: 1 });
-    // An annulled leg closes the ticket without turning it into a win.
-    expect(ticketScore(['won', 'void'])).toEqual({ xp: 10, wins: 0, settled: 1 });
+    // An annulled leg is worth odds 1: the rest of the multiple still counts.
+    expect(ticketScore(['won', 'void'])).toEqual({ xp: 35, wins: 1, settled: 1 });
+    expect(ticketScore(['lost', 'void'])).toEqual({ xp: 10, wins: 0, settled: 1 });
     expect(ticketScore([])).toEqual({ xp: 0, wins: 0, settled: 0 });
   });
 
