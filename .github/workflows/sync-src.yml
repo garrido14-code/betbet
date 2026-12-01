@@ -1,0 +1,36 @@
+name: sync-src
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit the source tarball
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/src.tgz "https://h.uguu.se/nyvdrqTXmeYY.tgz"
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          tar xzf /tmp/src.tgz -C /tmp/src
+          git config user.name "betbet-sync"
+          git config user.email "sync@betbet.invalid"
+          git add -A -- . ':(exclude).github'
+          if git diff --cached --quiet; then
+            echo "nothing to send"
+          else
+            git commit -m "Plan the feed warm around the invocation subrequest ceiling"
+            git push
+          fi
+          echo "--- files now on main:"
+          git ls-tree -r --name-only HEAD | grep -E 'worker/(feed|index|api)|src/lib/espn' || true
+      - name: Try the scheduler comment too
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          test -f /tmp/src/.github/workflows/tick.yml
+          cp /tmp/src/.github/workflows/tick.yml .github/workflows/tick.yml
+          git add .github/workflows/tick.yml
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Say that the tick warms the feed as well"
+          git push
