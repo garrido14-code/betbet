@@ -249,7 +249,7 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
  */
 const FEED = '/api/feed';
 /** Leagues a follow-up request may name; one Worker invocation fetches this many. */
-const FEED_CHUNK = 40;
+const FEED_CHUNK = 20;
 
 interface FeedReply {
   at?: number;

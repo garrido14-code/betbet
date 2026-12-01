@@ -43,10 +43,22 @@ export interface WarmResult {
   day: string;
   /** Scoreboards this call asked ESPN for. */
   fetched: number;
-  /** Competitions that changed and were stored (absent when nothing was due). */
-  saved?: number;
+  /** Competitions that changed and were stored. */
+  saved: number;
+  /** Scoreboards that did not answer (each of them is retried next tick). */
+  failed: number;
+  /** The first failure, when there was one. */
+  error?: string;
   /** Competitions the day has stored now. */
   leagues: number;
+  /** Competitions whose stored day has matches; the live warm's list. */
+  busy: string[];
+}
+
+/** What a tick warms: the calendar day and the live board. */
+export interface WarmBoth {
+  day: WarmResult | null;
+  live: WarmResult | null;
 }
 
 /** Fills a day before anyone asks for it, within one invocation's budget. */

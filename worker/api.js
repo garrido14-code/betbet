@@ -636,13 +636,17 @@ function subscriptionOf(value) {
  * is nothing to abuse and nothing to configure but the URL.
  */
 async function tick(origin, options) {
-  let swept = null;
+  let result = null;
   try {
-    swept = (await options.tick?.()) ?? null;
+    result = (await options.tick?.()) ?? null;
   } catch {
     /* the site is alive even when the sweep failed */
   }
-  return respond(200, { ok: true, sweep: swept }, origin);
+  // A tick returns `{ sweep, feed }`; a host that only sweeps returns the
+  // sweep itself, so both shapes answer the same thing.
+  const sweep = result && typeof result === 'object' && 'sweep' in result ? result.sweep : result;
+  const feed = result && typeof result === 'object' ? (result.feed ?? null) : null;
+  return respond(200, { ok: true, sweep, ...(feed ? { feed } : {}) }, origin);
 }
 
 async function pushSubscribe(request, store, origin) {

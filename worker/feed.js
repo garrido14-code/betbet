@@ -12,6 +12,11 @@
  * reads: 12,9 KB per match become 1 KB, and the client keeps parsing with the
  * same code as before, so there is only one version of the rules for a postponed
  * fixture or a placeholder 0–0.
+ *
+ * An invocation may make twenty subrequests, so one request warms at most
+ * `MAX_FETCHES` competitions and the rest come back in `missing`, to be asked
+ * for again. Running past the ceiling does not buy more data; it only makes the
+ * extra fetches fail.
  */
 
 import { FEED_LEAGUES } from './leagues.js';
@@ -22,8 +27,29 @@ const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const LIVE_TTL_MS = 25 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 
-/** ESPN fetches of one invocation. The free plan allows 50; the rest is margin. */
-export const MAX_FETCHES = 40;
+/**
+ * ESPN fetches of one invocation.
+ *
+ * The platform stops an invocation after twenty subrequests — not the fifty the
+ * plan's documentation suggests. Asking for forty did not store forty: the
+ * first twenty answered and the rest failed with `Too many subrequests by
+ * single Worker invocation`, so every batch lost half of itself and the table
+ * filled at thirty competitions a minute instead of seventy. The budget is
+ * twenty, and everything below it now plans around that number.
+ */
+export const MAX_FETCHES = 20;
+
+/**
+ * Scoreboards in flight at once.
+ *
+ * A fetch has a hard ceiling on simultaneous connections, and nothing used to
+ * enforce it: forty promises were started together and only the first twenty
+ * ever finished — the rest failed with a connection error, so a warm of forty
+ * competitions stored twenty and the table crawled in at half speed. Running
+ * them through a small pool keeps every fetch of a batch, and twenty still take
+ * a couple of seconds.
+ */
+export const MAX_PARALLEL = 6;
 
 /** Competitions a client may name in one request (the whole table fits). */
 export const MAX_LEAGUES = 260;
@@ -203,29 +229,52 @@ async function scoreboard(fetchImpl, slug, day) {
   return trimScoreboard(await res.json());
 }
 
+/** Runs `fn` over every item, at most `limit` at a time, in the given order. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await fn(items[index]);
+    }
+  });
+  await Promise.all(lanes);
+  return out;
+}
+
 /**
  * Updates the given leagues in a copy of the bundle. A league that fails keeps
  * its previous entry: an unanswered scoreboard is not an empty one, and losing
- * a match from the feed would make a bet on it vanish.
+ * a match from the feed would make a bet on it vanish. The failures are reported
+ * instead of swallowed, so the caller can say how much of its budget landed.
  */
 async function refresh(fetchImpl, leagues, slugs, day, now) {
+  const asked = Math.max(1, Number(MAX_PARALLEL) || 1);
+  const results = await mapLimit(slugs, asked, async (slug) => {
+    try {
+      const events = await scoreboard(fetchImpl, slug, day);
+      // Same answer as last time: nothing to store, and D1 writes are the
+      // scarce resource here (a quiet pass must not spend one).
+      if (JSON.stringify(leagues[slug]?.events) === JSON.stringify(events)) return { slug, same: true };
+      return { slug, entry: { at: now, events } };
+    } catch (error) {
+      return { slug, error: String(error?.message ?? error).slice(0, 120) };
+    }
+  });
   const next = { ...leagues };
   const updated = {};
-  await Promise.all(
-    slugs.map(async (slug) => {
-      try {
-        const events = await scoreboard(fetchImpl, slug, day);
-        // Same answer as last time: nothing to store, and D1 writes are the
-        // scarce resource here (a quiet pass must not spend one).
-        if (JSON.stringify(leagues[slug]?.events) === JSON.stringify(events)) return;
-        next[slug] = { at: now, events };
-        updated[slug] = next[slug];
-      } catch {
-        /* keep the older entry */
-      }
-    }),
-  );
-  return { leagues: next, updated };
+  const failed = [];
+  for (const result of results) {
+    if (result.entry) {
+      next[result.slug] = result.entry;
+      updated[result.slug] = result.entry;
+    } else if (result.error) {
+      failed.push({ slug: result.slug, error: result.error });
+    }
+  }
+  return { leagues: next, updated, failed };
 }
 
 /**
@@ -234,7 +283,11 @@ async function refresh(fetchImpl, leagues, slugs, day, now) {
  * The first visitor of a competition used to pay for it (the whole table needs
  * seven requests). The scheduler calls this every few minutes and it spends its
  * budget on the stalest competitions, so successive ticks walk the table — 220
- * competitions in about six of them — and a warm table costs nothing at all.
+ * competitions in about nine of them — and a warm table costs nothing at all.
+ *
+ * `busy` answers with the competitions that have a match on this day, which is
+ * what the live warm asks for next: twelve live scoreboards of competitions
+ * with nothing on would buy nothing.
  */
 export async function warmFeed(store, options = {}) {
   const day = options.day ?? feedDayKey();
@@ -255,17 +308,33 @@ export async function warmFeed(store, options = {}) {
     .filter((slug) => !known[slug] || now - known[slug].at > ttl)
     .sort((a, b) => (known[a]?.at ?? 0) - (known[b]?.at ?? 0));
   const budget = due.slice(0, options.maxFetches ?? MAX_FETCHES);
-  if (budget.length === 0) return { day, fetched: 0, leagues: Object.keys(known).length };
+  if (budget.length === 0) {
+    return { day, fetched: 0, saved: 0, failed: 0, leagues: Object.keys(known).length, busy: busyOf(known) };
+  }
 
-  const { updated } = await refresh(fetchImpl, known, budget, day, now);
+  const { updated, failed } = await refresh(fetchImpl, known, budget, day, now);
   await store.write(day, updated);
+  const merged = { ...known, ...updated };
   return {
     day,
     fetched: budget.length,
     saved: Object.keys(updated).length,
-    leagues: Object.keys({ ...known, ...updated }).length,
+    failed: failed.length,
+    // The first failure says what the rest are: usually the same connection
+    // error repeated, or ESPN refusing one competition.
+    ...(failed.length > 0 ? { error: failed[0].error } : {}),
+    leagues: Object.keys(merged).length,
+    busy: busyOf(merged),
   };
 }
+
+/**
+ * The competitions that actually have a match on this day. The live warm uses
+ * it: a live scoreboard for a competition with nothing on is a request nobody
+ * needed, and the live budget is small enough to matter.
+ */
+const busyOf = (leagues) =>
+  Object.keys(leagues ?? {}).filter((slug) => (leagues[slug]?.events ?? []).length > 0);
 
 // ---------------------------------------------------------------- the handler
 

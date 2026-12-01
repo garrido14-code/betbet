@@ -5,6 +5,7 @@
  * bundle the Android WebView already shows.
  */
 import { d1Store, handleApi, sweep } from './api.js';
+import { FEED_LEAGUES } from './leagues.js';
 import { d1FeedStore, handleFeed, warmFeed } from './feed.js';
 import { pushConfigFromEnv } from './push.js';
 
@@ -43,6 +44,20 @@ const REACTIVE_GROUPS = 2;
  */
 const SCHEDULER_SWEEP_MS = 50 * 1000;
 const SCHEDULER_GROUPS = 4;
+
+/**
+ * The feed warm of one tick, split between the calendar day and the live board.
+ *
+ * An invocation gets twenty subrequests, and the scheduler's sweep can spend
+ * four of them in the same breath, so the warm asks for fifteen and leaves one
+ * spare: a tick that ran to the ceiling would have its last fetches refused
+ * (`Too many subrequests by single Worker invocation`) and would store less
+ * than this one does. At twelve a tick the 220-competition day is full in about
+ * twenty ticks, and the live boards of the competitions playing today cycle in
+ * three.
+ */
+export const DAY_WARM = 12;
+export const LIVE_WARM = 3;
 
 let checkedAt = 0;
 
@@ -86,6 +101,24 @@ export async function sweepIfDue(store, trigger, options = {}) {
       .catch(() => undefined);
     return null;
   }
+}
+
+/**
+ * Warms the day the app opens on, then the live boards of the competitions that
+ * day says are actually playing. Both are bounded, both report what they saved,
+ * and a failure in either never stops the other.
+ */
+export async function warmBothDays(store, options = {}) {
+  if (!store) return null;
+  const day = await warmFeed(store, { ...options, maxFetches: options.dayFetches ?? DAY_WARM }).catch(() => null);
+  const busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
+  const live = await warmFeed(store, {
+    ...options,
+    day: 'live',
+    leagues: busy.length > 0 ? busy : FEED_LEAGUES,
+    maxFetches: options.liveFetches ?? LIVE_WARM,
+  }).catch(() => null);
+  return { day: day ?? null, live: live ?? null };
 }
 
 /**
@@ -157,16 +190,18 @@ export default {
         // result closes even with nobody on the site.
         tick: () => {
           // Before the first visitor opens the app, the scheduler fills the day's
-          // feed. It runs beside the sweep and spends the spare subrequest budget:
-          // the sweep uses four scoreboards, the limit for an invocation is fifty.
-          // The answer waits for it, so the warm is never cut short by an idle timer.
-          const warm = warmFeed(env.DB ? d1FeedStore(env.DB) : null).catch(() => undefined);
+          // feed and the live boards. It runs beside the sweep and shares the
+          // twenty subrequests an invocation gets: the sweep uses four
+          // scoreboards, the warm twelve plus three. The answer waits for both,
+          // so neither is cut short by an idle timer, and the reply says how much
+          // of the feed landed.
+          const warm = warmBothDays(env.DB ? d1FeedStore(env.DB) : null).catch(() => null);
           const swept = sweepIfDue(store, 'scheduler', {
             every: SCHEDULER_SWEEP_MS,
             maxGroups: SCHEDULER_GROUPS,
             push,
           });
-          return Promise.all([swept, warm]).then(([result]) => result);
+          return Promise.all([swept, warm]).then(([result, feed]) => ({ sweep: result, feed }));
         },
         beforeSettlements: () =>
           withDeadline(
@@ -194,7 +229,7 @@ export default {
     } catch {
       return;
     }
-    ctx?.waitUntil?.(warmFeed(d1FeedStore(env.DB)).catch(() => undefined));
+    ctx?.waitUntil?.(warmBothDays(d1FeedStore(env.DB)).catch(() => undefined));
     await sweepIfDue(store, 'scheduler', {
       every: SCHEDULER_SWEEP_MS,
       maxGroups: SCHEDULER_GROUPS,

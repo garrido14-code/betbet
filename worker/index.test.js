@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { sweepIfDue } from './index.js';
+import { sweepIfDue, warmBothDays } from './index.js';
 
 const MINUTE = 60 * 1000;
+const T0 = 1_800_000_000_000;
 
 /** A store with nothing to settle: sweep() then only records the run. */
 function fakeStore() {
@@ -24,6 +25,83 @@ function fakeStore() {
     async pruneLegs() {},
   };
 }
+
+/** The feed store, in memory: one row per day and competition. */
+function feedStore() {
+  const days = new Map();
+  return {
+    days,
+    async read(day) {
+      const rows = days.get(day) ?? {};
+      let at = 0;
+      for (const entry of Object.values(rows)) at = Math.max(at, entry.at);
+      return { at, leagues: { ...rows } };
+    },
+    async write(day, entries) {
+      days.set(day, { ...(days.get(day) ?? {}), ...entries });
+    },
+  };
+}
+
+/** An ESPN that always answers; only `eng.1` has a match today. */
+function espn() {
+  const calls = [];
+  return {
+    calls,
+    impl: async (url) => {
+      const href = String(url);
+      calls.push(href);
+      const events = href.includes('/eng.1/') ? [{ id: 'm1', competitions: [{ competitors: [] }] }] : [];
+      return { ok: true, status: 200, json: async () => ({ events }) };
+    },
+  };
+}
+
+describe('warmBothDays', () => {
+  it('fills the day, then the live boards of the competitions that play', async () => {
+    const store = feedStore();
+    const espn$ = espn();
+
+    const result = await warmBothDays(store, {
+      fetchImpl: espn$.impl,
+      leagues: ['eng.1', 'esp.1', 'ita.1'],
+      dayFetches: 3,
+      liveFetches: 2,
+      now: T0,
+    });
+
+    expect(result?.day).toMatchObject({ fetched: 3, saved: 3, failed: 0, leagues: 3 });
+    expect(result?.day?.busy).toEqual(['eng.1']);
+    // Only the competition with a match is asked for live: two scoreboards of a
+    // competition with nothing on would spend the live budget on nothing.
+    const live = espn$.calls.filter((url) => !url.includes('dates='));
+    expect(live).toHaveLength(1);
+    expect(live[0]).toContain('/eng.1/scoreboard');
+    expect(result?.live).toMatchObject({ day: 'live', fetched: 1, saved: 1, failed: 0 });
+    expect(Object.keys(store.days.get('live'))).toEqual(['eng.1']);
+  });
+
+  it('asks the whole table for live when the day has nothing on', async () => {
+    const store = feedStore();
+    const espn$ = espn();
+
+    const result = await warmBothDays(store, {
+      fetchImpl: espn$.impl,
+      leagues: ['esp.1', 'ita.1'],
+      dayFetches: 2,
+      liveFetches: 2,
+      now: T0,
+    });
+
+    expect(result?.day?.busy).toEqual([]);
+    expect(result?.live?.fetched).toBe(2);
+    expect(espn$.calls.filter((url) => !url.includes('dates='))).toHaveLength(2);
+  });
+
+  it('does nothing without a store', async () => {
+    expect(await warmBothDays(null)).toBeNull();
+  });
+});
 
 describe('sweepIfDue', () => {
   it('sweeps when the referee never ran', async () => {

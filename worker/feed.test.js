@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseEvent } from '../src/lib/espn';
 import { LEAGUES } from '../src/lib/leagues';
-import { MAX_FETCHES, d1FeedStore, feedDayKey, handleFeed, trimScoreboard, warmFeed } from './feed.js';
+import { MAX_FETCHES, MAX_PARALLEL, d1FeedStore, feedDayKey, handleFeed, trimScoreboard, warmFeed } from './feed.js';
 import { FEED_LEAGUES } from './leagues.js';
 
 const LEAGUE = { slug: 'eng.1', name: 'Premier League', abbr: 'ING' };
@@ -271,15 +271,62 @@ describe('warmFeed', () => {
     const store = memoryStore();
     const espn = counter();
 
-    const first = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: espn.impl, now: T0 });
-    const second = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: espn.impl, now: T0 });
-    const third = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: espn.impl, now: T0 });
+    const first = await warmFeed(store, { day: DAY, leagues: many(45), fetchImpl: espn.impl, now: T0 });
+    const second = await warmFeed(store, { day: DAY, leagues: many(45), fetchImpl: espn.impl, now: T0 });
+    const third = await warmFeed(store, { day: DAY, leagues: many(45), fetchImpl: espn.impl, now: T0 });
 
     expect(first.fetched).toBe(MAX_FETCHES);
     expect(second.fetched).toBe(MAX_FETCHES);
-    expect(third.fetched).toBe(10);
-    expect(third.leagues).toBe(90);
-    expect(espn.calls).toHaveLength(90);
+    expect(third.fetched).toBe(45 - 2 * MAX_FETCHES);
+    expect(third.leagues).toBe(45);
+    expect(espn.calls).toHaveLength(45);
+  });
+
+  it('keeps every scoreboard of a batch, instead of dropping the ones past the connection ceiling', async () => {
+    const store = memoryStore();
+    let active = 0;
+    let peak = 0;
+    // A fetch that opens more connections than the runtime allows fails: this is
+    // what used to lose half of every batch of forty.
+    const impl = async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        if (active > MAX_PARALLEL) throw new Error('too many simultaneous connections');
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return ok(board());
+      } finally {
+        active -= 1;
+      }
+    };
+
+    const result = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: impl, now: T0 });
+
+    expect(result.fetched).toBe(MAX_FETCHES);
+    expect(result.saved).toBe(MAX_FETCHES);
+    expect(result.failed).toBe(0);
+    expect(peak).toBeLessThanOrEqual(MAX_PARALLEL);
+  });
+
+  it('says how many scoreboards did not answer, and keeps the ones that did', async () => {
+    const store = memoryStore();
+    const impl = async (url) => {
+      if (String(url).includes('esp.1')) throw new Error('ESPN 503');
+      return ok(board());
+    };
+
+    const result = await warmFeed(store, { day: DAY, leagues: ['eng.1', 'esp.1'], fetchImpl: impl, now: T0 });
+
+    expect(result).toMatchObject({ fetched: 2, saved: 1, failed: 1, error: 'ESPN 503', leagues: 1 });
+  });
+
+  it('names the competitions that actually play that day, for the live warm', async () => {
+    const store = memoryStore();
+    const impl = async (url) => ok(String(url).includes('eng.1') ? board() : { events: [] });
+
+    const result = await warmFeed(store, { day: DAY, leagues: ['eng.1', 'esp.1'], fetchImpl: impl, now: T0 });
+
+    expect(result.busy).toEqual(['eng.1']);
   });
 
   it('costs nothing once the day is warm', async () => {
@@ -297,7 +344,7 @@ describe('warmFeed', () => {
   it('leaves the first visitor with nothing to fetch', async () => {
     const store = memoryStore();
     const espn = counter();
-    const slugs = many(45);
+    const slugs = many(2 * MAX_FETCHES);
     for (let i = 0; i < 2; i += 1) await warmFeed(store, { day: DAY, leagues: slugs, fetchImpl: espn.impl, now: T0 });
     const warmed = espn.calls.length;
 
@@ -305,8 +352,8 @@ describe('warmFeed', () => {
     const { body } = await ask({ day: DAY, leagues: slugs.join(',') }, T0);
 
     expect(fetch.calls).toHaveLength(0);
-    expect(Object.keys(body.leagues)).toHaveLength(45);
-    expect(warmed).toBe(45);
+    expect(Object.keys(body.leagues)).toHaveLength(slugs.length);
+    expect(warmed).toBe(slugs.length);
   });
 });
 
@@ -329,7 +376,7 @@ describe('handleFeed', () => {
     }
     expect(missing).toEqual([]);
     expect(fetch.calls).toHaveLength(90);
-    expect(rounds).toBe(3);
+    expect(rounds).toBe(Math.ceil(90 / MAX_FETCHES));
   });
 
   it('a warm cache answers the whole day in one request, with no ESPN traffic', async () => {
@@ -337,7 +384,7 @@ describe('handleFeed', () => {
     const slugs = many(220);
     let missing = slugs;
     let guard = 0;
-    while (missing.length > 0 && guard < 10) {
+    while (missing.length > 0 && guard < 20) {
       missing = (await ask({ day: DAY, leagues: missing.join(',') })).body.missing;
       guard += 1;
     }
@@ -430,6 +477,30 @@ describe('handleFeed', () => {
 
     expect(Object.keys(body.leagues).sort()).toEqual(['eng.1', 'esp.1']);
     expect(fetch.calls.every((url) => url.includes('site.api.espn.com'))).toBe(true);
+  });
+
+  it('stores the whole budget of a cold request, under the connection ceiling', async () => {
+    let active = 0;
+    let peak = 0;
+    const impl = async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        if (active > MAX_PARALLEL) throw new Error('too many simultaneous connections');
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return ok(board());
+      } finally {
+        active -= 1;
+      }
+    };
+    const request = new Request(`https://betbet.example/api/feed?day=${DAY}&leagues=${many(MAX_FETCHES).join(',')}`);
+
+    const response = await handleFeed(request, {}, { store: memoryStore(), fetchImpl: impl, now: T0 });
+    const body = await response.json();
+
+    expect(Object.keys(body.leagues)).toHaveLength(MAX_FETCHES);
+    expect(body.missing).toEqual([]);
+    expect(peak).toBeLessThanOrEqual(MAX_PARALLEL);
   });
 
   it('stays inside the subrequest budget of one invocation', async () => {
