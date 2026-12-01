@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseEvent } from '../src/lib/espn';
-import { MAX_FETCHES, d1Cache, handleFeed, trimScoreboard } from './feed.js';
+import { MAX_FETCHES, d1FeedStore, handleFeed, trimScoreboard } from './feed.js';
 
 const LEAGUE = { slug: 'eng.1', name: 'Premier League', abbr: 'ING' };
 const DAY = '20261124';
@@ -83,22 +83,33 @@ const board = (id = 'm1') => ({ events: [rawEvent(id)] });
 
 const ok = (json) => ({ ok: true, status: 200, json: async () => json });
 
-function fakeCache() {
-  const entries = new Map();
+/** The real store, in memory: one row per day and competition. */
+function memoryStore() {
+  const days = new Map();
   return {
-    entries,
-    async match(key) {
-      const value = entries.get(String(key));
-      return value ? new Response(JSON.stringify(value)) : null;
+    days,
+    async read(day) {
+      const rows = days.get(day) ?? {};
+      const leagues = {};
+      let at = 0;
+      for (const [slug, entry] of Object.entries(rows)) {
+        leagues[slug] = entry;
+        at = Math.max(at, entry.at);
+      }
+      return { at, leagues };
     },
-    async put(key, res) {
-      entries.set(String(key), JSON.parse(await res.text()));
+    async write(day, entries) {
+      const rows = days.get(day) ?? {};
+      for (const [slug, entry] of Object.entries(entries)) {
+        if (!rows[slug] || entry.at >= rows[slug].at) rows[slug] = entry;
+      }
+      days.set(day, rows);
     },
   };
 }
 
 function harness(options = {}) {
-  const cache = options.cache ?? fakeCache();
+  const store = options.store ?? memoryStore();
   const board$ = { calls: [], body: options.body ?? board() };
   const fetchImpl = async (url) => {
     board$.calls.push(String(url));
@@ -110,11 +121,11 @@ function harness(options = {}) {
   const ask = async (params, now = T0) => {
     const qs = new URLSearchParams(params).toString();
     const request = new Request(`https://betbet.example/api/feed?${qs}`);
-    const response = await handleFeed(request, ctx, { cache, fetchImpl, now });
+    const response = await handleFeed(request, ctx, { store, fetchImpl, now });
     await Promise.all(jobs.splice(0));
     return { status: response.status, body: await response.json() };
   };
-  return { cache, fetch: board$, ask, jobs };
+  return { store, fetch: board$, ask, jobs };
 }
 
 const many = (count) => Array.from({ length: count }, (_, i) => `liga.${i + 1}`);
@@ -139,50 +150,68 @@ describe('trimScoreboard', () => {
 });
 
 
-describe('d1Cache', () => {
-  /** The two statements the feed uses, over a Map. */
+describe('d1FeedStore', () => {
+  /** D1's statements over a Map, including the `at` guard on an upsert. */
   function fakeDb() {
     const rows = new Map();
+    const apply = (statement) => {
+      const [day, slug, at, events] = statement.args;
+      const key = `${day}|${slug}`;
+      const previous = rows.get(key);
+      if (!previous || at >= previous.at) rows.set(key, { day, slug, at, events });
+      return { success: true };
+    };
     return {
       rows,
       prepare(sql) {
         const statement = {
           args: [],
+          writes: sql.startsWith('INSERT INTO feed_league'),
           bind(...args) {
             statement.args = args;
             return statement;
           },
           async run() {
-            if (sql.startsWith('INSERT INTO feed_day')) {
-              const [day, at, body] = statement.args;
-              rows.set(day, { at, body });
-            }
-            return { success: true };
+            return statement.writes ? apply(statement) : { success: true };
           },
-          async first() {
-            const [day] = statement.args;
-            return rows.get(day) ?? null;
+          async all() {
+            const [day, ...rest] = statement.args;
+            const results = [...rows.values()].filter((row) => (rest.length > 0 ? row.day === day && rest.includes(row.slug) : row.day === day));
+            return { results };
           },
         };
         return statement;
       },
+      async batch(statements) {
+        return statements.map(apply);
+      },
     };
   }
 
-  it('stores a day and gives the same body back', async () => {
+  it('stores the leagues it was given and reads them back together', async () => {
     const db = fakeDb();
-    const cache = d1Cache(db);
-    const body = JSON.stringify({ at: T0, leagues: { 'eng.1': { at: T0, events: [] } } });
+    const store = d1FeedStore(db);
 
-    await cache.put('https://feed.betbet.internal/live', new Response(body));
+    await store.write('live', { 'eng.1': { at: T0, events: [rawEvent()] } });
+    await store.write('live', { 'esp.1': { at: T0 + 1, events: [] } });
 
-    const hit = await cache.match('https://feed.betbet.internal/live');
-    expect(await hit.text()).toBe(body);
-    expect(db.rows.size).toBe(1);
+    const { at, leagues } = await store.read('live');
+    expect(Object.keys(leagues).sort()).toEqual(['eng.1', 'esp.1']);
+    expect(leagues['eng.1'].events).toHaveLength(1);
+    expect(at).toBe(T0 + 1);
+  });
+
+  it('never lets a slower fetch replace a newer one', async () => {
+    const store = d1FeedStore(fakeDb());
+
+    await store.write('live', { 'eng.1': { at: T0 + 60_000, events: [rawEvent('novo')] } });
+    await store.write('live', { 'eng.1': { at: T0, events: [] } });
+
+    expect((await store.read('live')).leagues['eng.1'].events).toHaveLength(1);
   });
 
   it('answers nothing for a day it never stored', async () => {
-    expect(await d1Cache(fakeDb()).match('https://feed.betbet.internal/20261201')).toBeNull();
+    expect(await d1FeedStore(fakeDb()).read('20261201')).toEqual({ at: 0, leagues: {} });
   });
 });
 
@@ -274,15 +303,30 @@ describe('handleFeed', () => {
   });
 
   it('never empties a league whose scoreboard failed', async () => {
-    const cache = fakeCache();
-    const warm = harness({ cache });
+    const store = memoryStore();
+    const warm = harness({ store });
     await warm.ask({ day: 'live', leagues: 'eng.1' });
 
-    const broken = harness({ cache, fail: true });
+    const broken = harness({ store, fail: true });
     const { body } = await broken.ask({ day: 'live', leagues: 'eng.1' }, T0 + 60_000);
 
     expect(body.leagues['eng.1']).toHaveLength(1);
     expect(body.missing).toEqual([]);
+  });
+
+  it('one request does not erase the leagues another just stored', async () => {
+    const store = memoryStore();
+
+    // Two people open the site at the same time and each fills a different part
+    // of the table; the day is one row per competition, so neither write is lost.
+    await Promise.all([
+      harness({ store }).ask({ day: 'live', leagues: 'eng.1' }),
+      harness({ store }).ask({ day: 'live', leagues: 'esp.1' }),
+    ]);
+
+    const { body } = await harness({ store }).ask({ day: 'live' });
+
+    expect(Object.keys(body.leagues).sort()).toEqual(['eng.1', 'esp.1']);
   });
 
   it('refuses a slug that is not a competition', async () => {

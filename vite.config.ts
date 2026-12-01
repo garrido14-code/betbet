@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { handleApi, memoryStore } from './worker/api.js';
-import { handleFeed, type FeedCache } from './worker/feed.js';
+import { handleFeed, type FeedEntry, type FeedStore } from './worker/feed.js';
 import { seedDevStore } from './worker/dev-seed.js';
 
 const allowed = (process.env.VITE_ALLOWED_HOST ?? '')
@@ -17,25 +17,36 @@ const allowed = (process.env.VITE_ALLOWED_HOST ?? '')
  * `npm run dev` exercises the same handler and responses as production.
  */
 /**
- * The dev server has no Workers cache, so `/api/feed` gets this stand-in: same
- * behaviour, kept in memory for the session.
+ * The dev server has no D1, so `/api/feed` gets this stand-in: one row per day
+ * and competition in memory, with the same "only write what you fetched" rule.
  */
-function devFeedCache(): FeedCache {
-  const entries = new Map<string, string>();
+function devFeedStore(): FeedStore {
+  const days = new Map<string, Map<string, FeedEntry>>();
   return {
-    async match(key) {
-      const body = entries.get(key);
-      return body === undefined ? null : new Response(body, { headers: { 'content-type': 'application/json' } });
+    async read(day) {
+      const rows = days.get(day) ?? new Map<string, FeedEntry>();
+      const leagues: Record<string, FeedEntry> = {};
+      let at = 0;
+      for (const [slug, entry] of rows) {
+        leagues[slug] = entry;
+        at = Math.max(at, entry.at);
+      }
+      return { at, leagues };
     },
-    async put(key, response) {
-      entries.set(key, await response.text());
+    async write(day, entries) {
+      const rows = days.get(day) ?? new Map<string, FeedEntry>();
+      for (const [slug, entry] of Object.entries(entries)) {
+        const previous = rows.get(slug);
+        if (!previous || entry.at >= previous.at) rows.set(slug, entry);
+      }
+      days.set(day, rows);
     },
   };
 }
 
 function syncApi(): Plugin {
   const store = memoryStore();
-  const feedCache = devFeedCache();
+  const feedStore = devFeedStore();
   // Dev-only: BETBET_SEED=1 fills the in-memory board with players whose XP
   // differ, so the ranking order can be seen without waiting for real matches.
   const seeded = process.env.BETBET_SEED ? seedDevStore(store) : Promise.resolve();
@@ -59,7 +70,7 @@ function syncApi(): Plugin {
             body: req.method === 'GET' || req.method === 'HEAD' ? undefined : Buffer.concat(chunks),
           });
           const response = url.startsWith('/api/feed')
-            ? await handleFeed(request, undefined, { cache: feedCache })
+            ? await handleFeed(request, undefined, { store: feedStore })
             : await handleApi(request, store);
           res.statusCode = response.status;
           response.headers.forEach((value, key) => res.setHeader(key, value));

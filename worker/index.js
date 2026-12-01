@@ -5,7 +5,7 @@
  * bundle the Android WebView already shows.
  */
 import { d1Store, handleApi, sweep } from './api.js';
-import { d1Cache, handleFeed } from './feed.js';
+import { d1FeedStore, handleFeed } from './feed.js';
 import { pushConfigFromEnv } from './push.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
@@ -114,7 +114,7 @@ export default {
     // The feed has its own cache and needs no database, so it answers even when
     // D1 is unavailable. Everything below it is the sync API.
     if (pathname === '/api/feed') {
-      return handleFeed(request, ctx, { cache: env.DB ? d1Cache(env.DB) : undefined });
+      return handleFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
     }
 
     if (pathname === '/api' || pathname.startsWith('/api/')) {

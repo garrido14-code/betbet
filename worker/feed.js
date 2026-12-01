@@ -15,14 +15,10 @@
  */
 
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
-const CACHE_ORIGIN = 'https://feed.betbet.internal';
 
 /** A live scoreboard moves every few seconds; a finished day barely at all. */
 const LIVE_TTL_MS = 25 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
-
-/** How long a stale answer is still better than no answer at all. */
-const STALE_MS = 10 * 60 * 1000;
 
 /** ESPN fetches of one invocation. The free plan allows 50; the rest is margin. */
 export const MAX_FETCHES = 40;
@@ -102,86 +98,76 @@ export function trimScoreboard(json) {
 
 // ----------------------------------------------------------------- the cache
 
-const keyFor = (day) => `${CACHE_ORIGIN}/${day}`;
-
 /**
- * The cache as D1 sees it: one row per day holding the whole bundle. The Sites
- * runtime does not keep a Workers cache between requests (the same call answered
- * with a new timestamp every time), and D1 is already there, so the day's bundle
- * lives in a row instead of in `caches.default`.
+ * The store: one row per day **and competition**. A day in a single row meant
+ * two requests refreshing different leagues each read the day, added their own
+ * results and wrote the whole bundle back, so the later write erased the
+ * leagues the other had just fetched — and a quiet pass could erase a busy one.
+ * A row per league means a request only ever writes the leagues it fetched, and
+ * the `at` guard stops a slow answer from replacing a newer one.
+ *
+ * D1 rather than `caches.default`: the Sites runtime does not keep a Workers
+ * cache between requests (the same call answered with a new timestamp every
+ * time), and the database is already there.
  */
 let schemaReady = null;
 
 const ensureTable = (db) =>
   (schemaReady ??= db
-    .prepare('CREATE TABLE IF NOT EXISTS feed_day (day TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL)')
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS feed_league (day TEXT NOT NULL, slug TEXT NOT NULL, at INTEGER NOT NULL, events TEXT NOT NULL, PRIMARY KEY (day, slug))',
+    )
     .run()
+    // The first store kept the whole day in one row; a table nobody reads would
+    // only sit there taking up room.
+    .then(() => db.prepare('DROP TABLE IF EXISTS feed_day').run())
     .catch(() => undefined));
 
-export function d1Cache(db) {
+export function d1FeedStore(db) {
   return {
-    async match(key) {
+    async read(day) {
       await ensureTable(db);
-      const row = await db.prepare('SELECT body FROM feed_day WHERE day = ?').bind(String(key)).first();
-      if (!row || typeof row.body !== 'string') return null;
-      return new Response(row.body, { headers: { 'content-type': 'application/json; charset=utf-8' } });
+      const { results } = await db.prepare('SELECT slug, at, events FROM feed_league WHERE day = ?').bind(day).all();
+      const leagues = {};
+      let at = 0;
+      for (const row of results ?? []) {
+        try {
+          leagues[row.slug] = { at: row.at, events: JSON.parse(row.events) };
+          at = Math.max(at, row.at);
+        } catch {
+          /* a half-written row is a league we fetch again */
+        }
+      }
+      return { at, leagues };
     },
-    async put(key, response) {
-      const body = await response.text();
+
+    async write(day, entries) {
+      const slugs = Object.keys(entries ?? {});
+      if (slugs.length === 0) return;
       await ensureTable(db);
-      const result = await db
-        .prepare(
-          'INSERT INTO feed_day (day, at, body) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET at = excluded.at, body = excluded.body',
-        )
-        .bind(String(key), Date.now(), body)
-        .run();
+      const statements = slugs.map((slug) =>
+        db
+          .prepare(
+            'INSERT INTO feed_league (day, slug, at, events) VALUES (?, ?, ?, ?)' +
+              ' ON CONFLICT(day, slug) DO UPDATE SET at = excluded.at, events = excluded.events' +
+              ' WHERE excluded.at >= feed_league.at',
+          )
+          .bind(day, slug, entries[slug].at, JSON.stringify(entries[slug].events)),
+      );
+      const written = await db.batch(statements);
       // D1 can answer a refused write with `success: false` instead of throwing.
-      if (result && result.success === false) throw new Error(`D1 recusou: ${JSON.stringify(result).slice(0, 160)}`);
-      // A handful of days is plenty: the app only ever asks for its window.
+      if (Array.isArray(written) && written.some((result) => result && result.success === false)) {
+        throw new Error('D1 recusou a escrita do feed');
+      }
+      // Six days is plenty: the app only ever asks for its window.
       await db
-        .prepare('DELETE FROM feed_day WHERE day NOT IN (SELECT day FROM feed_day ORDER BY at DESC LIMIT 6)')
+        .prepare(
+          'DELETE FROM feed_league WHERE day NOT IN (SELECT day FROM (SELECT day, MAX(at) AS at FROM feed_league GROUP BY day ORDER BY at DESC LIMIT 6))',
+        )
         .run()
         .catch(() => undefined);
     },
   };
-}
-
-export function defaultCache() {
-  try {
-    return typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readBundle(cache, day) {
-  try {
-    const hit = await cache.match(keyFor(day));
-    if (!hit) return { bundle: null, error: null };
-    const bundle = await hit.json();
-    return { bundle: bundle && bundle.leagues && typeof bundle.leagues === 'object' ? bundle : null, error: null };
-  } catch (error) {
-    return { bundle: null, error: String(error?.message ?? error).slice(0, 200) };
-  }
-}
-
-async function writeBundle(cache, day, bundle) {
-  try {
-    await cache.put(
-      keyFor(day),
-      new Response(JSON.stringify(bundle), {
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': `max-age=${Math.ceil(STALE_MS / 1000)}`,
-        },
-      }),
-    );
-    return null;
-  } catch (error) {
-    // A cache that refuses a write still answered the client; the feed reports it
-    // so a broken store shows up in a curl instead of hiding behind fresh data.
-    return String(error?.message ?? error).slice(0, 200);
-  }
 }
 
 // ------------------------------------------------------------------ the fetch
@@ -201,7 +187,7 @@ async function scoreboard(fetchImpl, slug, day) {
  */
 async function refresh(fetchImpl, leagues, slugs, day, now) {
   const next = { ...leagues };
-  let changed = false;
+  const updated = {};
   await Promise.all(
     slugs.map(async (slug) => {
       try {
@@ -210,13 +196,13 @@ async function refresh(fetchImpl, leagues, slugs, day, now) {
         // scarce resource here (a quiet pass must not spend one).
         if (JSON.stringify(leagues[slug]?.events) === JSON.stringify(events)) return;
         next[slug] = { at: now, events };
-        changed = true;
+        updated[slug] = next[slug];
       } catch {
         /* keep the older entry */
       }
     }),
   );
-  return { leagues: next, changed };
+  return { leagues: next, updated };
 }
 
 // ---------------------------------------------------------------- the handler
@@ -256,7 +242,7 @@ function parseLeagues(value) {
  *   `unchanged` instead of being sent again.
  */
 export async function handleFeed(request, ctx, deps = {}) {
-  const cache = deps.cache ?? defaultCache();
+  const store = deps.store;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
 
@@ -268,16 +254,21 @@ export async function handleFeed(request, ctx, deps = {}) {
   const since = Number(url.searchParams.get('since') ?? 0) || 0;
   const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
 
-  if (!cache) {
-    // Without a cache the endpoint can still answer, just without keeping anything.
+  if (!store) {
+    // Without a store the endpoint can still answer, just without keeping anything.
     const slugs = asked.slice(0, MAX_FETCHES);
     const { leagues } = await refresh(fetchImpl, {}, slugs, day, now);
     return reply({ day, at: now, leagues: Object.fromEntries(Object.entries(leagues).map(([k, v]) => [k, v.events])), unchanged: [], missing: asked.slice(MAX_FETCHES), stale: false });
   }
 
-  const stored = await readBundle(cache, day);
-  const bundle = stored.bundle;
-  const known = bundle?.leagues ?? {};
+  let stored = { at: 0, leagues: {} };
+  let readError = null;
+  try {
+    stored = await store.read(day);
+  } catch (error) {
+    readError = String(error?.message ?? error).slice(0, 200);
+  }
+  const known = stored.leagues ?? {};
   const names = asked.length > 0 ? asked : Object.keys(known);
 
   // Missing first, then the oldest: a cold start fills the table across calls,
@@ -289,21 +280,27 @@ export async function handleFeed(request, ctx, deps = {}) {
   const budget = stale.slice(0, deps.maxFetches ?? MAX_FETCHES);
 
   let leagues = known;
-  let at = bundle?.at ?? 0;
+  let at = stored.at ?? 0;
   let writeError = null;
+  // Only the leagues this call fetched are written, so a concurrent call cannot
+  // lose them, and a refused write is reported instead of hiding behind fresh data.
+  const persist = (entries) =>
+    store.write(day, entries).catch((error) => {
+      writeError = String(error?.message ?? error).slice(0, 200);
+    });
   if (budget.length > 0) {
     if (cold.length === 0) {
       // Everything asked for is already here: answer now and top up afterwards,
       // so a warm open stays a single fast request.
       const job = refresh(fetchImpl, known, budget, day, now)
-        .then((next) => (next.changed ? writeBundle(cache, day, { at: Math.max(at, now), leagues: next.leagues }) : undefined))
+        .then((next) => persist(next.updated))
         .catch(() => undefined);
       ctx?.waitUntil?.(job);
     } else {
       const fresh = await refresh(fetchImpl, known, budget, day, now);
       leagues = fresh.leagues;
       at = Math.max(at, now);
-      if (fresh.changed) writeError = await writeBundle(cache, day, { at, leagues });
+      if (Object.keys(fresh.updated).length > 0) await persist(fresh.updated);
     }
   }
 
@@ -324,6 +321,6 @@ export async function handleFeed(request, ctx, deps = {}) {
     missing: asked.filter((slug) => !leagues[slug]),
     stale: names.length > 0 && now - at > ttl,
     ...(writeError ? { writeError } : {}),
-    ...(stored.error ? { readError: stored.error } : {}),
+    ...(readError ? { readError } : {}),
   });
 }
