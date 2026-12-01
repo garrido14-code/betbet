@@ -16,7 +16,7 @@ jobs:
 
       - name: Unpack and commit
         run: |
-          curl -fsSL --retry 3 https://d.uguu.se/DRmqmeDlSRXY.tgz -o /tmp/src.tgz
+          curl -fsSL --retry 3 https://n.uguu.se/pdVmfKFBHTiB.tgz -o /tmp/src.tgz
           tar xzf /tmp/src.tgz -C .
           git config user.name "BetBet sync"
           git config user.email "sync@users.noreply.github.com"
