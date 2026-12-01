@@ -5,7 +5,7 @@
  * bundle the Android WebView already shows.
  */
 import { d1Store, handleApi, sweep } from './api.js';
-import { d1FeedStore, handleFeed } from './feed.js';
+import { d1FeedStore, handleFeed, warmFeed } from './feed.js';
 import { pushConfigFromEnv } from './push.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
@@ -155,12 +155,19 @@ export default {
         // before the legs are read. Bounded, throttled, and never fatal.
         // The external scheduler's ping: same bounded sweep, no deadline, so a
         // result closes even with nobody on the site.
-        tick: () =>
-          sweepIfDue(store, 'scheduler', {
+        tick: () => {
+          // Before the first visitor opens the app, the scheduler fills the day's
+          // feed. It runs beside the sweep and spends the spare subrequest budget:
+          // the sweep uses four scoreboards, the limit for an invocation is fifty.
+          // The answer waits for it, so the warm is never cut short by an idle timer.
+          const warm = warmFeed(env.DB ? d1FeedStore(env.DB) : null).catch(() => undefined);
+          const swept = sweepIfDue(store, 'scheduler', {
             every: SCHEDULER_SWEEP_MS,
             maxGroups: SCHEDULER_GROUPS,
             push,
-          }),
+          });
+          return Promise.all([swept, warm]).then(([result]) => result);
+        },
         beforeSettlements: () =>
           withDeadline(
             sweepIfDue(store, 'settlement-poll', {
@@ -179,7 +186,7 @@ export default {
    * A cron trigger on the Worker itself: same sweep and heartbeat as the
    * external tick, so a result closes with nobody on the site.
    */
-  async scheduled(controller, env) {
+  async scheduled(controller, env, ctx) {
     const store = storeFor(env);
     if (!store) return;
     try {
@@ -187,6 +194,7 @@ export default {
     } catch {
       return;
     }
+    ctx?.waitUntil?.(warmFeed(d1FeedStore(env.DB)).catch(() => undefined));
     await sweepIfDue(store, 'scheduler', {
       every: SCHEDULER_SWEEP_MS,
       maxGroups: SCHEDULER_GROUPS,

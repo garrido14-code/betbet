@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseEvent } from '../src/lib/espn';
-import { MAX_FETCHES, d1FeedStore, handleFeed, trimScoreboard } from './feed.js';
+import { LEAGUES } from '../src/lib/leagues';
+import { MAX_FETCHES, d1FeedStore, feedDayKey, handleFeed, trimScoreboard, warmFeed } from './feed.js';
+import { FEED_LEAGUES } from './leagues.js';
 
 const LEAGUE = { slug: 'eng.1', name: 'Premier League', abbr: 'ING' };
 const DAY = '20261124';
@@ -154,6 +156,12 @@ describe('d1FeedStore', () => {
   /** D1's statements over a Map, including the `at` guard on an upsert. */
   function fakeDb() {
     const rows = new Map();
+    const db = {
+      rows,
+      deletes: 0,
+      prepare: null,
+      batch: null,
+    };
     const apply = (statement) => {
       const [day, slug, at, events] = statement.args;
       const key = `${day}|${slug}`;
@@ -161,9 +169,7 @@ describe('d1FeedStore', () => {
       if (!previous || at >= previous.at) rows.set(key, { day, slug, at, events });
       return { success: true };
     };
-    return {
-      rows,
-      prepare(sql) {
+    db.prepare = (sql) => {
         const statement = {
           args: [],
           writes: sql.startsWith('INSERT INTO feed_league'),
@@ -172,6 +178,7 @@ describe('d1FeedStore', () => {
             return statement;
           },
           async run() {
+            if (sql.startsWith('DELETE FROM feed_league')) db.deletes += 1;
             return statement.writes ? apply(statement) : { success: true };
           },
           async all() {
@@ -181,11 +188,9 @@ describe('d1FeedStore', () => {
           },
         };
         return statement;
-      },
-      async batch(statements) {
-        return statements.map(apply);
-      },
-    };
+      };
+    db.batch = async (statements) => statements.map(apply);
+    return db;
   }
 
   it('stores the leagues it was given and reads them back together', async () => {
@@ -212,6 +217,96 @@ describe('d1FeedStore', () => {
 
   it('answers nothing for a day it never stored', async () => {
     expect(await d1FeedStore(fakeDb()).read('20261201')).toEqual({ at: 0, leagues: {} });
+  });
+
+  it('does not pay for a delete on every write', async () => {
+    const db = fakeDb();
+    const store = d1FeedStore(db, { now: () => T0 });
+
+    await store.write('live', { 'eng.1': { at: T0, events: [] } });
+    const afterFirst = db.deletes;
+    await store.write('live', { 'esp.1': { at: T0 + 1, events: [] } });
+    await store.write('live', { 'ita.1': { at: T0 + 2, events: [] } });
+
+    expect(db.deletes).toBe(afterFirst);
+    expect(afterFirst).toBeLessThanOrEqual(1);
+  });
+
+  it('tidies the old days once the hour is up', async () => {
+    const db = fakeDb();
+    let now = T0;
+    const store = d1FeedStore(db, { now: () => now });
+    await store.write('live', { 'eng.1': { at: T0, events: [] } });
+    const before = db.deletes;
+
+    now = T0 + 2 * 60 * 60 * 1000;
+    await store.write('live', { 'esp.1': { at: now, events: [] } });
+
+    expect(db.deletes).toBe(before + 1);
+  });
+});
+
+describe('warmFeed', () => {
+  const counter = () => {
+    const calls = [];
+    return {
+      calls,
+      impl: async (url) => {
+        calls.push(String(url));
+        return ok(board());
+      },
+    };
+  };
+
+  it('lists the same competitions as the app', () => {
+    expect(FEED_LEAGUES).toEqual(LEAGUES.map((league) => league.slug));
+  });
+
+  it('knows the day the app opens on', () => {
+    expect(feedDayKey(Date.UTC(2026, 11, 1, 22, 30))).toBe('20261201');
+    expect(feedDayKey(Date.UTC(2026, 11, 2, 0, 30))).toBe('20261202');
+  });
+
+  it('fills the day one budget at a time, before anyone asks', async () => {
+    const store = memoryStore();
+    const espn = counter();
+
+    const first = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: espn.impl, now: T0 });
+    const second = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: espn.impl, now: T0 });
+    const third = await warmFeed(store, { day: DAY, leagues: many(90), fetchImpl: espn.impl, now: T0 });
+
+    expect(first.fetched).toBe(MAX_FETCHES);
+    expect(second.fetched).toBe(MAX_FETCHES);
+    expect(third.fetched).toBe(10);
+    expect(third.leagues).toBe(90);
+    expect(espn.calls).toHaveLength(90);
+  });
+
+  it('costs nothing once the day is warm', async () => {
+    const store = memoryStore();
+    const espn = counter();
+    await warmFeed(store, { day: DAY, leagues: many(3), fetchImpl: espn.impl, now: T0 });
+    const before = espn.calls.length;
+
+    const again = await warmFeed(store, { day: DAY, leagues: many(3), fetchImpl: espn.impl, now: T0 });
+
+    expect(again.fetched).toBe(0);
+    expect(espn.calls).toHaveLength(before);
+  });
+
+  it('leaves the first visitor with nothing to fetch', async () => {
+    const store = memoryStore();
+    const espn = counter();
+    const slugs = many(45);
+    for (let i = 0; i < 2; i += 1) await warmFeed(store, { day: DAY, leagues: slugs, fetchImpl: espn.impl, now: T0 });
+    const warmed = espn.calls.length;
+
+    const { ask, fetch } = harness({ store });
+    const { body } = await ask({ day: DAY, leagues: slugs.join(',') }, T0);
+
+    expect(fetch.calls).toHaveLength(0);
+    expect(Object.keys(body.leagues)).toHaveLength(45);
+    expect(warmed).toBe(45);
   });
 });
 

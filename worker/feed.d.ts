@@ -33,5 +33,24 @@ export const MAX_LEAGUES: number;
 
 export function trimEvent(event: unknown): unknown;
 export function trimScoreboard(json: unknown): unknown[];
-export function d1FeedStore(db: unknown): FeedStore;
+export function d1FeedStore(db: unknown, options?: { now?: () => number }): FeedStore;
 export function handleFeed(request: Request, ctx?: FeedContext, deps?: FeedDeps): Promise<Response>;
+
+/** The Lisbon calendar day the app opens on, as `YYYYMMDD`. */
+export function feedDayKey(now?: number): string;
+
+export interface WarmResult {
+  day: string;
+  /** Scoreboards this call asked ESPN for. */
+  fetched: number;
+  /** Competitions that changed and were stored (absent when nothing was due). */
+  saved?: number;
+  /** Competitions the day has stored now. */
+  leagues: number;
+}
+
+/** Fills a day before anyone asks for it, within one invocation's budget. */
+export function warmFeed(
+  store: FeedStore | null | undefined,
+  options?: FeedDeps & { day?: string; leagues?: string[] },
+): Promise<WarmResult>;

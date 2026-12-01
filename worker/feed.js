@@ -14,6 +14,8 @@
  * fixture or a placeholder 0–0.
  */
 
+import { FEED_LEAGUES } from './leagues.js';
+
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
 /** A live scoreboard moves every few seconds; a finished day barely at all. */
@@ -25,6 +27,23 @@ export const MAX_FETCHES = 40;
 
 /** Competitions a client may name in one request (the whole table fits). */
 export const MAX_LEAGUES = 260;
+
+/**
+ * How often the store tidies up old days. Deleting is a write, and a write per
+ * update is exactly what a busy day cannot afford, so it happens now and then.
+ */
+const PRUNE_EVERY_MS = 60 * 60 * 1000;
+let prunedAt = 0;
+
+/** The app opens on the Lisbon calendar day; the scheduler warms that same one. */
+const LISBON_DAY = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Lisbon',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export const feedDayKey = (now = Date.now()) => LISBON_DAY.format(new Date(now)).replace(/-/g, '');
 
 const DAY = /^\d{8}$/;
 const SLUG = /^[a-z0-9][a-z0-9_.-]*$/i;
@@ -123,7 +142,8 @@ const ensureTable = (db) =>
     .then(() => db.prepare('DROP TABLE IF EXISTS feed_day').run())
     .catch(() => undefined));
 
-export function d1FeedStore(db) {
+export function d1FeedStore(db, options = {}) {
+  const clock = typeof options.now === 'function' ? options.now : Date.now;
   return {
     async read(day) {
       await ensureTable(db);
@@ -159,6 +179,9 @@ export function d1FeedStore(db) {
       if (Array.isArray(written) && written.some((result) => result && result.success === false)) {
         throw new Error('D1 recusou a escrita do feed');
       }
+      // Tidying up costs a write of its own; an update must not pay for it.
+      if (clock() - prunedAt < PRUNE_EVERY_MS) return;
+      prunedAt = clock();
       // Six days is plenty: the app only ever asks for its window.
       await db
         .prepare(
@@ -203,6 +226,45 @@ async function refresh(fetchImpl, leagues, slugs, day, now) {
     }),
   );
   return { leagues: next, updated };
+}
+
+/**
+ * Fills a day before anyone opens the app.
+ *
+ * The first visitor of a competition used to pay for it (the whole table needs
+ * seven requests). The scheduler calls this every few minutes and it spends its
+ * budget on the stalest competitions, so successive ticks walk the table — 220
+ * competitions in about six of them — and a warm table costs nothing at all.
+ */
+export async function warmFeed(store, options = {}) {
+  const day = options.day ?? feedDayKey();
+  const now = typeof options.now === 'function' ? options.now() : (options.now ?? Date.now());
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const slugs = options.leagues ?? FEED_LEAGUES;
+  if (!store) return { day, fetched: 0, leagues: 0 };
+
+  let known = {};
+  try {
+    ({ leagues: known } = await store.read(day));
+  } catch {
+    known = {};
+  }
+
+  const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
+  const due = slugs
+    .filter((slug) => !known[slug] || now - known[slug].at > ttl)
+    .sort((a, b) => (known[a]?.at ?? 0) - (known[b]?.at ?? 0));
+  const budget = due.slice(0, options.maxFetches ?? MAX_FETCHES);
+  if (budget.length === 0) return { day, fetched: 0, leagues: Object.keys(known).length };
+
+  const { updated } = await refresh(fetchImpl, known, budget, day, now);
+  await store.write(day, updated);
+  return {
+    day,
+    fetched: budget.length,
+    saved: Object.keys(updated).length,
+    leagues: Object.keys({ ...known, ...updated }).length,
+  };
 }
 
 // ---------------------------------------------------------------- the handler
