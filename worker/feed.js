@@ -275,10 +275,6 @@ export async function handleFeed(request, ctx, deps = {}) {
     return reply({ day, at: now, leagues: Object.fromEntries(Object.entries(leagues).map(([k, v]) => [k, v.events])), unchanged: [], missing: asked.slice(MAX_FETCHES), stale: false });
   }
 
-  if (url.searchParams.get('debug') === '1' && deps.inspect) {
-    return reply({ day, stored: await deps.inspect() });
-  }
-
   const stored = await readBundle(cache, day);
   const bundle = stored.bundle;
   const known = bundle?.leagues ?? {};
