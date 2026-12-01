@@ -16,7 +16,6 @@ import { LEAGUES, buildMarkets, hasMarket, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
-  loadSpecificDays,
   loadWindow,
   merge,
   readCache,
@@ -729,10 +728,12 @@ export default function App() {
     if (checking) return;
     setChecking(true);
     const settled = await applyServerSettlements(RESULTS_TIMEOUT_MS).catch(() => [] as Bet[]);
-    const pendingDays = [...new Set(wallet.bets.filter((b) => b.status === 'pending').map((b) => b.legs[0]?.day ?? today))];
+    // ESPN answers only for the leagues and days the pending legs are on: asking
+    // for whole days here pulled 220 scoreboards to settle a handful of bets.
+    const targets = awaitingTargets(wallet.bets, new Map(Object.entries(matches)), Date.now());
     try {
-      const list = await loadSpecificDays(pendingDays.length > 0 ? pendingDays : [today]);
-      store(list);
+      const list = targets.length > 0 ? await resolveTargets(targets) : [];
+      if (list.length > 0) store(list);
     } catch {
       /* offline: the verdicts above already closed what the server knew */
     }
@@ -746,7 +747,7 @@ export default function App() {
       .catch(() => setHeartbeatFailed(true));
     if (settled.length > 0) announce(settled);
     else notify('Sem resultados novos');
-  }, [announce, checking, notify, store, today, wallet.bets]);
+  }, [announce, checking, matches, notify, store, wallet.bets]);
 
   const closeBet = useCallback(
     (id: string) => {
