@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sweepIfDue, warmBothDays } from './index.js';
+import { sweepIfDue, warmAfterSweep, warmBothDays } from './index.js';
 
 const MINUTE = 60 * 1000;
 const T0 = 1_800_000_000_000;
@@ -100,6 +100,61 @@ describe('warmBothDays', () => {
 
   it('does nothing without a store', async () => {
     expect(await warmBothDays(null)).toBeNull();
+  });
+});
+
+describe('warmAfterSweep', () => {
+  // The whole table is cold: thirty competitions nothing has stored yet.
+  const cold = Array.from({ length: 30 }, (_, index) => `lg.${index}`);
+
+  it('gives a quiet sweep whole budget to the day, minus the live reservation', async () => {
+    const store = feedStore();
+    const espn$ = espn();
+
+    const result = await warmAfterSweep({ fetched: 0 }, store, {
+      fetchImpl: espn$.impl,
+      leagues: cold,
+      now: T0,
+    });
+
+    expect(result?.day?.fetched).toBe(17);
+    expect(result?.day?.saved).toBe(17);
+    expect(result?.live?.fetched).toBe(3);
+    // Seventeen for the day, three for the live boards: exactly the twenty an
+    // invocation may fetch, so no scoreboard is refused for going over.
+    expect(espn$.calls).toHaveLength(20);
+    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(17);
+  });
+
+  it('spends only what the sweep left', async () => {
+    const store = feedStore();
+    const espn$ = espn();
+
+    const result = await warmAfterSweep({ fetched: 17 }, store, {
+      fetchImpl: espn$.impl,
+      leagues: cold,
+      now: T0,
+    });
+
+    // Three left, and the live board's reservation holds them all.
+    expect(result?.day?.fetched).toBe(0);
+    expect(result?.live?.fetched).toBe(3);
+    expect(espn$.calls).toHaveLength(3);
+  });
+
+  it('asks for nothing when the sweep spent the whole invocation', async () => {
+    const store = feedStore();
+    const espn$ = espn();
+
+    const result = await warmAfterSweep({ fetched: 20 }, store, {
+      fetchImpl: espn$.impl,
+      leagues: cold,
+      now: T0,
+    });
+
+    expect(result?.day?.fetched).toBe(0);
+    expect(result?.live?.fetched).toBe(0);
+    expect(espn$.calls).toHaveLength(0);
   });
 });
 
