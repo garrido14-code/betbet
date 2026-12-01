@@ -13,16 +13,18 @@ jobs:
           curl -fsSL -o /tmp/src.tgz "https://h.uguu.se/nyvdrqTXmeYY.tgz"
           rm -rf /tmp/src && mkdir -p /tmp/src
           tar xzf /tmp/src.tgz -C /tmp/src
+          cp -a /tmp/src/. .
           git config user.name "betbet-sync"
           git config user.email "sync@betbet.invalid"
           git add -A -- . ':(exclude).github'
+          git diff --cached --stat
           if git diff --cached --quiet; then
             echo "nothing to send"
           else
             git commit -m "Plan the feed warm around the invocation subrequest ceiling"
             git push
           fi
-          echo "--- files now on main:"
+          echo "--- on main now:"
           git ls-tree -r --name-only HEAD | grep -E 'worker/(feed|index|api)|src/lib/espn' || true
       - name: Try the scheduler comment too
         continue-on-error: true
