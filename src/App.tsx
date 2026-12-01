@@ -103,6 +103,11 @@ export default function App() {
   const [updatedAt, setUpdatedAt] = useState(0);
   const [tab, setTab] = useState<Tab>('jogos');
   const [day, setDay] = useState(() => todayLocal());
+  /** The day on screen, for callbacks that must keep a stable identity. */
+  const dayRef = useRef(day);
+  dayRef.current = day;
+  /** When the feed last refreshed, so reopening throttles its own update. */
+  const lastSync = useRef(0);
   const [league, setLeague] = useState<string | null>(null);
   const [slip, setSlip] = useState<Picked[]>([]);
   const [slipMode, setSlipMode] = useState<'single' | 'multiple'>('single');
@@ -178,6 +183,25 @@ export default function App() {
     });
   }, []);
 
+  /**
+   * One silent pass over the feed: the day on screen and today. Opening the app,
+   * coming back to it and pulling to refresh all end here, so a cached number
+   * never stands in for the live one.
+   */
+  const syncFeed = useCallback(
+    async (signal?: AbortSignal) => {
+      const wanted = [...new Set([todayLocal(), dayRef.current])];
+      const list = await loadWindow(wanted, signal);
+      for (const done of wanted) loadedDays.current.add(done);
+      store(list);
+      setUpdatedAt(Date.now());
+      lastSync.current = Date.now();
+      setOffline(false);
+      noteOddsRefresh(todayLocal());
+    },
+    [store],
+  );
+
   // ---------------------------------------------------------------- loading
   useEffect(() => {
     const cached = readCache();
@@ -191,15 +215,12 @@ export default function App() {
       setLoading(false);
     }
     const controller = new AbortController();
-    // A day is a few hundred small scoreboards now that every ESPN competition is
-    // offered, so today loads first and each other day is fetched when it is opened.
+    // Every open updates: the cache is only there to paint something while the
+    // scoreboards come back, never to stand in for them.
     loadedDays.current.add(todayLocal());
     (async () => {
       try {
-        const list = await loadWindow([todayLocal()], controller.signal);
-        store(list);
-        setUpdatedAt(Date.now());
-        setOffline(false);
+        await syncFeed(controller.signal);
       } catch {
         loadedDays.current.delete(todayLocal());
         if (!controller.signal.aborted) setOffline(true);
@@ -208,7 +229,22 @@ export default function App() {
       }
     })();
     return () => controller.abort();
-  }, [store]);
+  }, [syncFeed]);
+
+  // Coming back to the app or the tab is another open: update what is on screen.
+  useEffect(() => {
+    const onOpen = () => {
+      if (document.hidden) return;
+      if (Date.now() - lastSync.current < 30_000) return;
+      void syncFeed().catch(() => setOffline(true));
+    };
+    document.addEventListener('visibilitychange', onOpen);
+    window.addEventListener('focus', onOpen);
+    return () => {
+      document.removeEventListener('visibilitychange', onOpen);
+      window.removeEventListener('focus', onOpen);
+    };
+  }, [syncFeed]);
 
   // A day the player opens is fetched then, once per session.
   useEffect(() => {
@@ -246,6 +282,7 @@ export default function App() {
       setUpdatedAt(Date.now());
       setOffline(false);
       noteOddsRefresh(todayLocal());
+      lastSync.current = Date.now();
       buzz(10);
       notify('Odds atualizadas');
     } catch {
