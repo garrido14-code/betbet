@@ -38,7 +38,7 @@ import {
   useProgress,
   type Mission,
 } from './lib/progress';
-import { awaitingTargets, resolveTargets } from './lib/resolve';
+import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
 import { applyServerSettlements } from './lib/settle';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
@@ -73,6 +73,9 @@ const RESOLVE_COOLDOWN_MS = 10 * 60 * 1000;
  * what wakes the referee, so the answer can take a sweep of two scoreboards.
  */
 const RESULTS_TIMEOUT_MS = 8000;
+
+/** Scoreboards a manual results check may follow; still far from a whole day. */
+const MANUAL_RESOLVE_LIMIT = 40;
 /**
  * Verdict poll cadence. The worker's reactive sweep runs at most once a minute
  * (REACTIVE_SWEEP_MS), so polling faster would only re-read the same legs.
@@ -711,10 +714,11 @@ export default function App() {
     setChecking(true);
     const settled = await applyServerSettlements(RESULTS_TIMEOUT_MS).catch(() => [] as Bet[]);
     // ESPN answers only for the leagues and days the pending legs are on: asking
-    // for whole days here pulled 220 scoreboards to settle a handful of bets.
-    const targets = awaitingTargets(wallet.bets, new Map(Object.entries(matches)), Date.now());
+    // for whole days here pulled 220 scoreboards to settle a handful of bets. Every
+    // pending leg is fair game, including matches that ended minutes ago.
+    const targets = pendingTargets(wallet.bets, new Map(Object.entries(matches)));
     try {
-      const list = targets.length > 0 ? await resolveTargets(targets) : [];
+      const list = targets.length > 0 ? await resolveTargets(targets, undefined, MANUAL_RESOLVE_LIMIT) : [];
       if (list.length > 0) store(list);
     } catch {
       /* offline: the verdicts above already closed what the server knew */

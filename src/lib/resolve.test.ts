@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEAGUES } from './espn';
-import { awaitingTargets, resolveTargets } from './resolve';
+import { awaitingTargets, pendingTargets, resolveTargets } from './resolve';
 import type { Match } from './types';
 import type { Bet } from './wallet';
 
@@ -106,6 +106,41 @@ describe('awaitingTargets', () => {
   });
 });
 
+describe('pendingTargets', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
+
+  it('catches a match that ended minutes ago, which the background pass waits on', () => {
+    const kickoff = minutesAgo(30);
+    const fresh = bet({}, { kickoff, day: kickoff.slice(0, 10) });
+
+    expect(awaitingTargets([fresh], new Map())).toHaveLength(0);
+    expect(pendingTargets([fresh], new Map())).toEqual([{ id: 'm1', slug: 'eng.1', date: kickoff.slice(0, 10) }]);
+  });
+
+  it('still asks for old legs the window no longer covers', () => {
+    expect(pendingTargets([bet()], new Map())).toEqual([{ id: 'm1', slug: 'eng.1', date: '2026-11-24' }]);
+  });
+
+  it('leaves out legs the feed already closed and anything settled', () => {
+    expect(pendingTargets([bet()], new Map([['m1', match('post')]]))).toHaveLength(0);
+    expect(pendingTargets([bet({ status: 'won' })], new Map())).toHaveLength(0);
+    expect(pendingTargets([bet({}, { status: 'won' })], new Map())).toHaveLength(0);
+  });
+
+  it('fetches one scoreboard for a leg that ended minutes ago and returns its result', async () => {
+    fetchLeagueDay.mockReset();
+    fetchLeagueDay.mockResolvedValue([match('post', 'm1')]);
+    const kickoff = minutesAgo(30);
+    const fresh = bet({}, { kickoff, day: kickoff.slice(0, 10) });
+
+    const out = await resolveTargets(pendingTargets([fresh], new Map()), undefined, 40);
+
+    expect(fetchLeagueDay).toHaveBeenCalledTimes(1);
+    expect(fetchLeagueDay.mock.calls[0][0].slug).toBe('eng.1');
+    expect(out.map((m) => m.id)).toEqual(['m1']);
+  });
+});
+
 describe('resolveTargets', () => {
   const found = (id: string) => match('post', id);
 
@@ -158,6 +193,20 @@ describe('resolveTargets', () => {
     await resolveTargets(targets);
 
     expect(fetchLeagueDay).toHaveBeenCalledTimes(8);
+  });
+
+  it('follows as many scoreboards as a manual check allows', async () => {
+    fetchLeagueDay.mockResolvedValue([]);
+
+    const targets = LEAGUES.slice(0, 10).map((league, index) => ({
+      id: `m${index}`,
+      slug: league.slug,
+      date: '2026-11-24',
+    }));
+
+    await resolveTargets(targets, undefined, 3);
+
+    expect(fetchLeagueDay).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the results of the scoreboards that answered when one fails', async () => {

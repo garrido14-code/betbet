@@ -21,9 +21,13 @@ export interface ResolveTarget {
   date: string;
 }
 
-/** Pending legs that are not covered by the current feed and should be over by now. */
-export function awaitingTargets(bets: Bet[], known: Map<string, Match>, now = Date.now()): ResolveTarget[] {
-  const out: ResolveTarget[] = [];
+interface LegTarget extends ResolveTarget {
+  kickoff: number;
+}
+
+/** Every pending leg the feed does not already show as finished. */
+function legTargets(bets: Bet[], known: Map<string, Match>): LegTarget[] {
+  const out: LegTarget[] = [];
   const seen = new Set<string>();
 
   for (const bet of bets) {
@@ -33,19 +37,44 @@ export function awaitingTargets(bets: Bet[], known: Map<string, Match>, now = Da
       const match = known.get(leg.matchId);
       if (match && match.state === 'post') continue;
       const kickoff = Date.parse(leg.kickoff);
-      if (!isFinite(kickoff) || now - kickoff < MATCH_ENDED_AFTER_MS) continue;
+      if (!isFinite(kickoff)) continue;
       const slug = leg.leagueSlug ?? LEAGUES.find((l) => l.abbr === leg.league)?.slug;
       if (!slug) continue;
       seen.add(leg.matchId);
-      out.push({ id: leg.matchId, slug, date: new Date(kickoff).toISOString().slice(0, 10) });
+      out.push({ id: leg.matchId, slug, date: new Date(kickoff).toISOString().slice(0, 10), kickoff });
     }
   }
 
   return out;
 }
 
-/** Fetches the finished versions of the given matches, grouped by league/day. */
-export async function resolveTargets(targets: ResolveTarget[], signal?: AbortSignal): Promise<Match[]> {
+const strip = (target: LegTarget): ResolveTarget => ({ id: target.id, slug: target.slug, date: target.date });
+
+/**
+ * Pending legs whose match has just ended are still worth a scoreboard: a manual
+ * check has to catch those, and this is the list that does it.
+ */
+export function pendingTargets(bets: Bet[], known: Map<string, Match>): ResolveTarget[] {
+  return legTargets(bets, known).map(strip);
+}
+
+/** Pending legs that are not covered by the current feed and should be over by now. */
+export function awaitingTargets(bets: Bet[], known: Map<string, Match>, now = Date.now()): ResolveTarget[] {
+  return legTargets(bets, known)
+    .filter((target) => now - target.kickoff >= MATCH_ENDED_AFTER_MS)
+    .map(strip);
+}
+
+/**
+ * Fetches the versions of the given matches, grouped by league/day. `limit` caps
+ * the scoreboards of one pass: the background resolver keeps the default, a manual
+ * check may follow more of the pending bets (but never a whole day of them).
+ */
+export async function resolveTargets(
+  targets: ResolveTarget[],
+  signal?: AbortSignal,
+  limit = MAX_REQUESTS,
+): Promise<Match[]> {
   const groups = new Map<string, { league: League; date: string; ids: Set<string> }>();
 
   for (const target of targets) {
@@ -57,7 +86,7 @@ export async function resolveTargets(targets: ResolveTarget[], signal?: AbortSig
     groups.set(key, group);
   }
 
-  const picked = [...groups.values()].slice(0, MAX_REQUESTS);
+  const picked = [...groups.values()].slice(0, Math.max(1, limit));
   if (picked.length === 0) return [];
 
   const settled = await Promise.allSettled(
