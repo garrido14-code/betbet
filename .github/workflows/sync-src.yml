@@ -16,12 +16,12 @@ jobs:
 
       - name: Unpack and commit
         run: |
-          curl -fsSL https://d.uguu.se/RPubODAioPri.tgz -o /tmp/src.tgz
+          curl -fsSL --retry 3 https://d.uguu.se/DRmqmeDlSRXY.tgz -o /tmp/src.tgz
           tar xzf /tmp/src.tgz -C .
           git config user.name "BetBet sync"
           git config user.email "sync@users.noreply.github.com"
           git rm --quiet .github/workflows/sync-src.yml
           git add -A
           git diff --cached --stat
-          git diff --cached --quiet || git commit -m "feed: limpeza ocasional, dia aquecido pelo tick (com espera)"
+          git diff --cached --quiet || git commit -m "feed: limpeza ocasional e dia aquecido pelo tick"
           git push
