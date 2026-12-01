@@ -12,7 +12,7 @@ import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, buildMarkets, marketLabel } from './lib/espn';
+import { LEAGUES, buildMarkets, hasMarket, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -343,7 +343,8 @@ export default function App() {
     };
   }, [store]);
 
-  const all = useMemo(() => sortMatches(Object.values(matches)), [matches]);
+  // Fixtures ESPN does not price cannot be bet on: they stay out of the list.
+  const all = useMemo(() => sortMatches(Object.values(matches).filter(hasMarket)), [matches]);
   const today = todayLocal();
   const rescueLeft = progress.lastRescue !== today;
   const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);

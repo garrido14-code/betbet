@@ -438,6 +438,17 @@ function pregameValue(
  *  - in play: prices from a Poisson model fed by the real market expectations,
  *    the current score and the clock.
  */
+/**
+ * Whether ESPN actually prices this match. Without a line there is no market to
+ * bet on — a card that can only say "sem mercado" is noise, so those fixtures
+ * never reach the list the player sees.
+ */
+export function hasMarket(match: Match): boolean {
+  const raw = match.raw;
+  if (!raw) return false;
+  return raw.home !== null || raw.away !== null || (raw.over !== null && raw.under !== null);
+}
+
 export function buildMarkets(match: Match): MarketSet {
   const base: MarketSet = {
     ...emptyMarkets(),
