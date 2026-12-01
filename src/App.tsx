@@ -202,6 +202,20 @@ export default function App() {
     [store],
   );
 
+  /** One pass over a single day: what a return to the app has to refresh. */
+  const syncDay = useCallback(
+    async (target: string) => {
+      const list = await loadWindow([target]);
+      loadedDays.current.add(target);
+      store(list);
+      setUpdatedAt(Date.now());
+      lastSync.current = Date.now();
+      setOffline(false);
+      noteOddsRefresh(todayLocal());
+    },
+    [store],
+  );
+
   // ---------------------------------------------------------------- loading
   useEffect(() => {
     const cached = readCache();
@@ -236,7 +250,15 @@ export default function App() {
     const onOpen = () => {
       if (document.hidden) return;
       if (Date.now() - lastSync.current < 30_000) return;
-      void syncFeed().catch(() => setOffline(true));
+      const target = dayRef.current;
+      // Today is already on the 30-second poll, which runs as soon as the app is
+      // visible again; a return only fetches when another day is on screen, so it
+      // costs one day of scoreboards instead of two.
+      if (target === todayLocal()) {
+        lastSync.current = Date.now();
+        return;
+      }
+      void syncDay(target).catch(() => setOffline(true));
     };
     document.addEventListener('visibilitychange', onOpen);
     window.addEventListener('focus', onOpen);
@@ -244,7 +266,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onOpen);
       window.removeEventListener('focus', onOpen);
     };
-  }, [syncFeed]);
+  }, [syncDay]);
 
   // A day the player opens is fetched then, once per session.
   useEffect(() => {
