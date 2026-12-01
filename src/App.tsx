@@ -83,6 +83,14 @@ const RESULTS_TIMEOUT_MS = 8000;
  */
 const SETTLE_POLL_MS = 65 * 1000;
 
+/**
+ * The live poll asks a league only once it has shown a match today, so a fixture
+ * ESPN adds to a competition that was idle this morning would never arrive on its
+ * own. Every poll also checks a slice of the idle competitions, spread so the whole
+ * list is swept in about five minutes, still one day of scoreboards at a time.
+ */
+const IDLE_SWEEP_POLLS = 10;
+
 export default function App() {
   const wallet = useWallet();
   const progress = useProgress();
@@ -377,11 +385,28 @@ export default function App() {
   // ------------------------------------------------------------ live polling
   useEffect(() => {
     let alive = true;
+    const sweepStep = Math.max(1, Math.ceil(LEAGUES.length / IDLE_SWEEP_POLLS));
+    // Remembered, not counted: the idle list shrinks as leagues are discovered, so
+    // an index would skip some of them. Every idle league is asked once per sweep.
+    const swept = new Set<string>();
+    /** Today's leagues plus the next slice of the ones with no match yet. */
+    const polledSlugs = () => {
+      const known = [...todayLeagues.current];
+      const idle = LEAGUES.map((league) => league.slug).filter((slug) => !todayLeagues.current.has(slug));
+      let pending = idle.filter((slug) => !swept.has(slug));
+      if (pending.length === 0) {
+        swept.clear();
+        pending = idle;
+      }
+      const slice = pending.slice(0, sweepStep);
+      for (const slug of slice) swept.add(slug);
+      return [...known, ...slice];
+    };
     const tick = async () => {
       if (document.hidden) return;
       try {
-        const known = [...todayLeagues.current];
-        const list = await refreshToday(undefined, known.length > 0 ? known : undefined);
+        const slugs = polledSlugs();
+        const list = await refreshToday(undefined, slugs.length > 0 ? slugs : undefined);
         if (!alive) return;
         store(list);
         setUpdatedAt(Date.now());
