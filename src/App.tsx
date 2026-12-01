@@ -826,6 +826,7 @@ export default function App() {
             {away.bets.slice(0, 4).map((bet) => (
               <div className="away__row" key={bet.id}>
                 <span>{betTitle(bet)}</span>
+                {bet.oddsUnconfirmed && <i className="away__unco">Odds por confirmar</i>}
                 <b style={{ color: bet.status === 'lost' ? '#ff8a70' : 'var(--lime)' }}>
                   {bet.status === 'lost' ? `-${bet.stake}` : `+${bet.payout}`}
                 </b>

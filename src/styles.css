@@ -2286,6 +2286,17 @@ textarea.backup-box::placeholder {
   font-size: 11px;
 }
 
+.away__unco {
+  flex: none;
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f0b15e;
+  white-space: nowrap;
+}
+
 .away__net {
   padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
