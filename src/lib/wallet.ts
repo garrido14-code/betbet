@@ -73,6 +73,7 @@ function normalizeBet(raw: any): Bet | null {
       ...raw,
       type: raw.type === 'multiple' ? 'multiple' : 'single',
       status: statusOf(raw.status),
+      oddsUnconfirmed: raw.oddsUnconfirmed === true || undefined,
       legs: raw.legs.map((l: any) => ({
         ...l,
         leagueSlug: typeof l.leagueSlug === 'string' ? l.leagueSlug : undefined,
@@ -108,6 +109,7 @@ function normalizeBet(raw: any): Bet | null {
     payout: Number(raw.payout) || 0,
     settledAt: typeof raw.settledAt === 'number' ? raw.settledAt : null,
     finalScore: typeof raw.finalScore === 'string' ? raw.finalScore : null,
+    oddsUnconfirmed: raw.oddsUnconfirmed === true || undefined,
   };
 }
 

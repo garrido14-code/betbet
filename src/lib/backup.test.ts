@@ -51,6 +51,23 @@ describe('backup', () => {
     expect(getProgress().lastBonus).toBe(progressBefore.lastBonus);
   });
 
+  it('keeps the odds-por-confirmar mark through export and restore', () => {
+    placeBets(
+      'single',
+      [{ match: match(), market: 'home', odds: 2, label: 'Casa', stake: 10 }],
+      { unconfirmedOdds: true },
+    );
+
+    const text = createBackup();
+    expect(text).toContain('"oddsUnconfirmed": true');
+
+    resetWallet();
+    expect(getWallet().bets).toHaveLength(0);
+
+    expect(restoreBackup(text).ok).toBe(true);
+    expect(getWallet().bets[0].oddsUnconfirmed).toBe(true);
+  });
+
   it('rejects text that is not JSON', () => {
     const result = restoreBackup('not a backup');
     expect(result.ok).toBe(false);
