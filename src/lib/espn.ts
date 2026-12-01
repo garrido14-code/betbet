@@ -303,7 +303,16 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match
   } catch {
     return inBatches(LEAGUES, 8, (l) => fetchLeagueDay(l, day, signal));
   }
-  for (let round = 0; round < 8 && pending.length > 0; round += 1) {
+  // A round buys at most `FEED_CHUNK` competitions, because that is all one
+  // Worker invocation may fetch, so the table needs as many rounds as it has
+  // chunks: eleven for the 220 leagues. Eight was the old ceiling and it left
+  // sixty competitions to be fetched from ESPN one by one — the exact traffic
+  // this endpoint exists to spare.
+  let rounds = 0;
+  const maxRounds = Math.ceil(LEAGUES.length / FEED_CHUNK);
+  while (pending.length > 0 && rounds < maxRounds) {
+    rounds += 1;
+    const before = pending.length;
     let reply: FeedReply;
     try {
       reply = await getFeed({ day: stamp, leagues: pending.slice(0, FEED_CHUNK).join(',') }, signal);
@@ -313,6 +322,9 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match
     out.push(...parseFeed(reply));
     const got = new Set(Object.keys(reply.leagues ?? {}));
     pending = pending.filter((slug) => !got.has(slug));
+    // A round that answered nothing would only ask the same names again, so the
+    // rest goes to ESPN below instead of looping until the rounds run out.
+    if (pending.length === before) break;
   }
   const left = pending.map(bySlug).filter((league): league is League => Boolean(league));
   if (left.length > 0) out.push(...(await inBatches(left, 8, (l) => fetchLeagueDay(l, day, signal))));
