@@ -54,9 +54,9 @@ export async function loadWindow(days: string[], signal?: AbortSignal): Promise<
   return out;
 }
 
-/** Live refresh: today's scoreboards for every league. */
-export async function refreshToday(signal?: AbortSignal): Promise<Match[]> {
-  return fetchLive(signal);
+/** Live refresh: today's scoreboards, narrowed to the leagues that play today. */
+export async function refreshToday(signal?: AbortSignal, slugs?: string[]): Promise<Match[]> {
+  return fetchLive(signal, slugs);
 }
 
 export async function loadSpecificDays(days: string[]): Promise<Match[]> {

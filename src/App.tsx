@@ -92,6 +92,10 @@ export default function App() {
   const dismissAway = useCallback(() => setAwayRead(markAwayRead()), []);
   const st = useMemo(() => computeStats(wallet), [wallet]);
 
+  /** Days already fetched this session, so a day chip loads once. */
+  const loadedDays = useRef(new Set<string>());
+  /** Leagues with a match today: the only ones the live poll has to ask. */
+  const todayLeagues = useRef(new Set<string>());
   const [matches, setMatches] = useState<MatchMap>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -165,6 +169,8 @@ export default function App() {
 
   /** Merges fresh matches into the feed and persists them; every load path uses it. */
   const store = useCallback((list: Match[]) => {
+    const today = todayLocal();
+    for (const match of list) if (match.day === today) todayLeagues.current.add(match.league);
     setMatches((prev) => {
       const next = merge(prev, list);
       writeCache(next);
@@ -176,20 +182,26 @@ export default function App() {
   useEffect(() => {
     const cached = readCache();
     if (cached) {
+      const today = todayLocal();
+      for (const match of Object.values(cached.matches)) {
+        if (match.day === today) todayLeagues.current.add(match.league);
+      }
       setMatches(cached.matches);
       setUpdatedAt(cached.at);
       setLoading(false);
     }
     const controller = new AbortController();
+    // A day is a few hundred small scoreboards now that every ESPN competition is
+    // offered, so today loads first and each other day is fetched when it is opened.
+    loadedDays.current.add(todayLocal());
     (async () => {
       try {
-        const today = todayLocal();
-        const days = [-1, 0, 1, 2, 3].map((n) => addDays(today, n));
-        const list = await loadWindow(days, controller.signal);
+        const list = await loadWindow([todayLocal()], controller.signal);
         store(list);
         setUpdatedAt(Date.now());
         setOffline(false);
       } catch {
+        loadedDays.current.delete(todayLocal());
         if (!controller.signal.aborted) setOffline(true);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -198,6 +210,28 @@ export default function App() {
     return () => controller.abort();
   }, [store]);
 
+  // A day the player opens is fetched then, once per session.
+  useEffect(() => {
+    if (loadedDays.current.has(day)) return;
+    let alive = true;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const list = await loadWindow([day], controller.signal);
+        if (!alive) return;
+        loadedDays.current.add(day);
+        store(list);
+        setOffline(false);
+      } catch {
+        if (alive) setOffline(true);
+      }
+    })();
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, [day, store]);
+
   const refresh = useCallback(async () => {
     setRefreshing(true);
     // Ask the referee for this account’s legs first: a pull-to-refresh settles
@@ -205,7 +239,9 @@ export default function App() {
     const settled = await applyServerSettlements().catch(() => []);
     try {
       const base = todayLocal();
-      const list = await loadWindow([-1, 0, 1, 2, 3].map((n) => addDays(base, n)));
+      const wanted = [...new Set([base, day])];
+      const list = await loadWindow(wanted);
+      for (const done of wanted) loadedDays.current.add(done);
       store(list);
       setUpdatedAt(Date.now());
       setOffline(false);
@@ -219,7 +255,7 @@ export default function App() {
       setRefreshing(false);
       announce(settled);
     }
-  }, [announce, notify, store]);
+  }, [announce, day, notify, store]);
 
   // ----------------------------------------------- server settlement (referee)
   useEffect(() => {
@@ -285,7 +321,8 @@ export default function App() {
     const tick = async () => {
       if (document.hidden) return;
       try {
-        const list = await refreshToday();
+        const known = [...todayLeagues.current];
+        const list = await refreshToday(undefined, known.length > 0 ? known : undefined);
         if (!alive) return;
         store(list);
         setUpdatedAt(Date.now());
@@ -943,8 +980,9 @@ export default function App() {
                     key={l.slug}
                     className={`lg-chip ${league === l.slug ? 'on' : ''}`}
                     onClick={() => setLeague(league === l.slug ? null : l.slug)}
+                    title={l.name}
                   >
-                    {l.abbr}
+                    {l.name.length > 20 ? `${l.name.slice(0, 19)}…` : l.name}
                   </button>
                 ))}
               </div>

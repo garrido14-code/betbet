@@ -1,3 +1,4 @@
+import { LEAGUES } from './leagues';
 import type {
   League,
   MarketKey,
@@ -22,27 +23,8 @@ import {
   totalFromLine,
 } from './odds';
 
-export const LEAGUES: League[] = [
-  { slug: 'eng.1', name: 'Premier League', abbr: 'ING' },
-  { slug: 'esp.1', name: 'LaLiga', abbr: 'ESP' },
-  { slug: 'ita.1', name: 'Serie A', abbr: 'ITA' },
-  { slug: 'ger.1', name: 'Bundesliga', abbr: 'ALE' },
-  { slug: 'fra.1', name: 'Ligue 1', abbr: 'FRA' },
-  { slug: 'por.1', name: 'Liga Portugal', abbr: 'POR' },
-  { slug: 'ned.1', name: 'Eredivisie', abbr: 'HOL' },
-  { slug: 'bel.1', name: 'Pro League', abbr: 'BEL' },
-  { slug: 'tur.1', name: 'Süper Lig', abbr: 'TUR' },
-  { slug: 'sco.1', name: 'Scottish Premiership', abbr: 'ESC' },
-  { slug: 'gre.1', name: 'Liga Grega', abbr: 'GRE' },
-  { slug: 'aut.1', name: 'Liga Austríaca', abbr: 'AUT' },
-  { slug: 'sui.1', name: 'Liga Suíça', abbr: 'SUI' },
-  { slug: 'uefa.champions', name: 'Champions League', abbr: 'UCL' },
-  { slug: 'uefa.europa', name: 'Europa League', abbr: 'UEL' },
-  { slug: 'uefa.europa.conf', name: 'Conference League', abbr: 'UECL' },
-  { slug: 'uefa.nations', name: 'Nations League', abbr: 'UNL' },
-  { slug: 'uefa.euroq', name: 'Qualificação Euro', abbr: 'EUQ' },
-  { slug: 'fifa.worldq.uefa', name: 'Qualificação Mundial', abbr: 'WCQ' },
-];
+/** Every competition ESPN serves: the full table lives in its own module. */
+export { LEAGUES };
 
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const TABLE_BASE = 'https://site.api.espn.com/apis/v2/sports/soccer';
@@ -258,12 +240,18 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
 
 /** All leagues for a UTC day (yyyyMMdd). */
 export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match[]> {
-  return inBatches(LEAGUES, 5, (l) => fetchLeagueDay(l, day, signal));
+  return inBatches(LEAGUES, 8, (l) => fetchLeagueDay(l, day, signal));
 }
 
-/** Today's scoreboards across all leagues — the live feed. */
-export async function fetchLive(signal?: AbortSignal): Promise<Match[]> {
-  return inBatches(LEAGUES, 5, (l) => fetchLeagueDay(l, undefined, signal));
+/**
+ * Today's scoreboards — the live feed. With every competition listed, asking
+ * all of them every 30s is a lot of requests, so `slugs` narrows the poll to the
+ * leagues that actually have a match today.
+ */
+export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise<Match[]> {
+  const only = slugs && slugs.length > 0 ? new Set(slugs) : null;
+  const list = only ? LEAGUES.filter((league) => only.has(league.slug)) : LEAGUES;
+  return inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal));
 }
 
 // ----------------------------------------------------------- standings / events
