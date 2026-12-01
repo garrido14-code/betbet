@@ -190,4 +190,49 @@ describe('server verdicts applied on the client', () => {
       localStorage.removeItem('betbet.settled.v1');
     }
   });
+
+  it('keeps the odds-por-confirmar mark when the server closes the bet', async () => {
+    localStorage.setItem(
+      'betbet.account.v2',
+      JSON.stringify({
+        accountId: 'acc',
+        token: 'tok',
+        player: { name: 'Teste', nickname: 'teste', xp: 0, wins: 0, settled: 0 },
+        revision: 1,
+        synced: null,
+      }),
+    );
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ legs: [{ betId: 'b', matchId: '401', status: 'won', score: '2-1', settledAt: 9 }], cursor: 9 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch;
+
+    try {
+      vi.resetModules();
+      const wallet = await import('./wallet');
+      const settle = await import('./settle');
+      wallet.resetWallet();
+      wallet.placeBets(
+        'single',
+        [{ match: match('401'), market: 'home', odds: 2, label: 'Casa', stake: 10 }],
+        { unconfirmedOdds: true },
+      );
+
+      const settled = await settle.applyServerSettlements();
+      expect(settled).toHaveLength(1);
+      expect(settled[0].status).toBe('won');
+      expect(settled[0].oddsUnconfirmed).toBe(true);
+
+      // What the next sync uploads, and what the other phone restores.
+      const banked = wallet.walletSnapshot();
+      expect(banked.bets[0].oddsUnconfirmed).toBe(true);
+      expect(wallet.validateWallet(banked)?.bets[0].oddsUnconfirmed).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem('betbet.account.v2');
+      localStorage.removeItem('betbet.settled.v1');
+    }
+  });
 });
