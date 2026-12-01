@@ -69,7 +69,7 @@ export async function resolveTargets(targets: ResolveTarget[], signal?: AbortSig
     if (result.status !== 'fulfilled') return;
     const ids = picked[index].ids;
     for (const match of result.value) {
-      if (ids.has(match.id)) out.push(match);
+      if (ids.has(match.id) && !match.postponed) out.push(match);
     }
   });
   return out;

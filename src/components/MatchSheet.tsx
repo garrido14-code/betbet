@@ -96,8 +96,20 @@ export function MatchSheet({
             )}
           </div>
           <div className="sheet-score__mid">
-            {post || live ? `${match.home.score ?? 0}–${match.away.score ?? 0}` : timeOfDay(match.kickoff)}
-            <small>{live ? match.clockText || `${match.minute}'` : post ? 'FINAL' : kickoffRelative(match.kickoff)}</small>
+            {match.postponed
+              ? '—'
+              : post || live
+                ? `${match.home.score ?? 0}–${match.away.score ?? 0}`
+                : timeOfDay(match.kickoff)}
+            <small>
+              {match.postponed
+                ? 'ADIADO'
+                : live
+                  ? match.clockText || `${match.minute}'`
+                  : post
+                    ? 'FINAL'
+                    : kickoffRelative(match.kickoff)}
+            </small>
           </div>
           <div className="sheet-score__side">
             <Crest team={match.away} size={40} />

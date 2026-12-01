@@ -48,6 +48,12 @@ export interface Match {
   minute: number;
   clockText: string;
   detail: string;
+  /**
+   * ESPN says the fixture will not be played as scheduled (postponed, cancelled
+   * or abandoned). The 0–0 it reports is a placeholder, not a result: nothing
+   * may settle from it.
+   */
+  postponed?: boolean;
   home: Team;
   away: Team;
   venue: string | null;

@@ -16,7 +16,7 @@ interface Props {
 function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
   const team = match[side];
   const other = side === 'home' ? match.away : match.home;
-  const showScore = match.state !== 'pre';
+  const showScore = match.state !== 'pre' && !match.postponed;
   const cls =
     showScore && team.score !== null && other.score !== null
       ? team.score > other.score

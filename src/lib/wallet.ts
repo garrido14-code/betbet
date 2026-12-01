@@ -326,7 +326,8 @@ export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet
       if (leg.status !== 'pending') return leg;
       if (annulled.has(leg.matchId)) return { ...leg, status: 'void' as const };
       const match = byId.get(leg.matchId);
-      if (!match || match.state !== 'post') return leg;
+      // A postponed fixture is not a 0–0 result; the server annuls it instead.
+      if (!match || match.state !== 'post' || match.postponed) return leg;
       return settledLeg(leg, match);
     });
 

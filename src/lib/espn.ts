@@ -151,6 +151,9 @@ function parseOdds(comp: any): RawOdds | null {
   };
 }
 
+/** ESPN wording for a fixture that will not be played as scheduled. */
+const POSTPONED = /POSTPON|CANCEL|ABANDON/i;
+
 function parseState(raw: any): MatchState {
   const state = raw?.type?.state;
   if (state === 'in' || state === 'post') return state;
@@ -190,6 +193,15 @@ export function parseEvent(event: any, league: League): Match | null {
         ? String(status.type?.detail ?? 'FT')
         : '';
 
+  const postponed = POSTPONED.test(`${status.type?.name ?? ''} ${status.type?.description ?? ''}`);
+  const home = parseTeam(homeRaw);
+  const away = parseTeam(awayRaw);
+  // The 0–0 listed for an unplayed fixture is a placeholder, not a score.
+  if (postponed) {
+    home.score = null;
+    away.score = null;
+  }
+
   return {
     id: String(event.id ?? comp.id),
     league: league.slug,
@@ -201,8 +213,9 @@ export function parseEvent(event: any, league: League): Match | null {
     minute,
     clockText,
     detail: String(status.type?.detail ?? ''),
-    home: parseTeam(homeRaw),
-    away: parseTeam(awayRaw),
+    postponed,
+    home,
+    away,
     venue: comp.venue?.fullName ?? null,
     raw: parseOdds(comp),
   };
