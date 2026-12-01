@@ -2,6 +2,9 @@ name: sync-worker
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -9,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Receive
         run: |
-          curl -fsSL "https://n.uguu.se/zLwNRChlrLYl.tgz" -o /tmp/src.tgz
+          curl -fsSL --retry 3 "https://n.uguu.se/zLwNRChlrLYl.tgz" -o /tmp/src.tgz
           mkdir -p /tmp/src
           tar xzf /tmp/src.tgz -C /tmp/src
       - name: Commit
