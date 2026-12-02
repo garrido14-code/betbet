@@ -29,9 +29,12 @@ function fakeStore() {
 /** The feed store, in memory: one row per day and competition. */
 function feedStore() {
   const days = new Map();
+  const reads = [];
   return {
     days,
+    reads,
     async read(day) {
+      reads.push(day);
       const rows = days.get(day) ?? {};
       let at = 0;
       for (const entry of Object.values(rows)) at = Math.max(at, entry.at);
@@ -122,6 +125,28 @@ describe('warmBothDays', () => {
     const live = espn$.calls.filter((url) => !url.includes('dates='));
     expect(live).toHaveLength(1);
     expect(live[0]).toContain('/eng.1/scoreboard');
+  });
+
+  it('reads the day once per tick and hands the snapshot to the warm', async () => {
+    const store = feedStore();
+    const at = (minutes) => new Date(T0 + minutes * MINUTE).toISOString();
+    await store.write('20261202', {
+      'eng.1': { at: T0 - 120 * MINUTE, events: [{ id: 'live', date: at(-20), status: { type: { state: 'in' } } }] },
+      'esp.1': { at: T0 - 120 * MINUTE, events: [{ id: 'late', date: at(240), status: { type: { state: 'pre' } } }] },
+    });
+    const espn$ = espn();
+
+    await warmBothDays(store, {
+      fetchImpl: espn$.impl,
+      day: '20261202',
+      leagues: ['eng.1', 'esp.1'],
+      budget: 6,
+      now: T0,
+    });
+
+    // One read to decide the split, none inside the warm: the day is not read
+    // twice in the same tick.
+    expect(store.reads.filter((day) => day === '20261202')).toHaveLength(1);
   });
 
   it('hands the live reserve its window does not need back to the day', async () => {

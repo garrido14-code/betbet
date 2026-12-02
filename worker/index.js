@@ -165,7 +165,9 @@ export async function warmBothDays(store, options = {}) {
   const liveFetches = pinned || known === 0 ? reserved : Math.min(reserved, playing.length);
   const dayFetches = Math.max(0, options.dayFetches ?? budget - liveFetches);
 
-  const day = await warmFeed(store, { ...options, maxFetches: dayFetches }).catch(() => null);
+  // The snapshot above is the day this pass would read anyway: handing it over
+  // keeps the tick at one D1 read for the day.
+  const day = await warmFeed(store, { ...options, snapshot, maxFetches: dayFetches }).catch(() => null);
   const busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
   const live = await warmFeed(store, {
     ...options,

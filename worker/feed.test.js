@@ -460,6 +460,36 @@ describe('warmFeed', () => {
     expect(espn.calls).toHaveLength(before);
   });
 
+  it('reuses a day the caller has already read', async () => {
+    const store = memoryStore();
+    await store.write(DAY, { 'eng.1': { at: T0 - 120 * 60 * 1000, events: [rawEvent('old')] } });
+    const snapshot = await store.read(DAY);
+    let reads = 0;
+    const spied = {
+      async read(day) {
+        reads += 1;
+        return store.read(day);
+      },
+      write: (day, entries) => store.write(day, entries),
+    };
+    const espn = counter();
+
+    const result = await warmFeed(spied, {
+      day: DAY,
+      leagues: ['eng.1'],
+      snapshot,
+      fetchImpl: espn.impl,
+      now: T0,
+      maxFetches: 1,
+    });
+
+    // The day is not read again: the tick pays one D1 read for it, not two.
+    expect(reads).toBe(0);
+    expect(result.fetched).toBe(1);
+    expect(result.saved).toBe(1);
+    expect(result.leagues).toBe(1);
+  });
+
   it('leaves the first visitor with nothing to fetch', async () => {
     const store = memoryStore();
     const espn = counter();

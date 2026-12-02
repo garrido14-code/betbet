@@ -24,6 +24,8 @@ export interface FeedDeps {
   maxFetches?: number;
   /** Competitions to refresh before the merely stale ones (the live window). */
   priority?: string[];
+  /** A day the caller already read, reused instead of reading it again. */
+  snapshot?: { at: number; leagues: Record<string, FeedEntry> } | null;
 }
 
 export interface FeedContext {

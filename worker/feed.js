@@ -315,11 +315,18 @@ export async function warmFeed(store, options = {}) {
   const slugs = options.leagues ?? FEED_LEAGUES;
   if (!store) return { day, fetched: 0, leagues: 0 };
 
+  // A caller that read this day to decide how to split the invocation's budget
+  // hands the snapshot over, so the tick pays one D1 read for the day and not
+  // two. Without one (a failed read, the dev server) the day is read here.
   let known = {};
-  try {
-    ({ leagues: known } = await store.read(day));
-  } catch {
-    known = {};
+  if (options.snapshot && typeof options.snapshot.leagues === 'object') {
+    known = options.snapshot.leagues ?? {};
+  } else {
+    try {
+      ({ leagues: known } = await store.read(day));
+    } catch {
+      known = {};
+    }
   }
 
   const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
