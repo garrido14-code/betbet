@@ -55,30 +55,30 @@ const SCHEDULER_GROUPS = 4;
  * and the 220-competition table fills in about twelve ticks instead of
  * nineteen. The calendar day gets the rest.
  *
- * Three of them are reserved for the live board, and three is enough because
- * the live warm no longer rotates over the competitions of the day: it takes
- * the list the day just warmed says is in the live window (`playing`), matches
- * on the pitch first and those kicking off within half an hour next. Measured
- * on 2 December 2026: 220 competitions stored, 23 with a match, 4 in the live
- * window at 09:00 UTC, and the busiest evening in the week the store held
- * (4 December) reached 15 at once. Three a tick clears today's list in two
- * ticks and that evening in five (25 minutes); spread over the 23 competitions
- * that played today it needed eight (40 minutes), and over the 220 the live
- * store itself lists — its scoreboards also return finished fixtures —
- * seventy-three, about six hours.
+ * Six of them are reserved for the live board, and six is a rotation over the
+ * live window — never a sweep of the table: the warm asks for the competitions
+ * the day says are playing (`playing`), on the pitch first and those kicking
+ * off within half an hour next. Measured on 2 December 2026: 220 competitions
+ * stored, 23 with a match, 4 in the live window at 09:00 UTC, and the busiest
+ * evening in the week the store held (4 December) reached 15 at once. Six a
+ * tick gives a fifteen-competition evening a fifteen-minute round, so a live
+ * score is at most about twelve minutes old; three gave twenty-five. Three
+ * spread over the 220 the live store itself lists — its scoreboards also return
+ * finished fixtures — would take about six hours.
  *
- * Handing the live board most of the twenty would buy those fifteen faster at
- * the day's expense, and the day's work is real: the same 23 competitions have
- * odds and kick-off changes the app bets on, with a ten-minute TTL. The client
- * also refreshes the leagues it shows on every poll, so the warm is a head
- * start, not the only path to a moving score.
+ * Most of the twenty would buy only a few more minutes at the day's expense,
+ * and the day's work is real: those 23 competitions have odds and kick-off
+ * changes the app bets on, with a ten-minute TTL, and 14 fetches a tick still
+ * refresh them every other tick. The client also refreshes the leagues it shows
+ * on every poll, so the warm is a head start, not the only path to a moving
+ * score.
  *
- * Those three are a ceiling, not a quota: a window with fewer competitions
- * leaves fetches the live board cannot use, and they go back to the day. At
- * 09:00 on 2 December one competition was on the pitch, so two of the three
- * were better spent on the day's 23 matches with odds to move.
+ * Six is a ceiling, not a quota: a window with fewer competitions leaves
+ * fetches the live board cannot use, and they go back to the day. At 09:00 on
+ * 2 December one competition was on the pitch, so five of the six were better
+ * spent on the day's 23 matches with odds to move.
  */
-export const LIVE_WARM = 3;
+export const LIVE_WARM = 6;
 
 let checkedAt = 0;
 

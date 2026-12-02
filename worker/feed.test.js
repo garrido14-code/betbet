@@ -163,14 +163,24 @@ describe('d1FeedStore', () => {
       batch: null,
     };
     const apply = (statement) => {
+      if (statement.sql.startsWith('UPDATE feed_league')) {
+        const [at, day, slug] = statement.args;
+        const key = `${day}|${slug}`;
+        const row = rows.get(key);
+        if (row) rows.set(key, { ...row, tried: at });
+        return { success: true };
+      }
       const [day, slug, at, events] = statement.args;
       const key = `${day}|${slug}`;
       const previous = rows.get(key);
-      if (!previous || at >= previous.at) rows.set(key, { day, slug, at, events });
+      // A fresh row takes the column default; an update records the attempt too.
+      if (!previous) rows.set(key, { day, slug, at, tried: 0, events });
+      else if (at >= previous.at) rows.set(key, { day, slug, at, tried: at, events });
       return { success: true };
     };
     db.prepare = (sql) => {
         const statement = {
+          sql,
           args: [],
           writes: sql.startsWith('INSERT INTO feed_league'),
           bind(...args) {
@@ -213,6 +223,18 @@ describe('d1FeedStore', () => {
     await store.write('live', { 'eng.1': { at: T0, events: [] } });
 
     expect((await store.read('live')).leagues['eng.1'].events).toHaveLength(1);
+  });
+
+  it('records the attempt apart from the stored change', async () => {
+    const store = d1FeedStore(fakeDb());
+
+    await store.write('live', { 'eng.1': { at: T0, events: [] } });
+    await store.touch('live', ['eng.1'], T0 + 60_000);
+
+    const { leagues } = await store.read('live');
+    // `at` is when the bytes changed; `tried` is when we last asked.
+    expect(leagues['eng.1'].at).toBe(T0);
+    expect(leagues['eng.1'].tried).toBe(T0 + 60_000);
   });
 
   it('answers nothing for a day it never stored', async () => {
@@ -380,6 +402,52 @@ describe('warmFeed', () => {
     expect(espn.calls).toHaveLength(1);
     expect(espn.calls[0]).toContain('/eng.1/scoreboard');
     expect(espn.calls[0]).not.toContain('dates=');
+  });
+
+  it('walks the live window by attempt, not by stored change', async () => {
+    const days = new Map();
+    const store = {
+      async read(day) {
+        const rows = days.get(day) ?? {};
+        let at = 0;
+        for (const entry of Object.values(rows)) at = Math.max(at, entry.at);
+        return { at, leagues: { ...rows } };
+      },
+      async write(day, entries) {
+        const rows = days.get(day) ?? {};
+        for (const [slug, entry] of Object.entries(entries)) {
+          if (!rows[slug] || entry.at >= rows[slug].at) rows[slug] = entry;
+        }
+        days.set(day, rows);
+      },
+      async touch(day, slugs, at) {
+        const rows = days.get(day) ?? {};
+        for (const slug of slugs) if (rows[slug]) rows[slug] = { ...rows[slug], tried: at };
+        days.set(day, rows);
+      },
+    };
+    const slugs = many(6);
+    const asked = [];
+    const impl = async (url) => {
+      asked.push(String(url).match(/soccer\/([^/]+)\/scoreboard/)[1]);
+      // The very same empty board every time, so nothing is ever rewritten.
+      return ok({ events: [] });
+    };
+
+    await warmFeed(store, { day: 'live', leagues: slugs, priority: slugs, fetchImpl: impl, now: T0, maxFetches: 3 });
+    await warmFeed(store, {
+      day: 'live',
+      leagues: slugs,
+      priority: slugs,
+      fetchImpl: impl,
+      now: T0 + 5 * 60 * 1000,
+      maxFetches: 3,
+    });
+
+    // Six competitions in the window and three slots: the second tick takes the
+    // three that were not asked the first time, not the same three again.
+    expect(asked).toHaveLength(6);
+    expect(new Set(asked).size).toBe(6);
   });
 
   it('spends the day on the competitions that play, with a quarter for the empty ones', async () => {

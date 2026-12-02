@@ -214,14 +214,14 @@ describe('warmAfterSweep', () => {
     });
 
     // Nothing is stored, so the day knows no window at all: the live board keeps
-    // its three, because a table nobody has read yet may be full of matches.
-    expect(result?.day?.fetched).toBe(17);
-    expect(result?.day?.saved).toBe(17);
-    expect(result?.live?.fetched).toBe(3);
-    // Seventeen for the day, three for the live boards: exactly the twenty an
+    // its six, because a table nobody has read yet may be full of matches.
+    expect(result?.day?.fetched).toBe(14);
+    expect(result?.day?.saved).toBe(14);
+    expect(result?.live?.fetched).toBe(6);
+    // Fourteen for the day, six for the live boards: exactly the twenty an
     // invocation may fetch.
     expect(espn$.calls).toHaveLength(20);
-    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(17);
+    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(14);
   });
 
   it('spends only what the sweep left', async () => {

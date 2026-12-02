@@ -3,6 +3,8 @@
 /** One competition's events for a day, with the moment they were fetched. */
 export interface FeedEntry {
   at: number;
+  /** When this competition was last asked, even if the answer was unchanged. */
+  tried?: number;
   events: unknown[];
 }
 
@@ -14,6 +16,11 @@ export interface FeedEntry {
 export interface FeedStore {
   read(day: string): Promise<{ at: number; leagues: Record<string, FeedEntry> }>;
   write(day: string, entries: Record<string, FeedEntry>): Promise<void>;
+  /**
+   * Notes that these competitions were asked, without touching their events.
+   * Optional: a store without it keeps the old ordering by staleness.
+   */
+  touch?(day: string, slugs: string[], at: number): Promise<void>;
 }
 
 export interface FeedDeps {

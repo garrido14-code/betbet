@@ -178,9 +178,18 @@ let schemaReady = null;
 const ensureTable = (db) =>
   (schemaReady ??= db
     .prepare(
-      'CREATE TABLE IF NOT EXISTS feed_league (day TEXT NOT NULL, slug TEXT NOT NULL, at INTEGER NOT NULL, events TEXT NOT NULL, PRIMARY KEY (day, slug))',
+      'CREATE TABLE IF NOT EXISTS feed_league (day TEXT NOT NULL, slug TEXT NOT NULL, at INTEGER NOT NULL, tried INTEGER NOT NULL DEFAULT 0, events TEXT NOT NULL, PRIMARY KEY (day, slug))',
     )
     .run()
+    // A table from before attempts were tracked keeps its rows: the column is
+    // added once, and a database that already has it answers with an error that
+    // is not worth failing the feed over.
+    .then(() =>
+      db
+        .prepare('ALTER TABLE feed_league ADD COLUMN tried INTEGER NOT NULL DEFAULT 0')
+        .run()
+        .catch(() => undefined),
+    )
     // The first store kept the whole day in one row; a table nobody reads would
     // only sit there taking up room.
     .then(() => db.prepare('DROP TABLE IF EXISTS feed_day').run())
@@ -191,12 +200,12 @@ export function d1FeedStore(db, options = {}) {
   return {
     async read(day) {
       await ensureTable(db);
-      const { results } = await db.prepare('SELECT slug, at, events FROM feed_league WHERE day = ?').bind(day).all();
+      const { results } = await db.prepare('SELECT slug, at, tried, events FROM feed_league WHERE day = ?').bind(day).all();
       const leagues = {};
       let at = 0;
       for (const row of results ?? []) {
         try {
-          leagues[row.slug] = { at: row.at, events: JSON.parse(row.events) };
+          leagues[row.slug] = { at: row.at, tried: row.tried ?? 0, events: JSON.parse(row.events) };
           at = Math.max(at, row.at);
         } catch {
           /* a half-written row is a league we fetch again */
@@ -213,7 +222,7 @@ export function d1FeedStore(db, options = {}) {
         db
           .prepare(
             'INSERT INTO feed_league (day, slug, at, events) VALUES (?, ?, ?, ?)' +
-              ' ON CONFLICT(day, slug) DO UPDATE SET at = excluded.at, events = excluded.events' +
+              ' ON CONFLICT(day, slug) DO UPDATE SET at = excluded.at, events = excluded.events, tried = excluded.at' +
               ' WHERE excluded.at >= feed_league.at',
           )
           .bind(day, slug, entries[slug].at, JSON.stringify(entries[slug].events)),
@@ -233,6 +242,23 @@ export function d1FeedStore(db, options = {}) {
         )
         .run()
         .catch(() => undefined);
+    },
+
+    /**
+     * Records that these competitions were asked, without touching their events.
+     * `at` is the moment the bytes last changed, which is not the same thing: a
+     * board that answers the same (half-time, a match just ended, a kick-off
+     * still to come) would never move and would keep the live slots for ever.
+     */
+    async touch(day, slugs, at) {
+      const list = Array.isArray(slugs) ? slugs : [];
+      if (list.length === 0) return;
+      await ensureTable(db);
+      await db.batch(
+        list.map((slug) =>
+          db.prepare('UPDATE feed_league SET tried = ? WHERE day = ? AND slug = ?').bind(at, day, slug),
+        ),
+      );
     },
   };
 }
@@ -347,9 +373,14 @@ export async function warmFeed(store, options = {}) {
     if (!known[slug]) return 1;
     return (known[slug].events ?? []).length > 0 ? 0 : 2;
   };
+  // Ordered by when it was last *asked*, not by when its bytes last changed: a
+  // board that answers the same is never rewritten, so keyed on `at` alone it
+  // would stay at the front of the live window and hold the three slots while
+  // the other twelve wait.
+  const lastTry = (slug) => Math.max(known[slug]?.at ?? 0, known[slug]?.tried ?? 0);
   const due = slugs
     .filter((slug) => !known[slug] || now - known[slug].at > ttl)
-    .sort((a, b) => rank(a) - rank(b) || (known[a]?.at ?? 0) - (known[b]?.at ?? 0));
+    .sort((a, b) => rank(a) - rank(b) || lastTry(a) - lastTry(b));
 
   const max = Math.max(0, Number(options.maxFetches ?? MAX_FETCHES) || 0);
   let budget;
@@ -382,6 +413,13 @@ export async function warmFeed(store, options = {}) {
 
   const { updated, failed } = await refresh(fetchImpl, known, budget, day, now);
   await store.write(day, updated);
+  // The live board pays one small write per fetched competition (three a tick)
+  // to record the attempt, so the window advances even when ESPN answers with
+  // the very same bytes. The calendar day does not need it: it is ordered by
+  // content class and its quiet rows only come back for discovery.
+  if (day === 'live' && typeof store.touch === 'function') {
+    await store.touch(day, budget, now).catch(() => undefined);
+  }
   const merged = { ...known, ...updated };
   return {
     day,
