@@ -138,6 +138,9 @@ export async function warmBothDays(store, options = {}) {
   // The day and the live board share one invocation's budget, so the two
   // together never ask for more scoreboards than the runtime lets them fetch.
   const budget = Math.max(0, Number(options.budget ?? MAX_FETCHES) || 0);
+  // The sweep spent the whole invocation, so there is nothing to fetch: warming
+  // nothing is the answer, and it must not cost a D1 read to find that out.
+  if (budget === 0) return { day: null, live: null };
   const reserved = Math.max(0, Math.min(options.liveFetches ?? LIVE_WARM, budget));
   const pinned = options.liveFetches !== undefined || options.dayFetches !== undefined;
   const now = typeof options.now === 'function' ? options.now() : (options.now ?? Date.now());

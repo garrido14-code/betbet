@@ -250,8 +250,9 @@ describe('warmAfterSweep', () => {
       now: T0,
     });
 
-    expect(result?.day?.fetched).toBe(0);
-    expect(result?.live?.fetched).toBe(0);
+    // No budget, no work — and no read of the day to discover there is none.
+    expect(result).toEqual({ day: null, live: null });
+    expect(store.reads).toHaveLength(0);
     expect(espn$.calls).toHaveLength(0);
   });
 });
