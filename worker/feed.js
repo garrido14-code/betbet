@@ -387,17 +387,23 @@ export async function warmFeed(store, options = {}) {
   if (day === 'live' || max === 0) {
     budget = due.slice(0, max);
   } else {
-    // A quarter of the day is kept for the competitions cached as empty, so a
+    // A quarter of the day is spent on the competitions cached as empty, so a
     // fixture published after the first warm is still found; the rest goes to
-    // the ones that play. When nothing else is due the whole budget discovers,
-    // and a brand-new day has no empty rows yet, so it fills as fast as before.
+    // the ones that play. A brand-new day has no empty rows yet, so it fills as
+    // fast as before.
     const real = due.filter((slug) => rank(slug) !== 2);
     const empty = due.filter((slug) => rank(slug) === 2);
     // Only what there is to discover: a cold day has no empty rows yet, and
     // holding a quarter back from it would only fill the table slower.
     const reserve = Math.min(empty.length, Math.floor(max * DAY_DISCOVER_SHARE));
     const chosen = real.slice(0, Math.max(0, max - reserve));
-    budget = [...chosen, ...empty.slice(0, max - chosen.length)];
+    // The slice is a ceiling too, not only a floor: each empty board fetched is
+    // one attempt recorded (a write), and on a quiet day the old rule spent the
+    // whole budget on them — seventeen writes a tick, 3 650 a day against a
+    // monthly allowance of 100 000. Four a tick walks the 197 empties of a
+    // 220-competition table in about four hours, which is what the slice was
+    // for in the first place.
+    budget = [...chosen, ...empty.slice(0, Math.min(reserve, Math.max(0, max - chosen.length)))];
   }
   if (budget.length === 0) {
     return {
@@ -413,12 +419,16 @@ export async function warmFeed(store, options = {}) {
 
   const { updated, failed } = await refresh(fetchImpl, known, budget, day, now);
   await store.write(day, updated);
-  // The live board pays one small write per fetched competition (three a tick)
-  // to record the attempt, so the window advances even when ESPN answers with
-  // the very same bytes. The calendar day does not need it: it is ordered by
-  // content class and its quiet rows only come back for discovery.
-  if (day === 'live' && typeof store.touch === 'function') {
-    await store.touch(day, budget, now).catch(() => undefined);
+  // Recording the attempt costs one small write per competition, so a board is
+  // asked again on its turn even when it answers with the very same bytes. The
+  // live window pays it for everything it fetched (three a tick). The day pays
+  // it only for the competitions cached as empty: those are the ones a fetch
+  // never rewrites, so without it the same four filled the discovery share
+  // every tick and the other 193 were never looked at again. The rest of the
+  // day is ordered by content and its rows move on their own.
+  if (typeof store.touch === 'function') {
+    const attempted = day === 'live' ? budget : budget.filter((slug) => rank(slug) === 2);
+    await store.touch(day, attempted, now).catch(() => undefined);
   }
   const merged = { ...known, ...updated };
   return {

@@ -450,6 +450,59 @@ describe('warmFeed', () => {
     expect(new Set(asked).size).toBe(6);
   });
 
+  it('walks the discovery slice instead of re-reading the same empty rows', async () => {
+    const days = new Map();
+    const touched = [];
+    const play = Array.from({ length: 20 }, (_, i) => `play.${i + 1}`);
+    const empty = Array.from({ length: 8 }, (_, i) => `empty.${i + 1}`);
+    const rows = {};
+    for (const slug of play) rows[slug] = { at: T0 - 60 * 60 * 1000, events: board(slug).events };
+    for (const slug of empty) rows[slug] = { at: T0 - 60 * 60 * 1000, events: [] };
+    days.set(DAY, rows);
+    const store = {
+      async read(day) {
+        const stored = days.get(day) ?? {};
+        let at = 0;
+        for (const entry of Object.values(stored)) at = Math.max(at, entry.at);
+        return { at, leagues: { ...stored } };
+      },
+      async write(day, entries) {
+        const stored = days.get(day) ?? {};
+        for (const [slug, entry] of Object.entries(entries)) {
+          if (!stored[slug] || entry.at >= stored[slug].at) stored[slug] = entry;
+        }
+        days.set(day, stored);
+      },
+      async touch(day, slugs, at) {
+        const stored = days.get(day) ?? {};
+        for (const slug of slugs) {
+          touched.push(slug);
+          if (stored[slug]) stored[slug] = { ...stored[slug], tried: at };
+        }
+        days.set(day, stored);
+      },
+    };
+    // The same answers as stored: the plays are never rewritten either.
+    const impl = async (url) => {
+      const slug = String(url).match(/soccer\/([^/]+)\/scoreboard/)[1];
+      return ok({ events: slug.startsWith('play.') ? board(slug).events : [] });
+    };
+    const leagues = [...play, ...empty];
+    for (let tick = 0; tick < 2; tick += 1) {
+      await warmFeed(store, {
+        day: DAY,
+        leagues,
+        fetchImpl: impl,
+        now: T0 + tick * 5 * 60 * 1000,
+        maxFetches: 8,
+      });
+    }
+
+    // Eight fetches, a quarter of them for discovery: two a tick, and the second
+    // tick takes the two that were not asked, not the same pair again.
+    expect(new Set(touched)).toEqual(new Set(['empty.1', 'empty.2', 'empty.3', 'empty.4']));
+  });
+
   it('spends the day on the competitions that play, with a quarter for the empty ones', async () => {
     const store = memoryStore();
     const stale = (events) => ({ at: T0 - 120 * 60 * 1000, events });
@@ -499,7 +552,7 @@ describe('warmFeed', () => {
     expect(dated.some((url) => url.includes('liga.1'))).toBe(false);
   });
 
-  it('spends the whole day budget on discovery when no competition plays', async () => {
+  it('spends only the discovery quarter on a day where no competition plays', async () => {
     const store = memoryStore();
     const slugs = many(6);
     await store.write(
@@ -510,10 +563,11 @@ describe('warmFeed', () => {
 
     const result = await warmFeed(store, { day: DAY, leagues: slugs, fetchImpl: espn.impl, now: T0, maxFetches: 4 });
 
-    // Nothing to refresh, so nothing is held back: the quarter is a floor, not
-    // a ceiling.
-    expect(result.fetched).toBe(4);
-    expect(espn.calls).toHaveLength(4);
+    // Every empty board fetched is an attempt recorded, and the quarter is both
+    // the floor and the ceiling: one of four here, four of seventeen in the
+    // tick's real budget.
+    expect(result.fetched).toBe(1);
+    expect(espn.calls).toHaveLength(1);
   });
 
   it('costs nothing once the day is warm', async () => {
