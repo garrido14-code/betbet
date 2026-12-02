@@ -98,6 +98,32 @@ describe('warmBothDays', () => {
     expect(espn$.calls.filter((url) => !url.includes('dates='))).toHaveLength(2);
   });
 
+  it('sends the live budget to the competition playing now, not the stalest', async () => {
+    const store = feedStore();
+    const at = (minutes) => new Date(T0 + minutes * MINUTE).toISOString();
+    // Both play today, but only eng.1 is on the pitch — and it is the fresher
+    // row, so a plain staleness order would refresh esp.1's quiet board first.
+    await store.write('20261202', {
+      'esp.1': { at: T0 - 120 * MINUTE, events: [{ id: 'a', date: at(240), status: { type: { state: 'pre' } } }] },
+      'eng.1': { at: T0 - 60 * MINUTE, events: [{ id: 'b', date: at(-20), status: { type: { state: 'in' } } }] },
+    });
+    const espn$ = espn();
+
+    const result = await warmBothDays(store, {
+      fetchImpl: espn$.impl,
+      day: '20261202',
+      leagues: ['eng.1', 'esp.1'],
+      dayFetches: 0,
+      liveFetches: 1,
+      now: T0,
+    });
+
+    expect(result?.day?.playing).toEqual(['eng.1']);
+    const live = espn$.calls.filter((url) => !url.includes('dates='));
+    expect(live).toHaveLength(1);
+    expect(live[0]).toContain('/eng.1/scoreboard');
+  });
+
   it('does nothing without a store', async () => {
     expect(await warmBothDays(null)).toBeNull();
   });

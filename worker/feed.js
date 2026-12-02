@@ -28,6 +28,24 @@ const LIVE_TTL_MS = 25 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 
 /**
+ * The window in which a scoreboard can still be moving: from half an hour
+ * before kick-off (a board due to start is worth having warm) to a little past
+ * the 150 minutes the referee waits for a final score. Kick-off times never
+ * change, so this reads correctly from a stored day whose statuses are an hour
+ * old — a row stuck on `pre` still counts once its kick-off has passed.
+ */
+const KICKOFF_SOON_MS = 30 * 60 * 1000;
+const IN_PLAY_MS = 150 * 60 * 1000;
+
+/**
+ * The share of a day's budget that re-reads competitions already cached as
+ * empty. Without it a table of 220 competitions where 23 play would spend every
+ * fetch on those 23 and never notice a fixture ESPN publishes later; with it,
+ * the empties are walked again in a few hours instead of never.
+ */
+const DAY_DISCOVER_SHARE = 0.25;
+
+/**
  * ESPN fetches of one invocation.
  *
  * The platform stops an invocation after twenty subrequests — not the fifty the
@@ -281,9 +299,10 @@ async function refresh(fetchImpl, leagues, slugs, day, now) {
  * Fills a day before anyone opens the app.
  *
  * The first visitor of a competition used to pay for it (the whole table needs
- * seven requests). The scheduler calls this every few minutes and it spends its
- * budget on the stalest competitions, so successive ticks walk the table — 220
- * competitions in about nine of them — and a warm table costs nothing at all.
+ * seven requests). The scheduler calls this every few minutes and its budget
+ * goes to the competitions that can still change — those with a match on that
+ * day, then those never fetched — so a warm table costs nothing at all and the
+ * fetches that do happen are the ones that can bring something back.
  *
  * `busy` answers with the competitions that have a match on this day, which is
  * what the live warm asks for next: twelve live scoreboards of competitions
@@ -304,12 +323,54 @@ export async function warmFeed(store, options = {}) {
   }
 
   const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
+  // The caller may name the competitions whose match is in its live window, and
+  // they go before the merely stale ones: a rotation over the whole day leaves
+  // a goal being scored now waiting behind boards whose last match ended hours
+  // ago, which is exactly what three fetches a tick cannot afford.
+  const urgent = new Set(Array.isArray(options.priority) ? options.priority : []);
+  // A day's competitions are not equal. One with a fixture today moves — odds,
+  // kick-off, status — so it is the only kind whose fetch can bring something
+  // new. One never fetched may be full of matches (a new day fills itself from
+  // there). One already cached as empty only matters if ESPN publishes a
+  // fixture later, and a plain oldest-first rotation spent every day's budget
+  // on those: their row is never rewritten, so they are always the stalest.
+  const rank = (slug) => {
+    if (urgent.has(slug)) return 0;
+    if (day === 'live') return 1;
+    if (!known[slug]) return 1;
+    return (known[slug].events ?? []).length > 0 ? 0 : 2;
+  };
   const due = slugs
     .filter((slug) => !known[slug] || now - known[slug].at > ttl)
-    .sort((a, b) => (known[a]?.at ?? 0) - (known[b]?.at ?? 0));
-  const budget = due.slice(0, options.maxFetches ?? MAX_FETCHES);
+    .sort((a, b) => rank(a) - rank(b) || (known[a]?.at ?? 0) - (known[b]?.at ?? 0));
+
+  const max = Math.max(0, Number(options.maxFetches ?? MAX_FETCHES) || 0);
+  let budget;
+  if (day === 'live' || max === 0) {
+    budget = due.slice(0, max);
+  } else {
+    // A quarter of the day is kept for the competitions cached as empty, so a
+    // fixture published after the first warm is still found; the rest goes to
+    // the ones that play. When nothing else is due the whole budget discovers,
+    // and a brand-new day has no empty rows yet, so it fills as fast as before.
+    const real = due.filter((slug) => rank(slug) !== 2);
+    const empty = due.filter((slug) => rank(slug) === 2);
+    // Only what there is to discover: a cold day has no empty rows yet, and
+    // holding a quarter back from it would only fill the table slower.
+    const reserve = Math.min(empty.length, Math.floor(max * DAY_DISCOVER_SHARE));
+    const chosen = real.slice(0, Math.max(0, max - reserve));
+    budget = [...chosen, ...empty.slice(0, max - chosen.length)];
+  }
   if (budget.length === 0) {
-    return { day, fetched: 0, saved: 0, failed: 0, leagues: Object.keys(known).length, busy: busyOf(known) };
+    return {
+      day,
+      fetched: 0,
+      saved: 0,
+      failed: 0,
+      leagues: Object.keys(known).length,
+      busy: busyOf(known),
+      playing: playingOf(known, now),
+    };
   }
 
   const { updated, failed } = await refresh(fetchImpl, known, budget, day, now);
@@ -325,6 +386,7 @@ export async function warmFeed(store, options = {}) {
     ...(failed.length > 0 ? { error: failed[0].error } : {}),
     leagues: Object.keys(merged).length,
     busy: busyOf(merged),
+    playing: playingOf(merged, now),
   };
 }
 
@@ -335,6 +397,35 @@ export async function warmFeed(store, options = {}) {
  */
 const busyOf = (leagues) =>
   Object.keys(leagues ?? {}).filter((slug) => (leagues[slug]?.events ?? []).length > 0);
+
+/**
+ * The competitions whose match is in the live window, in the order the live
+ * warm should spend its fetches: those on the pitch, then those about to start.
+ *
+ * `busy` is not enough for that. On 2 December 2026 the stored day had 220
+ * competitions, 23 with a match and 4 in play, and the live store's own event
+ * lists carried 220 competitions (its scoreboards also return finished and
+ * old fixtures). Rotating three fetches over that list leaves a live score
+ * untouched for hours; over this list it is refreshed every tick or two.
+ */
+export function playingOf(leagues, now = Date.now()) {
+  const found = [];
+  for (const [slug, entry] of Object.entries(leagues ?? {})) {
+    let rank = null;
+    for (const event of entry?.events ?? []) {
+      const kickoff = Date.parse(event?.date);
+      if (!Number.isFinite(kickoff)) continue;
+      const delta = kickoff - now;
+      if (delta > KICKOFF_SOON_MS || delta < -IN_PLAY_MS) continue;
+      const running = delta <= 0 || event?.status?.type?.state === 'in';
+      const key = running ? [0, delta] : [1, delta];
+      if (!rank || key[0] < rank[0] || (key[0] === rank[0] && key[1] < rank[1])) rank = key;
+    }
+    if (rank) found.push({ slug, rank });
+  }
+  found.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
+  return found.map((item) => item.slug);
+}
 
 // ---------------------------------------------------------------- the handler
 

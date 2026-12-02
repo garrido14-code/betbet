@@ -22,6 +22,8 @@ export interface FeedDeps {
   now?: number | (() => number);
   /** Scoreboards one invocation may fetch; defaults to `MAX_FETCHES`. */
   maxFetches?: number;
+  /** Competitions to refresh before the merely stale ones (the live window). */
+  priority?: string[];
 }
 
 export interface FeedContext {
@@ -33,6 +35,9 @@ export const MAX_LEAGUES: number;
 
 export function trimEvent(event: unknown): unknown;
 export function trimScoreboard(json: unknown): unknown[];
+
+/** Competitions with a match in the live window, in kick-off order, live first. */
+export function playingOf(leagues: Record<string, FeedEntry>, now?: number): string[];
 export function d1FeedStore(db: unknown, options?: { now?: () => number }): FeedStore;
 export function handleFeed(request: Request, ctx?: FeedContext, deps?: FeedDeps): Promise<Response>;
 
@@ -53,6 +58,12 @@ export interface WarmResult {
   leagues: number;
   /** Competitions whose stored day has matches; the live warm's list. */
   busy: string[];
+  /**
+   * Competitions whose match is in the live window (on the pitch, or kicking
+   * off within half an hour), live ones first: the order the live warm should
+   * spend its fetches in.
+   */
+  playing: string[];
 }
 
 /** What a tick warms: the calendar day and the live board. */

@@ -329,6 +329,125 @@ describe('warmFeed', () => {
     expect(result.busy).toEqual(['eng.1']);
   });
 
+  it('knows which competitions have a match in the live window now', async () => {
+    const store = memoryStore();
+    const at = (minutes) => new Date(T0 + minutes * 60 * 1000).toISOString();
+    const events = (date, state) => [{ id: date, date, status: { type: { state } } }];
+    await store.write(DAY, {
+      'eng.1': { at: T0, events: events(at(-30), 'in') },
+      'esp.1': { at: T0, events: events(at(15), 'pre') },
+      'ita.1': { at: T0, events: events(at(180), 'pre') },
+      'fra.1': { at: T0, events: events(at(-180), 'in') },
+      'por.1': { at: T0, events: [] },
+    });
+
+    const result = await warmFeed(store, {
+      day: DAY,
+      leagues: ['eng.1', 'esp.1', 'ita.1', 'fra.1', 'por.1'],
+      fetchImpl: async () => ok({ events: [] }),
+      now: T0,
+    });
+
+    // On the pitch first — a status left on `in` three hours after kick-off is
+    // not live work — then the kick-off inside half an hour. A match in three
+    // hours is not in the window yet, and a competition with no fixture is not
+    // live work at all.
+    expect(result.playing).toEqual(['eng.1', 'esp.1']);
+    expect(result.fetched).toBe(0);
+  });
+
+  it('spends the live budget on the competitions that are playing', async () => {
+    const store = memoryStore();
+    const hour = 60 * 60 * 1000;
+    // Both rows are due; the quiet one is the staler, so only the priority list
+    // can put the board whose score is moving first.
+    await store.write('live', {
+      'esp.1': { at: T0 - 2 * hour, events: [] },
+      'eng.1': { at: T0 - hour, events: [] },
+    });
+    const espn = counter();
+
+    const result = await warmFeed(store, {
+      day: 'live',
+      leagues: ['esp.1', 'eng.1'],
+      priority: ['eng.1'],
+      maxFetches: 1,
+      fetchImpl: espn.impl,
+      now: T0,
+    });
+
+    expect(result.fetched).toBe(1);
+    expect(espn.calls).toHaveLength(1);
+    expect(espn.calls[0]).toContain('/eng.1/scoreboard');
+    expect(espn.calls[0]).not.toContain('dates=');
+  });
+
+  it('spends the day on the competitions that play, with a quarter for the empty ones', async () => {
+    const store = memoryStore();
+    const stale = (events) => ({ at: T0 - 120 * 60 * 1000, events });
+    const fixture = (id) => ({
+      id,
+      date: new Date(T0 + 120 * 60 * 1000).toISOString(),
+      status: { type: { state: 'pre' } },
+    });
+    const leagues = ['liga.1', 'liga.2', 'liga.3', 'liga.4', 'eng.1', 'esp.1', 'ita.1'];
+    await store.write(DAY, {
+      'liga.1': stale([]),
+      'liga.2': stale([]),
+      'liga.3': stale([]),
+      'liga.4': stale([]),
+      'eng.1': stale([fixture('a')]),
+      'esp.1': stale([fixture('b')]),
+      'ita.1': stale([fixture('c')]),
+    });
+    const espn = counter();
+
+    const result = await warmFeed(store, { day: DAY, leagues, fetchImpl: espn.impl, now: T0, maxFetches: 4 });
+
+    // A quarter of four is one discovery board: the three competitions with a
+    // match go first even though every empty row is staler than they are.
+    const dated = espn.calls.filter((url) => url.includes('dates='));
+    expect(result.fetched).toBe(4);
+    expect(dated).toHaveLength(4);
+    expect(dated.filter((url) => /eng\.1|esp\.1|ita\.1/.test(url))).toHaveLength(3);
+    expect(dated.filter((url) => url.includes('liga.'))).toHaveLength(1);
+  });
+
+  it('fills a day from the competitions never fetched before re-reading empty ones', async () => {
+    const store = memoryStore();
+    await store.write(DAY, { 'liga.1': { at: T0 - 120 * 60 * 1000, events: [] } });
+    const espn = counter();
+
+    await warmFeed(store, {
+      day: DAY,
+      leagues: ['liga.1', 'eng.1', 'esp.1'],
+      fetchImpl: espn.impl,
+      now: T0,
+      maxFetches: 2,
+    });
+
+    const dated = espn.calls.filter((url) => url.includes('dates='));
+    expect(dated).toHaveLength(2);
+    expect(dated.some((url) => url.includes('liga.1'))).toBe(false);
+  });
+
+  it('spends the whole day budget on discovery when no competition plays', async () => {
+    const store = memoryStore();
+    const slugs = many(6);
+    await store.write(
+      DAY,
+      Object.fromEntries(slugs.map((slug) => [slug, { at: T0 - 120 * 60 * 1000, events: [] }])),
+    );
+    const espn = counter();
+
+    const result = await warmFeed(store, { day: DAY, leagues: slugs, fetchImpl: espn.impl, now: T0, maxFetches: 4 });
+
+    // Nothing to refresh, so nothing is held back: the quarter is a floor, not
+    // a ceiling.
+    expect(result.fetched).toBe(4);
+    expect(espn.calls).toHaveLength(4);
+  });
+
   it('costs nothing once the day is warm', async () => {
     const store = memoryStore();
     const espn = counter();

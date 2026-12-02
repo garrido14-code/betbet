@@ -53,9 +53,25 @@ const SCHEDULER_GROUPS = 4;
  * fifteen: it takes what the sweep left (`MAX_FETCHES - sweep.fetched`). A
  * quiet sweep therefore buys the day seventeen competitions instead of twelve,
  * and the 220-competition table fills in about twelve ticks instead of
- * nineteen. The live board keeps its reservation inside that budget: three
- * scoreboards a tick walk the competitions playing today in a few ticks, and
- * the calendar day gets the rest.
+ * nineteen. The calendar day gets the rest.
+ *
+ * Three of them are reserved for the live board, and three is enough because
+ * the live warm no longer rotates over the competitions of the day: it takes
+ * the list the day just warmed says is in the live window (`playing`), matches
+ * on the pitch first and those kicking off within half an hour next. Measured
+ * on 2 December 2026: 220 competitions stored, 23 with a match, 4 in the live
+ * window at 09:00 UTC, and the busiest evening in the week the store held
+ * (4 December) reached 15 at once. Three a tick clears today's list in two
+ * ticks and that evening in five (25 minutes); spread over the 23 competitions
+ * that played today it needed eight (40 minutes), and over the 220 the live
+ * store itself lists — its scoreboards also return finished fixtures —
+ * seventy-three, about six hours.
+ *
+ * Handing the live board most of the twenty would buy those fifteen faster at
+ * the day's expense, and the day's work is real: the same 23 competitions have
+ * odds and kick-off changes the app bets on, with a ten-minute TTL. The client
+ * also refreshes the leagues it shows on every poll, so the warm is a head
+ * start, not the only path to a moving score.
  */
 export const LIVE_WARM = 3;
 
@@ -107,6 +123,10 @@ export async function sweepIfDue(store, trigger, options = {}) {
  * Warms the day the app opens on, then the live boards of the competitions that
  * day says are actually playing. Both are bounded, both report what they saved,
  * and a failure in either never stops the other.
+ *
+ * The day spends on the competitions that play it before the ones it has cached
+ * as empty, and keeps a quarter of its fetches for those empties: without that
+ * slice a fixture ESPN publishes after the first warm would never be found.
  */
 export async function warmBothDays(store, options = {}) {
   if (!store) return null;
@@ -121,6 +141,9 @@ export async function warmBothDays(store, options = {}) {
     ...options,
     day: 'live',
     leagues: busy.length > 0 ? busy : FEED_LEAGUES,
+    // The scoreboards a live tick can actually change: the day it just warmed
+    // knows the kick-offs, so this costs no fetch of its own.
+    priority: Array.isArray(day?.playing) ? day.playing : [],
     maxFetches: liveFetches,
   }).catch(() => null);
   return { day: day ?? null, live: live ?? null };
