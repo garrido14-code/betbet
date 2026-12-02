@@ -110,12 +110,39 @@ describe('the room', () => {
 
     const posted = await send(store, 'POST', '/chat', { token: ana.token, body: { text: '  Boa   sorte  ' } });
     expect(posted.status).toBe(201);
-    expect((await posted.json()).message).toMatchObject({ nickname: 'ana', body: 'Boa sorte' });
+    const body = await posted.json();
+    expect(body.message).toMatchObject({ nickname: 'ana', body: 'Boa sorte' });
+    expect(body.total).toBeGreaterThan(0);
 
     const list = await (await send(store, 'GET', '/chat', { token: bia.token })).json();
     expect(list.messages).toHaveLength(1);
     expect(list.messages[0]).toMatchObject({ nickname: 'ana', body: 'Boa sorte' });
     expect(typeof list.at).toBe('number');
+  });
+
+  it('trims the room when a message pushes it past the window', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    for (let index = 0; index < 205; index += 1) {
+      await store.chatAdd({
+        id: `m${String(index).padStart(3, '0')}`,
+        accountId: 'outra',
+        nickname: 'bia',
+        body: `msg ${index}`,
+        at: 1000 + index,
+      });
+    }
+
+    const posted = await send(store, 'POST', '/chat', { token: ana.token, body: { text: 'a mais recente' } });
+    expect(posted.status).toBe(201);
+    // The reply says how deep the room is, so the poster sees the window at work.
+    expect((await posted.json()).total).toBe(200);
+
+    const kept = await store.chatSince(0, 500);
+    expect(kept).toHaveLength(200);
+    expect(kept.at(-1).body).toBe('a mais recente');
+    // The oldest five fell out of the window.
+    expect(kept.some((message) => message.body === 'msg 5')).toBe(false);
   });
 
   it('refuses a message without a session, empty, or past the cap', async () => {

@@ -123,6 +123,25 @@ describe('D1 chat messages', () => {
     expect((await store.chatSince(0, 10)).map((message) => message.id)).toEqual(['m1', 'm2']);
   });
 
+  it('keeps only the newest window, however many are posted', async () => {
+    for (let index = 0; index < 205; index += 1) {
+      await store.chatAdd({
+        id: `m${String(index).padStart(3, '0')}`,
+        accountId: ACCOUNT,
+        nickname: 'ana',
+        body: `msg ${index}`,
+        at: NOW + index,
+      });
+    }
+
+    expect(db.prepare('SELECT COUNT(*) AS n FROM chat_messages').get().n).toBe(200);
+    const kept = await store.chatSince(0, 500);
+    expect(kept).toHaveLength(200);
+    // The five oldest fell out; the newest is still at the end.
+    expect(kept[0].body).toBe('msg 5');
+    expect(kept.at(-1).body).toBe('msg 204');
+  });
+
   it('takes an account\'s messages with the account', async () => {
     addAccount(ACCOUNT, { nickname: 'ana' });
     await store.chatAdd({ id: 'm1', accountId: ACCOUNT, nickname: 'ana', body: 'olá', at: NOW });

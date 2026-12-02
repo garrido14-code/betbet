@@ -121,10 +121,16 @@ export interface SyncStore {
   leaderboard(limit: number): Promise<SyncAccount[]>;
   playerCount(): Promise<number>;
   bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
-  chatAdd(row: { id: string; accountId: string; nickname: string; body: string; at: number }): Promise<void>;
+  /** Inserts a message and trims the room to the newest `keep` (200 by default). */
+  chatAdd(
+    row: { id: string; accountId: string; nickname: string; body: string; at: number },
+    keep?: number,
+  ): Promise<void>;
   /** The last `limit` messages after `since`, oldest first. */
   chatSince(since: number, limit: number): Promise<ChatMessage[]>;
   chatDelete(id: string): Promise<void>;
+  /** How many messages the room holds right now (never more than the window). */
+  chatCount(): Promise<number>;
   deleteAccount(id: string): Promise<void>;
   setLegFingerprint(id: string, fingerprint: string): Promise<void>;
   addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;

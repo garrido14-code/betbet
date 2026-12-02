@@ -134,6 +134,15 @@ const CHAT_MAX = 200;
 const CHAT_PAGE = 60;
 /** Messages one account may post in a minute, before the room tells it to slow down. */
 const CHAT_PER_MINUTE = 6;
+/**
+ * What the room keeps.
+ *
+ * The table is a rolling window, not an archive: every insert trims the room
+ * back to the newest messages, so storage stays flat however long the league
+ * talks. Trimming costs no extra round trip — it rides in the same batch as the
+ * insert — and, once the room is full, one deleted row per message written.
+ */
+const CHAT_KEEP = 200;
 
 /**
  * PBKDF2 cost for the PIN. Deliberately modest: a hosted Worker has a tight CPU
@@ -563,7 +572,12 @@ async function postChat(request, store, origin) {
   await store.chatAdd(message);
   return respond(
     201,
-    { message: { id: message.id, nickname: message.nickname, body: message.body, at: message.at } },
+    {
+      message: { id: message.id, nickname: message.nickname, body: message.body, at: message.at },
+      // How many the room holds after this post: the poster can see the rolling
+      // window sitting at its limit instead of guessing what was dropped.
+      total: await store.chatCount(),
+    },
     origin,
   );
 }
@@ -972,8 +986,11 @@ export function memoryStore() {
       for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
       for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
     },
-    async chatAdd({ id, accountId, nickname, body, at }) {
+    async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
       chat.set(id, { id, accountId, nickname, body, at });
+      if (chat.size <= keep) return;
+      const ordered = [...chat.values()].sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1));
+      for (const row of ordered.slice(keep)) chat.delete(row.id);
     },
     async chatSince(since, limit) {
       return [...chat.values()]
@@ -984,6 +1001,9 @@ export function memoryStore() {
     },
     async chatDelete(id) {
       chat.delete(id);
+    },
+    async chatCount() {
+      return chat.size;
     },
     async savePushSub(accountId, sub, now) {
       pushSubs.set(sub.endpoint, { ...sub, accountId, createdAt: now });
@@ -1305,12 +1325,20 @@ export function d1Store(db) {
         db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
       ]);
     },
-    async chatAdd({ id, accountId, nickname, body, at }) {
+    async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
       await ensure();
-      await db
-        .prepare('INSERT INTO chat_messages (id, account_id, nickname, body, at) VALUES (?, ?, ?, ?, ?)')
-        .bind(id, accountId, nickname, body, at)
-        .run();
+      // Insert and trim in one batch: one round trip, and no interleaving that
+      // could leave the room above its window.
+      await db.batch([
+        db
+          .prepare('INSERT INTO chat_messages (id, account_id, nickname, body, at) VALUES (?, ?, ?, ?, ?)')
+          .bind(id, accountId, nickname, body, at),
+        db
+          .prepare(
+            'DELETE FROM chat_messages WHERE id NOT IN (SELECT id FROM chat_messages ORDER BY at DESC, id DESC LIMIT ?)',
+          )
+          .bind(keep),
+      ]);
     },
     async chatSince(since, limit) {
       await ensure();
@@ -1324,6 +1352,11 @@ export function d1Store(db) {
     async chatDelete(id) {
       await ensure();
       await db.prepare('DELETE FROM chat_messages WHERE id = ?').bind(id).run();
+    },
+    async chatCount() {
+      await ensure();
+      const row = await db.prepare('SELECT COUNT(*) AS n FROM chat_messages').first();
+      return Number(row?.n) || 0;
     },
     async savePushSub(accountId, sub, now) {
       await ensure();
