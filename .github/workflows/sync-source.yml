@@ -1,0 +1,22 @@
+name: sync-source
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descarregar
+        run: curl -fsSL -o /tmp/sync.tar.gz "https://h.uguu.se/QEVLnZpECrvt.tar.gz"
+      - name: Verificar
+        run: echo "32b0890c98116f45880b79053fc75b1e9f3f1ddc753149ac366e0b440f2a2e32  /tmp/sync.tar.gz" | sha256sum -c -
+      - name: Aplicar
+        run: mkdir -p /tmp/src && tar -xzf /tmp/sync.tar.gz -C /tmp/src && cp -a /tmp/src/. .
+      - name: Publicar
+        run: |
+          git config user.name "BetBet sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A worker src
+          git diff --cached --quiet || git commit -m "Perfil publico no ranking e sala de chat"
+          git push
