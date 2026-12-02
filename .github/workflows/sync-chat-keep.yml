@@ -1,0 +1,22 @@
+name: sync-chat-keep
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descarregar
+        run: curl -fsSL -o /tmp/sync.tar.gz "https://h.uguu.se/cXTWyKilMbGw.tar.gz"
+      - name: Verificar
+        run: echo "edf77f685e76057aae73cb2b004568acf814f5608ddf2f5bf1afcce7235f8adb  /tmp/sync.tar.gz" | sha256sum -c -
+      - name: Aplicar
+        run: mkdir -p /tmp/src && tar -xzf /tmp/sync.tar.gz -C /tmp/src && cp -a /tmp/src/. .
+      - name: Publicar
+        run: |
+          git config user.name "BetBet sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A worker
+          git diff --cached --quiet || git commit -m "chat: janela de retenção de 200 mensagens"
+          git push
