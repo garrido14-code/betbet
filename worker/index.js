@@ -6,7 +6,7 @@
  */
 import { d1Store, handleApi, sweep } from './api.js';
 import { FEED_LEAGUES } from './leagues.js';
-import { MAX_FETCHES, d1FeedStore, handleFeed, warmFeed } from './feed.js';
+import { MAX_FETCHES, d1FeedStore, feedDayKey, handleFeed, playingOf, warmFeed } from './feed.js';
 import { pushConfigFromEnv } from './push.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
@@ -139,44 +139,41 @@ export async function warmBothDays(store, options = {}) {
   // together never ask for more scoreboards than the runtime lets them fetch.
   const budget = Math.max(0, Number(options.budget ?? MAX_FETCHES) || 0);
   const reserved = Math.max(0, Math.min(options.liveFetches ?? LIVE_WARM, budget));
-  const dayFetches = Math.max(0, options.dayFetches ?? budget - reserved);
-  let day = await warmFeed(store, { ...options, maxFetches: dayFetches }).catch(() => null);
-  let playing = Array.isArray(day?.playing) ? day.playing : [];
-  let busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
+  const pinned = options.liveFetches !== undefined || options.dayFetches !== undefined;
+  const now = typeof options.now === 'function' ? options.now() : (options.now ?? Date.now());
+
+  // The live window is read from the day *before* anything is fetched, so the
+  // split is decided once. Warming the day first and topping it up afterwards
+  // was wrong: a scoreboard that comes back unchanged is not written, so its
+  // `at` stays old and the top-up asked for the very boards the first pass had
+  // just fetched instead of moving down the table.
+  let snapshot = null;
+  try {
+    snapshot = await store.read(options.day ?? feedDayKey());
+  } catch {
+    snapshot = null;
+  }
+  const known = snapshot ? Object.keys(snapshot.leagues ?? {}).length : 0;
+  const playing = snapshot ? playingOf(snapshot.leagues, now) : [];
 
   // A live competition has one scoreboard moving, so a window with fewer
   // competitions than the reservation leaves fetches the live board cannot use,
-  // and they go back to the day: on 2 December at 09:00 only one league was
-  // on the pitch, and the other two were worth more on the day's 23 matches
-  // with odds to move. A caller that pinned the split keeps it, and a cold day
-  // (nothing stored yet) keeps its reservation: it knows no window yet.
-  const pinned = options.liveFetches !== undefined || options.dayFetches !== undefined;
-  const known = Number(day?.leagues) || 0;
+  // and they go to the day: on 2 December at 09:00 only one league was on the
+  // pitch, and the other two were worth more on the day's 23 matches with odds
+  // to move. A caller that pinned the split keeps it, and a cold day (nothing
+  // stored yet) keeps its reservation: it knows no window yet.
   const liveFetches = pinned || known === 0 ? reserved : Math.min(reserved, playing.length);
-  const spare = reserved - liveFetches;
-  if (spare > 0) {
-    const more = await warmFeed(store, { ...options, maxFetches: spare }).catch(() => null);
-    if (more) {
-      day = day
-        ? {
-            ...more,
-            fetched: day.fetched + more.fetched,
-            saved: day.saved + more.saved,
-            failed: day.failed + more.failed,
-          }
-        : more;
-      playing = Array.isArray(more.playing) ? more.playing : playing;
-      busy = Array.isArray(more.busy) ? more.busy : busy;
-    }
-  }
+  const dayFetches = Math.max(0, options.dayFetches ?? budget - liveFetches);
 
+  const day = await warmFeed(store, { ...options, maxFetches: dayFetches }).catch(() => null);
+  const busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
   const live = await warmFeed(store, {
     ...options,
     day: 'live',
     leagues: busy.length > 0 ? busy : FEED_LEAGUES,
     // The scoreboards a live tick can actually change: the day it just warmed
     // knows the kick-offs, so this costs no fetch of its own.
-    priority: playing,
+    priority: Array.isArray(day?.playing) ? day.playing : playing,
     maxFetches: liveFetches,
   }).catch(() => null);
   return { day: day ?? null, live: live ?? null };

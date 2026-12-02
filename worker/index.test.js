@@ -140,13 +140,10 @@ describe('warmBothDays', () => {
       const href = String(url);
       calls.push(href);
       const slug = href.match(/soccer\/([^/]+)\/scoreboard/)[1];
-      // Every answer differs by the request count, so a pass stores its rows and
-      // the next pass moves on to the next stalest competitions.
-      const events = rows[slug].events.map((row) => ({
-        ...row,
-        status: { ...row.status, displayClock: String(calls.length) },
-      }));
-      return { ok: true, status: 200, json: async () => ({ events }) };
+      // The very same events come back, so nothing is rewritten and `at` stays
+      // old: exactly the answer that made a top-up pass ask for the same boards
+      // twice.
+      return { ok: true, status: 200, json: async () => ({ events: rows[slug].events }) };
     };
 
     const result = await warmBothDays(store, {
@@ -163,8 +160,13 @@ describe('warmBothDays', () => {
     expect(result?.live?.fetched).toBe(1);
     expect(result?.day?.playing).toEqual(['eng.1']);
     expect(result?.live?.playing).toEqual(['eng.1']);
-    expect(calls.filter((url) => url.includes('dates='))).toHaveLength(9);
+    const dated = calls.filter((url) => url.includes('dates='));
+    expect(dated).toHaveLength(9);
     expect(calls.filter((url) => !url.includes('dates='))).toHaveLength(1);
+    // Nine different competitions: the day never asks twice for a scoreboard it
+    // has already fetched in this tick.
+    const fetched = dated.map((url) => url.match(/soccer\/([^/]+)\/scoreboard/)[1]);
+    expect(new Set(fetched).size).toBe(9);
   });
 
   it('does nothing without a store', async () => {
@@ -176,7 +178,7 @@ describe('warmAfterSweep', () => {
   // The whole table is cold: thirty competitions nothing has stored yet.
   const cold = Array.from({ length: 30 }, (_, index) => `lg.${index}`);
 
-  it('gives a quiet sweep the whole budget to the day after a cold first fill', async () => {
+  it('keeps the live reservation while the day is cold', async () => {
     const store = feedStore();
     const espn$ = espn();
 
@@ -186,14 +188,15 @@ describe('warmAfterSweep', () => {
       now: T0,
     });
 
-    // A cold table has nothing that plays: none of the 30 competitions is
-    // stored yet, so no window is known and the whole twenty go to the day
-    // rather than to live boards of competitions that are not stored.
-    expect(result?.day?.fetched).toBe(20);
-    expect(result?.day?.saved).toBe(20);
-    expect(result?.live?.fetched).toBe(0);
+    // Nothing is stored, so the day knows no window at all: the live board keeps
+    // its three, because a table nobody has read yet may be full of matches.
+    expect(result?.day?.fetched).toBe(17);
+    expect(result?.day?.saved).toBe(17);
+    expect(result?.live?.fetched).toBe(3);
+    // Seventeen for the day, three for the live boards: exactly the twenty an
+    // invocation may fetch.
     expect(espn$.calls).toHaveLength(20);
-    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(20);
+    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(17);
   });
 
   it('spends only what the sweep left', async () => {
