@@ -25,6 +25,11 @@ export interface FeedStore {
   touch?(day: string, slugs: string[], at: number): Promise<void>;
   /** The day's budget row: where the live counter stood when it opened. */
   budget?(day: string): Promise<{ liveBase: number; at: number } | null>;
+  /**
+   * What the day has written, in one small query: the day's rows, the live
+   * board's rows and the base the day opened with.
+   */
+  spend?(day: string): Promise<{ dayTotal: number; liveTotal: number; liveBase: number }>;
   /** Opens the day's budget row once; a second caller keeps the first base. */
   openBudget?(day: string, liveBase: number, at: number): Promise<void>;
 }
@@ -65,6 +70,13 @@ export function writesFor(
 
 /** `normal`, `tight` (no discovery) or `throttle` (and a longer day TTL). */
 export function writeGuard(writes: number, target?: number): 'normal' | 'tight' | 'throttle';
+
+/** The day's spend, from the one small query `FeedStore.spend` answers. */
+export function spentNow(spend: {
+  dayTotal?: number;
+  liveTotal?: number;
+  liveBase?: number;
+} | null): number;
 
 export function trimEvent(event: unknown): unknown;
 export function trimScoreboard(json: unknown): unknown[];

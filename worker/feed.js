@@ -66,7 +66,14 @@ export const DAY_TTL_RELAXED_MS = 30 * 60 * 1000;
 export function writesFor(dayLeagues, liveLeagues, liveBase) {
   const total = (leagues) =>
     Object.values(leagues ?? {}).reduce((sum, entry) => sum + (Number(entry?.writes) || 0), 0);
-  return total(dayLeagues) + Math.max(0, total(liveLeagues) - (Number(liveBase) || 0));
+  return spentNow({ dayTotal: total(dayLeagues), liveTotal: total(liveLeagues), liveBase });
+}
+
+/** The same number, from the one small query `FeedStore.spend` answers. */
+export function spentNow(spend) {
+  const dayTotal = Number(spend?.dayTotal) || 0;
+  const live = Math.max(0, (Number(spend?.liveTotal) || 0) - (Number(spend?.liveBase) || 0));
+  return dayTotal + live;
 }
 
 /** `normal`, `tight` (no discovery) or `throttle` (and a longer day TTL). */
@@ -357,6 +364,25 @@ export function d1FeedStore(db, options = {}) {
       const { results } = await db.prepare('SELECT live_base, at FROM feed_budget WHERE day = ?').bind(day).all();
       const row = (results ?? [])[0];
       return row ? { liveBase: row.live_base, at: row.at } : null;
+    },
+
+    /**
+     * What this day has written, in one small query: the rows carry the count,
+     * so asking costs no write. Answers the day's total, the live board's total
+     * and the base the day opened with.
+     */
+    async spend(day) {
+      await ensureTable(db);
+      const { results } = await db
+        .prepare(
+          'SELECT (SELECT COALESCE(SUM(writes), 0) FROM feed_league WHERE day = ?) AS day_total,' +
+            " (SELECT COALESCE(SUM(writes), 0) FROM feed_league WHERE day = 'live') AS live_total," +
+            ' (SELECT live_base FROM feed_budget WHERE day = ?) AS live_base',
+        )
+        .bind(day, day)
+        .all();
+      const row = (results ?? [])[0] ?? {};
+      return { dayTotal: row.day_total ?? 0, liveTotal: row.live_total ?? 0, liveBase: row.live_base ?? 0 };
     },
 
     /** Opens the day's budget row once; a second caller keeps the first base. */
@@ -672,6 +698,18 @@ export async function handleFeed(request, ctx, deps = {}) {
     .sort((a, b) => (known[a]?.at ?? 0) - (known[b]?.at ?? 0));
   const budget = stale.slice(0, deps.maxFetches ?? MAX_FETCHES);
 
+  // The write guard, read from the same rows the warm counts. Past the hard step
+  // the day stops fetching for the client too: without this an open app keeps
+  // writing long after the tick has given up, and the counter only watches.
+  // What is stored still answers — flagged stale, so the screen can say the odds
+  // are old instead of showing them as if they had just been fetched.
+  const counted = day === 'live' || day === feedDayKey(now);
+  let throttled = false;
+  if (budget.length > 0 && counted && typeof store.spend === 'function') {
+    const spend = await store.spend(feedDayKey(now)).catch(() => null);
+    throttled = Boolean(spend) && writeGuard(spentNow(spend)) === 'throttle';
+  }
+
   let leagues = known;
   let at = stored.at ?? 0;
   let writeError = null;
@@ -681,7 +719,7 @@ export async function handleFeed(request, ctx, deps = {}) {
     store.write(day, entries).catch((error) => {
       writeError = String(error?.message ?? error).slice(0, 200);
     });
-  if (budget.length > 0) {
+  if (budget.length > 0 && !throttled) {
     if (cold.length === 0) {
       // Everything asked for is already here: answer now and top up afterwards,
       // so a warm open stays a single fast request.
@@ -712,7 +750,11 @@ export async function handleFeed(request, ctx, deps = {}) {
     leagues: out,
     unchanged,
     missing: asked.filter((slug) => !leagues[slug]),
-    stale: names.length > 0 && now - at > ttl,
+    // `stale` also covers the live board's own TTL (a scoreboard that stopped
+    // changing is not old), so `throttled` is the field that says *why*: the
+    // guard closed the day and this answer came from the cache.
+    stale: throttled || (names.length > 0 && now - at > ttl),
+    ...(throttled ? { throttled: true } : {}),
     ...(writeError ? { writeError } : {}),
     ...(readError ? { readError } : {}),
   });

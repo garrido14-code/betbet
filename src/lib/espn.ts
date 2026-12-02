@@ -256,6 +256,28 @@ interface FeedReply {
   leagues?: Record<string, unknown[]>;
   unchanged?: string[];
   missing?: string[];
+  /** The data is older than the feed's TTL; always true when held back. */
+  stale?: boolean;
+  /** The worker answered from its cache without asking ESPN (write guard). */
+  throttled?: boolean;
+}
+
+/**
+ * When the worker last held the feed back to stay inside the write allowance.
+ *
+ * `stale` is not enough to say it: a live scoreboard that stopped changing is
+ * "stale" by its own TTL and perfectly current. `throttled` is the reason, and
+ * it lapses on its own a few minutes after the last such answer, so the warning
+ * goes away by itself once the guard opens again.
+ */
+let heldBackAt = 0;
+const HELD_BACK_MS = 5 * 60 * 1000;
+
+/** Whether the feed's last answers came from the cache because of the guard. */
+export const feedStale = () => heldBackAt > 0 && Date.now() - heldBackAt < HELD_BACK_MS;
+
+function noteHeldBack(reply: FeedReply) {
+  if (reply.throttled === true) heldBackAt = Date.now();
 }
 
 async function getFeed(params: Record<string, string>, signal?: AbortSignal): Promise<FeedReply> {
@@ -295,6 +317,7 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<Match
   let pending = LEAGUES.map((league) => league.slug);
   try {
     const first = await getFeed({ day: stamp }, signal);
+    noteHeldBack(first);
     out = parseFeed(first);
     // A league with no fixtures today still arrives as an empty list: what counts
     // as answered is the key being there, not a match coming out of it.
@@ -348,6 +371,7 @@ export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise
       },
       signal,
     );
+    noteHeldBack(reply);
     if (typeof reply.at === 'number' && reply.at > liveAt) liveAt = reply.at;
     return parseFeed(reply);
   } catch {

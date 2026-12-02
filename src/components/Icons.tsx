@@ -14,6 +14,13 @@ const base = (props: P) => ({
   ...props,
 });
 
+export const IconChat = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M20 12a8 8 0 0 1-8 8 8.4 8.4 0 0 1-3.2-.6L4 20l1.4-4.1A8 8 0 1 1 20 12Z" />
+    <path d="M8.6 12h.01M12 12h.01M15.4 12h.01" />
+  </svg>
+);
+
 export const IconBall = (props: P) => (
   <svg {...base(props)}>
     <circle cx="12" cy="12" r="9" />

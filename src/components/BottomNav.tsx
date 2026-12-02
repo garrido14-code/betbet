@@ -1,12 +1,13 @@
-import { IconBall, IconLive, IconSlip, IconTrophy, IconUser } from './Icons';
+import { IconBall, IconChat, IconLive, IconSlip, IconTrophy, IconUser } from './Icons';
 
-export type Tab = 'jogos' | 'vivo' | 'bilhete' | 'ranking' | 'conta';
+export type Tab = 'jogos' | 'vivo' | 'bilhete' | 'ranking' | 'sala' | 'conta';
 
 const ITEMS: Array<{ id: Tab; label: string; Icon: typeof IconBall }> = [
   { id: 'jogos', label: 'Jogos', Icon: IconBall },
   { id: 'vivo', label: 'Ao vivo', Icon: IconLive },
   { id: 'bilhete', label: 'Bilhete', Icon: IconSlip },
   { id: 'ranking', label: 'Ranking', Icon: IconTrophy },
+  { id: 'sala', label: 'Sala', Icon: IconChat },
   { id: 'conta', label: 'Conta', Icon: IconUser },
 ];
 

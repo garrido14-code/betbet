@@ -102,6 +102,37 @@ const addAccount = (id, { nickname = null, revision = 0, xp = 0, wins = 0, settl
     )
     .run(id, revision, NOW, nickname, nickname?.toLowerCase() ?? null, xp, wins, settled);
 
+describe('D1 chat messages', () => {
+  it('keeps the newest page, oldest first, and drops what was deleted', async () => {
+    for (const [id, at] of [
+      ['m1', NOW - 3000],
+      ['m2', NOW - 2000],
+      ['m3', NOW - 1000],
+    ]) {
+      await store.chatAdd({ id, accountId: ACCOUNT, nickname: 'ana', body: id, at });
+    }
+
+    const page = await store.chatSince(0, 2);
+    expect(page.map((message) => message.id)).toEqual(['m2', 'm3']);
+    expect(page[0]).toMatchObject({ nickname: 'ana', body: 'm2', at: NOW - 2000 });
+
+    // Only what is newer than the mark: the poll of a quiet room.
+    expect((await store.chatSince(NOW - 2000, 10)).map((message) => message.id)).toEqual(['m3']);
+
+    await store.chatDelete('m3');
+    expect((await store.chatSince(0, 10)).map((message) => message.id)).toEqual(['m1', 'm2']);
+  });
+
+  it('takes an account\'s messages with the account', async () => {
+    addAccount(ACCOUNT, { nickname: 'ana' });
+    await store.chatAdd({ id: 'm1', accountId: ACCOUNT, nickname: 'ana', body: 'olá', at: NOW });
+
+    await store.deleteAccount(ACCOUNT);
+
+    expect(await store.chatSince(0, 10)).toHaveLength(0);
+  });
+});
+
 describe('D1 claimTicket', () => {
   it('claims a closed ticket once and refuses a replay', async () => {
     await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-1', '402')], NOW);

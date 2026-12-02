@@ -164,6 +164,18 @@ describe('trimScoreboard', () => {
 
 
 describe('the write guard', () => {
+  /** An ESPN that answers with nothing, and counts what it was asked. */
+  const espnStub = () => {
+    const calls = [];
+    return {
+      calls,
+      impl: async (url) => {
+        calls.push(String(url));
+        return { ok: true, status: 200, json: async () => ({ events: [] }) };
+      },
+    };
+  };
+
   it('opens at 70% of the day share and tightens at 85%', () => {
     expect(writeGuard(0)).toBe('normal');
     expect(writeGuard(DAILY_WRITE_TARGET * 0.69)).toBe('normal');
@@ -177,6 +189,50 @@ describe('the write guard', () => {
     expect(writesFor({ a: { writes: 3 } }, { l: { writes: 10 } }, 8)).toBe(5);
     // A live counter behind its base (a pruned row) never goes negative.
     expect(writesFor({}, { l: { writes: 3 } }, 10)).toBe(0);
+  });
+
+  it('answers from what it has, flagged stale, once the day has passed the hard step', async () => {
+    const today = feedDayKey(T0);
+    const store = memoryStore();
+    await store.write(today, { 'eng.1': { at: T0 - 30 * 60 * 1000, events: [] } });
+    store.spend = async () => ({ dayTotal: 9000, liveTotal: 0, liveBase: 0 });
+    const espn = espnStub();
+
+    const res = await handleFeed(
+      new Request(`https://betbet.example/api/feed?day=${today}&leagues=eng.1,esp.1`),
+      undefined,
+      { store, fetchImpl: espn.impl, now: T0 },
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    // The reason travels with the answer: the screen can say the odds are old
+    // without having to guess it from `stale` (a quiet live board is stale too).
+    expect(body).toMatchObject({ stale: true, throttled: true });
+    // What was stored still answers, and the one it never had is named missing.
+    expect(body.leagues['eng.1']).toEqual([]);
+    expect(body.missing).toEqual(['esp.1']);
+    // Nothing went to ESPN, so the poll wrote nothing either.
+    expect(espn.calls).toHaveLength(0);
+  });
+
+  it('still fetches for the client while the day is inside its allowance', async () => {
+    const today = feedDayKey(T0);
+    const store = memoryStore();
+    await store.write(today, { 'eng.1': { at: T0 - 30 * 60 * 1000, events: [] } });
+    store.spend = async () => ({ dayTotal: 100, liveTotal: 0, liveBase: 0 });
+    const espn = espnStub();
+
+    const res = await handleFeed(
+      new Request(`https://betbet.example/api/feed?day=${today}&leagues=eng.1,esp.1`),
+      undefined,
+      { store, fetchImpl: espn.impl, now: T0 },
+    );
+    const body = await res.json();
+
+    expect(body.throttled).toBeUndefined();
+    // Both are fetched as usual: one is missing and the other is past its TTL.
+    expect(espn.calls).toHaveLength(2);
   });
 });
 

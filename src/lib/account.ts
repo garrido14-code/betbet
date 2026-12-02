@@ -182,6 +182,15 @@ export function apiGet<T>(path: string): Promise<T> {
   return call<T>(path, { headers: { authorization: `Bearer ${token()}` } });
 }
 
+/** Authenticated POST, for the screens that send a small body and nothing else. */
+export function apiPost<T>(path: string, body: unknown): Promise<T> {
+  return call<T>(path, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token()}` },
+    body: JSON.stringify(body),
+  });
+}
+
 interface SessionBody {
   accountId: string;
   token: string;

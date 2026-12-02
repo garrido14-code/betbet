@@ -2,10 +2,11 @@
  * The ranking screen: where each participant stands and what is left to climb.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useAccount } from '../lib/account';
 import { pts } from '../lib/format';
 import { IconRefresh } from './Icons';
+import { PlayerCard } from './PlayerCard';
 import {
   DIVISIONS,
   divisionOf,
@@ -23,9 +24,23 @@ function DivChip({ xp }: { xp: number }) {
   return <span className={`div-chip div-${division.id}`}>{division.label}</span>;
 }
 
-function Row({ row }: { row: LeaderRow }) {
+function Row({ row, open, onOpen }: { row: LeaderRow; open: boolean; onOpen: () => void }) {
   return (
-    <div className={`rank-row ${row.you ? 'me' : ''}`}>
+    <button
+      type="button"
+      className={`rank-row ${row.you ? 'me' : ''}`}
+      onClick={onOpen}
+      aria-expanded={open}
+      style={{
+        width: '100%',
+        textAlign: 'left',
+        background: 'transparent',
+        border: 0,
+        font: 'inherit',
+        color: 'inherit',
+        cursor: 'pointer',
+      }}
+    >
       <span className="rank-pos">
         {row.rank <= MEDALS.length ? MEDALS[row.rank - 1] : row.rank}
       </span>
@@ -42,7 +57,7 @@ function Row({ row }: { row: LeaderRow }) {
         <b>{pts(row.xp)}</b>
         <small>XP</small>
       </span>
-    </div>
+    </button>
   );
 }
 
@@ -51,6 +66,7 @@ export function Ranking() {
   const [board, setBoard] = useState<Leaderboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [openNick, setOpenNick] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -149,7 +165,14 @@ export function Ranking() {
       {board && board.players.length > 0 && (
         <div className="rank-list">
           {board.players.map((row) => (
-            <Row key={row.nickname} row={row} />
+            <Fragment key={row.nickname}>
+              <Row
+                row={row}
+                open={openNick === row.nickname}
+                onOpen={() => setOpenNick(openNick === row.nickname ? '' : row.nickname)}
+              />
+              {openNick === row.nickname && <PlayerCard nickname={row.nickname} />}
+            </Fragment>
           ))}
         </div>
       )}

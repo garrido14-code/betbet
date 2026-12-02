@@ -49,6 +49,122 @@ async function openAccount(store, balance = 100) {
   return response.json();
 }
 
+describe('a player card', () => {
+  const openBet = {
+    id: 'b-open',
+    type: 'single',
+    legs: [
+      {
+        market: 'home',
+        label: 'Casa',
+        odds: 2,
+        homeName: 'Arsenal',
+        awayName: 'Chelsea',
+        league: 'ING',
+        kickoff: '2026-11-26T20:00:00Z',
+        status: 'pending',
+      },
+    ],
+    odds: 2,
+    stake: 10,
+    potential: 20,
+    placedAt: 5,
+    status: 'pending',
+    payout: 0,
+    settledAt: null,
+    finalScore: null,
+  };
+
+  it('needs a session, and answers 404 for a nickname nobody uses', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+
+    expect((await send(store, 'GET', '/players/ana')).status).toBe(401);
+    expect((await send(store, 'GET', '/players/ninguem', { token: ana.token })).status).toBe(404);
+  });
+
+  it('shows the open and the closed tickets, and never the bank behind them', async () => {
+    const store = memoryStore();
+    await register(store, { nickname: 'ana', payload: bank(228, [openBet, settledBet('won', 20, 40)]) });
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+
+    const body = await (await send(store, 'GET', '/players/ANA', { token: bia.token })).json();
+
+    expect(body.player).toMatchObject({ nickname: 'ana', xp: 0 });
+    expect(body.open).toHaveLength(1);
+    expect(body.open[0]).toMatchObject({ id: 'b-open', status: 'pending', stake: 10, odds: 2 });
+    expect(body.open[0].legs[0]).toMatchObject({ market: 'home', homeName: 'Arsenal' });
+    expect(body.settled).toHaveLength(1);
+    expect(body.settled[0]).toMatchObject({ status: 'won', finalScore: '1-0' });
+    // What belongs to the account stays there: no balance, no backup.
+    expect(body.balance).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('balance');
+  });
+});
+
+describe('the room', () => {
+  it('posts a message and hands it back to everyone', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+
+    const posted = await send(store, 'POST', '/chat', { token: ana.token, body: { text: '  Boa   sorte  ' } });
+    expect(posted.status).toBe(201);
+    expect((await posted.json()).message).toMatchObject({ nickname: 'ana', body: 'Boa sorte' });
+
+    const list = await (await send(store, 'GET', '/chat', { token: bia.token })).json();
+    expect(list.messages).toHaveLength(1);
+    expect(list.messages[0]).toMatchObject({ nickname: 'ana', body: 'Boa sorte' });
+    expect(typeof list.at).toBe('number');
+  });
+
+  it('refuses a message without a session, empty, or past the cap', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+
+    expect((await send(store, 'POST', '/chat', { body: { text: 'oi' } })).status).toBe(401);
+    expect((await send(store, 'POST', '/chat', { token: ana.token, body: { text: '   ' } })).status).toBe(400);
+    expect(
+      (await send(store, 'POST', '/chat', { token: ana.token, body: { text: 'x'.repeat(201) } })).status,
+    ).toBe(400);
+  });
+
+  it('tells an account to slow down after six messages in a minute', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+
+    for (let index = 0; index < 6; index += 1) {
+      expect((await send(store, 'POST', '/chat', { token: ana.token, body: { text: `msg ${index}` } })).status).toBe(
+        201,
+      );
+    }
+    expect((await send(store, 'POST', '/chat', { token: ana.token, body: { text: 'mais uma' } })).status).toBe(429);
+  });
+
+  it('takes a message down with the admin token, and only with it', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    const { message } = await (
+      await send(store, 'POST', '/chat', { token: ana.token, body: { text: 'olá' } })
+    ).json();
+    const admin = (token) =>
+      handleApi(
+        new Request(`https://betbet.test/api/chat/${message.id}`, {
+          method: 'DELETE',
+          headers: token ? { 'x-admin-token': token } : {},
+        }),
+        store,
+        { adminToken: 'segredo' },
+      );
+
+    expect((await admin('')).status).toBe(401);
+    expect((await admin('errado')).status).toBe(401);
+    expect((await admin('segredo')).status).toBe(204);
+    const left = await (await send(store, 'GET', '/chat', { token: ana.token })).json();
+    expect(left.messages).toHaveLength(0);
+  });
+});
+
 describe('registration and login', () => {
   let store;
 

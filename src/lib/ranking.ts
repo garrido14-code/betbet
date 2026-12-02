@@ -62,3 +62,38 @@ export function divisionProgress(xp: number): number {
 }
 
 export const loadLeaderboard = () => apiGet<Leaderboard>('/leaderboard');
+
+/** A leg of someone else's ticket, as the card shows it. */
+export interface PublicLeg {
+  market: string;
+  label: string;
+  odds: number;
+  homeName: string;
+  awayName: string;
+  league: string;
+  kickoff: string;
+  status: string;
+}
+
+/** A bet of someone else's card: the picks, never the bank behind them. */
+export interface PublicBet {
+  id: string;
+  type: 'single' | 'multiple';
+  stake: number;
+  odds: number;
+  status: 'pending' | 'won' | 'lost' | 'void';
+  payout: number;
+  finalScore: string | null;
+  settledAt: number | null;
+  legs: PublicLeg[];
+}
+
+export interface PlayerCard {
+  player: Pick<LeaderRow, 'nickname' | 'name' | 'xp' | 'wins' | 'settled'>;
+  settled: PublicBet[];
+  open: PublicBet[];
+}
+
+/** One player's card, opened from a row of the ranking. */
+export const loadPlayer = (nickname: string) =>
+  apiGet<PlayerCard>(`/players/${encodeURIComponent(nickname)}`);

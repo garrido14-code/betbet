@@ -7,12 +7,13 @@ import { IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
 import { MatchSheet } from './components/MatchSheet';
 import { Ranking } from './components/Ranking';
+import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, buildMarkets, hasMarket, marketLabel } from './lib/espn';
+import { LEAGUES, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -131,7 +132,7 @@ export default function App() {
   /** The confirmation step before a bet is accepted with unconfirmed odds. */
   const [askOdds, setAskOdds] = useState(false);
   /** The odds on screen come from a feed the server has not confirmed. */
-  const oddsUnconfirmed = feedState(resultsAt, heartbeatFailed, clock) === 'unconfirmed';
+  const oddsUnconfirmed = feedState(resultsAt, heartbeatFailed, clock) === 'unconfirmed' || feedStale();
   const [pull, setPull] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const pullStart = useRef<number | null>(null);
@@ -1147,6 +1148,8 @@ export default function App() {
         )}
 
         {tab === 'ranking' && <Ranking />}
+
+        {tab === 'sala' && <Chat />}
 
         {tab === 'conta' && (
           <Account

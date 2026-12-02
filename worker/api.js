@@ -126,7 +126,14 @@ const PIN_CODE = /^[0-9]{4,6}$/;
 const RATE = {
   register: { limit: 10, windowMs: 60 * 60 * 1000 },
   login: { limit: 20, windowMs: 10 * 60 * 1000 },
+  chat: { limit: 30, windowMs: 60 * 1000 },
 };
+
+/** The room's one control: how long a message may be, and how many poll a page. */
+const CHAT_MAX = 200;
+const CHAT_PAGE = 60;
+/** Messages one account may post in a minute, before the room tells it to slow down. */
+const CHAT_PER_MINUTE = 6;
 
 /**
  * PBKDF2 cost for the PIN. Deliberately modest: a hosted Worker has a tight CPU
@@ -439,6 +446,137 @@ async function leaderboard(request, store, origin) {
   );
 }
 
+/**
+ * A player's bets, as someone else may read them.
+ *
+ * The card is the league's: the profile, the open tickets and the closed ones.
+ * The balance, the backup and every device detail stay with their owner — this
+ * is a table of results, not a bank statement, and the response is trimmed
+ * before it leaves the server.
+ */
+function publicBets(payload) {
+  let wallet = null;
+  try {
+    wallet = JSON.parse(payload)?.wallet ?? null;
+  } catch {
+    wallet = null;
+  }
+  const bets = Array.isArray(wallet?.bets) ? wallet.bets.filter((bet) => bet && typeof bet === 'object') : [];
+  const row = (bet) => ({
+    id: String(bet.id ?? ''),
+    type: bet.type === 'multiple' ? 'multiple' : 'single',
+    stake: Number(bet.stake) || 0,
+    odds: Number(bet.odds) || 0,
+    status: ['pending', 'won', 'lost', 'void'].includes(bet.status) ? bet.status : 'pending',
+    payout: Number(bet.payout) || 0,
+    finalScore: typeof bet.finalScore === 'string' ? bet.finalScore : null,
+    settledAt: Number(bet.settledAt) || null,
+    legs: (Array.isArray(bet.legs) ? bet.legs : [])
+      .filter((leg) => leg && typeof leg === 'object')
+      .slice(0, 12)
+      .map((leg) => ({
+        market: String(leg.market ?? ''),
+        label: String(leg.label ?? ''),
+        odds: Number(leg.odds) || 0,
+        homeName: String(leg.homeName ?? ''),
+        awayName: String(leg.awayName ?? ''),
+        league: String(leg.league ?? ''),
+        kickoff: String(leg.kickoff ?? ''),
+        status: ['pending', 'won', 'lost', 'void'].includes(leg.status) ? leg.status : 'pending',
+      })),
+  });
+  const latest = (a, b) => (Number(b?.settledAt) || 0) - (Number(a?.settledAt) || 0);
+  const earliest = (a, b) => (Number(a?.placedAt) || 0) - (Number(b?.placedAt) || 0);
+  return {
+    settled: bets
+      .filter((bet) => bet.status !== 'pending')
+      .sort(latest)
+      .slice(0, 20)
+      .map(row),
+    open: bets
+      .filter((bet) => bet.status === 'pending')
+      .sort(earliest)
+      .slice(0, 20)
+      .map(row),
+  };
+}
+
+/** Another player's card. Any signed-in player may open one. */
+async function playerCard(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  let key = '';
+  try {
+    key = decodeURIComponent(new URL(request.url).pathname.replace(/^\/api\/players\//, '')).trim().toLowerCase();
+  } catch {
+    key = '';
+  }
+  if (!NICKNAME.test(key)) return respond(400, { error: 'Nickname inválido' }, origin);
+
+  const player = await store.playerByNickname(key);
+  if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
+  return respond(200, { player: playerOf(player), ...publicBets(player.payload) }, origin);
+}
+
+/** The last messages of the room, oldest first, and the moment of this answer. */
+async function chatMessages(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  const since = Number(new URL(request.url).searchParams.get('since') ?? 0) || 0;
+  return respond(200, { messages: await store.chatSince(since, CHAT_PAGE), at: Date.now() }, origin);
+}
+
+/** One message in the room: trimmed, capped, and never faster than six a minute. */
+async function postChat(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  const blocked = await throttled(request, store, origin, 'chat');
+  if (blocked) return blocked;
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
+  const text =
+    typeof body.value?.text === 'string' ? body.value.text.replace(/\s+/g, ' ').trim() : '';
+  if (text.length === 0) return respond(400, { error: 'Escreve uma mensagem' }, origin);
+  if (text.length > CHAT_MAX) return respond(400, { error: `Máximo ${CHAT_MAX} caracteres` }, origin);
+
+  const now = Date.now();
+  const state = await store.bumpAttempt(`chat:${account.id}`, 60 * 1000, now);
+  if (state.count > CHAT_PER_MINUTE) {
+    const retryAfter = Math.max(1, Math.ceil((state.expiresAt - now) / 1000));
+    return respond(
+      429,
+      { error: 'Devagar: demasiadas mensagens seguidas.' },
+      origin,
+      { 'retry-after': String(retryAfter) },
+    );
+  }
+
+  const message = {
+    id: crypto.randomUUID(),
+    accountId: account.id,
+    nickname: account.nickname ?? '',
+    body: text,
+    at: now,
+  };
+  await store.chatAdd(message);
+  return respond(
+    201,
+    { message: { id: message.id, nickname: message.nickname, body: message.body, at: message.at } },
+    origin,
+  );
+}
+
+/** Takes one message down. The admin token is the same the sweep uses. */
+async function deleteChat(request, store, origin, options) {
+  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  const id = new URL(request.url).pathname.replace(/^\/api\/chat\//, '');
+  if (!id) return respond(400, { error: 'Falta o id' }, origin);
+  await store.chatDelete(id);
+  return respond(204, undefined, origin);
+}
+
 async function pull(request, store, origin) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
@@ -727,6 +865,10 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'POST' && path === '/register') return register(request, store, origin);
   if (method === 'POST' && path === '/login') return login(request, store, origin);
   if (method === 'GET' && path === '/leaderboard') return leaderboard(request, store, origin);
+  if (method === 'GET' && path.startsWith('/players/')) return playerCard(request, store, origin);
+  if (method === 'GET' && path === '/chat') return chatMessages(request, store, origin);
+  if (method === 'POST' && path === '/chat') return postChat(request, store, origin);
+  if (method === 'DELETE' && path.startsWith('/chat/')) return deleteChat(request, store, origin, options);
   if (method === 'GET' && path === '/sync') return pull(request, store, origin);
   if (method === 'PUT' && path === '/sync') return push(request, store, origin, options);
   if (method === 'GET' && path === '/settlements') return settlements(request, store, origin, options);
@@ -751,6 +893,7 @@ export function memoryStore() {
     const legs = new Map();
     const scored = new Map();
     const pushSubs = new Map();
+    const chat = new Map();
     let sweepState = null;
   let confirmedAt = null;
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
@@ -827,6 +970,20 @@ export function memoryStore() {
       for (const [key, leg] of legs) if (leg.accountId === id) legs.delete(key);
       for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
       for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
+      for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
+    },
+    async chatAdd({ id, accountId, nickname, body, at }) {
+      chat.set(id, { id, accountId, nickname, body, at });
+    },
+    async chatSince(since, limit) {
+      return [...chat.values()]
+        .filter((message) => message.at > (Number(since) || 0))
+        .sort((a, b) => a.at - b.at)
+        .slice(-Math.max(1, Number(limit) || CHAT_PAGE))
+        .map(({ id, nickname, body, at }) => ({ id, nickname, body, at }));
+    },
+    async chatDelete(id) {
+      chat.delete(id);
     },
     async savePushSub(accountId, sub, now) {
       pushSubs.set(sub.endpoint, { ...sub, accountId, createdAt: now });
@@ -951,6 +1108,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
+  'CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, nickname TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (at)',
 ];
 
 /** Columns added after accounts existed, so a deployed database keeps its rows. */
@@ -1142,8 +1301,29 @@ export function d1Store(db) {
         db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM chat_messages WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
       ]);
+    },
+    async chatAdd({ id, accountId, nickname, body, at }) {
+      await ensure();
+      await db
+        .prepare('INSERT INTO chat_messages (id, account_id, nickname, body, at) VALUES (?, ?, ?, ?, ?)')
+        .bind(id, accountId, nickname, body, at)
+        .run();
+    },
+    async chatSince(since, limit) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT id, nickname, body, at FROM chat_messages WHERE at > ? ORDER BY at DESC LIMIT ?')
+        .bind(Number(since) || 0, Math.max(1, Number(limit) || CHAT_PAGE))
+        .all();
+      // Newest page first from SQL, oldest first for the screen.
+      return (rows?.results ?? []).slice().reverse();
+    },
+    async chatDelete(id) {
+      await ensure();
+      await db.prepare('DELETE FROM chat_messages WHERE id = ?').bind(id).run();
     },
     async savePushSub(accountId, sub, now) {
       await ensure();

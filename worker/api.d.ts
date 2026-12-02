@@ -17,6 +17,45 @@ export interface SyncAccount {
   settled: number;
 }
 
+/** One message of the room, as every signed-in player may read it. */
+export interface ChatMessage {
+  id: string;
+  nickname: string;
+  body: string;
+  at: number;
+}
+
+/** A leg of someone else's ticket: the pick, never the balance behind it. */
+export interface PublicLeg {
+  market: string;
+  label: string;
+  odds: number;
+  homeName: string;
+  awayName: string;
+  league: string;
+  kickoff: string;
+  status: string;
+}
+
+export interface PublicBet {
+  id: string;
+  type: 'single' | 'multiple';
+  stake: number;
+  odds: number;
+  status: 'pending' | 'won' | 'lost' | 'void';
+  payout: number;
+  finalScore: string | null;
+  settledAt: number | null;
+  legs: PublicLeg[];
+}
+
+/** Another player's card: their profile, their open tickets, their closed ones. */
+export interface PlayerCard {
+  player: Player;
+  settled: PublicBet[];
+  open: PublicBet[];
+}
+
 /** The public profile a register/login returns. */
 export interface Player {
   name: string;
@@ -82,6 +121,10 @@ export interface SyncStore {
   leaderboard(limit: number): Promise<SyncAccount[]>;
   playerCount(): Promise<number>;
   bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
+  chatAdd(row: { id: string; accountId: string; nickname: string; body: string; at: number }): Promise<void>;
+  /** The last `limit` messages after `since`, oldest first. */
+  chatSince(since: number, limit: number): Promise<ChatMessage[]>;
+  chatDelete(id: string): Promise<void>;
   deleteAccount(id: string): Promise<void>;
   setLegFingerprint(id: string, fingerprint: string): Promise<void>;
   addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;

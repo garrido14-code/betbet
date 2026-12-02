@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LEAGUES, fetchDay } from './espn';
+import { LEAGUES, feedStale, fetchDay } from './espn';
 
 /**
  * A Worker that answers with everything it has stored for the day, up to the
  * `budget` competitions one invocation may fetch. An ESPN URL is a failure: the
  * whole point of the feed is that the browser never talks to ESPN.
  */
-function endpoint(budget = 20, options: { stalls?: boolean } = {}) {
+function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean } = {}) {
   const calls: string[] = [];
   const stored = new Set<string>();
   const impl = async (input: RequestInfo | URL) => {
@@ -20,7 +20,14 @@ function endpoint(budget = 20, options: { stalls?: boolean } = {}) {
     for (const slug of stored) if (!asked || asked.includes(slug)) leagues[slug] = [];
     return {
       ok: true,
-      json: async () => ({ day: params.get('day'), at: 1, leagues, missing: [], unchanged: [] }),
+      json: async () => ({
+        day: params.get('day'),
+        at: 1,
+        leagues,
+        missing: [],
+        unchanged: [],
+        ...(options.throttled ? { stale: true, throttled: true } : {}),
+      }),
     } as unknown as Response;
   };
   return { calls, stored, impl };
@@ -28,6 +35,19 @@ function endpoint(budget = 20, options: { stalls?: boolean } = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('the worker holding the feed back', () => {
+  it('remembers why the answer came from the cache', async () => {
+    const feed = endpoint(20, { throttled: true });
+    vi.stubGlobal('fetch', feed.impl);
+
+    expect(feedStale()).toBe(false);
+    await fetchDay('20261201');
+
+    // The app can now say the odds are old instead of showing them as fresh.
+    expect(feedStale()).toBe(true);
+  });
 });
 
 describe('fetchDay', () => {
