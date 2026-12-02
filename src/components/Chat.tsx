@@ -8,7 +8,15 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useAccount } from '../lib/account';
-import { CHAT_MAX, loadChat, mergeMessages, nextSince, sendChat, type ChatMessage } from '../lib/chat';
+import {
+  CHAT_KEEP,
+  CHAT_MAX,
+  loadChat,
+  mergeMessages,
+  nextSince,
+  sendChat,
+  type ChatMessage,
+} from '../lib/chat';
 import { timeOfDay } from '../lib/format';
 import { IconRefresh } from './Icons';
 
@@ -29,6 +37,8 @@ export function Chat() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  // Null until this device posts: the room's depth only comes back with a post.
+  const [total, setTotal] = useState<number | null>(null);
   const since = useRef(0);
   const list = useRef<HTMLDivElement | null>(null);
   const follow = useRef(true);
@@ -88,6 +98,7 @@ export function Chat() {
     try {
       const reply = await sendChat(body);
       keep([reply.message]);
+      setTotal(reply.total);
       since.current = nextSince(since.current, [reply.message]);
       setText('');
       follow.current = true;
@@ -110,6 +121,11 @@ export function Chat() {
         <p className="muted" style={{ marginTop: 6 }}>
           Uma conversa para todos os participantes da liga. As mensagens ficam no servidor; o
           administrador pode apagar uma que não devia estar aqui.
+        </p>
+        <p className="muted" style={{ marginTop: 8, fontSize: 12 }}>
+          <b style={{ color: 'var(--lime)' }}>{total ?? CHAT_KEEP}</b>
+          {total === null ? ' mensagens no máximo' : ` de ${CHAT_KEEP} mensagens`} · as mais antigas
+          são apagadas
         </p>
       </section>
 

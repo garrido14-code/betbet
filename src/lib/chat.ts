@@ -18,10 +18,14 @@ export interface ChatMessage {
 /** Same cap as the server, so the input stops before the request is refused. */
 export const CHAT_MAX = 200;
 
+/** The rolling window the server trims to: keep it in step with `CHAT_KEEP`. */
+export const CHAT_KEEP = 200;
+
 export const loadChat = (since = 0) =>
   apiGet<{ messages: ChatMessage[]; at: number }>(`/chat${since > 0 ? `?since=${since}` : ''}`);
 
-export const sendChat = (text: string) => apiPost<{ message: ChatMessage }>('/chat', { text });
+export const sendChat = (text: string) =>
+  apiPost<{ message: ChatMessage; total: number }>('/chat', { text });
 
 /**
  * The mark for the next poll.
