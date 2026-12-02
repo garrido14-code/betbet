@@ -28,6 +28,55 @@ const LIVE_TTL_MS = 25 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 
 /**
+ * A day's share of the monthly write allowance, and the two points where the
+ * warm gives something up to stay inside it.
+ *
+ * The month allows 100 000 row writes; spread over the 30.4 days of an average
+ * month that is 3 289 a day, and 3 200 is the number the guard plans around. At
+ * 70% it stops the discovery attempts, which are two writes a tick; at 85% it
+ * also stretches the day's TTL to thirty minutes, which is where the rest of
+ * the bill comes from. Degrading beats failing: a warm that answers with odds a
+ * few minutes older is a better app than one whose writes D1 refuses.
+ *
+ * The count is exact and costs nothing: every row of `feed_league` carries how
+ * many times it was written, so the day adds its own rows and the live board's
+ * rows written since the day began. That includes the writes of the client's
+ * polls, which is the half of the bill a per-tick counter would have missed.
+ */
+export const DAILY_WRITE_TARGET = 3200;
+const WRITE_SOFT = 0.7;
+const WRITE_HARD = 0.85;
+
+/**
+ * The day's TTL once the guard has tightened it: fewer refetches, older odds.
+ *
+ * Thirty, and not fifteen: at fifteen the day still closed at 3 370 writes
+ * with the odds of the busiest days (a `saved` of 8 in every tick), which is
+ * 102 448 a month against the 100 000 allowed. Thirty closes it at 3 226 (98
+ * 070 a month) and still only applies after 85% of the day has been spent, so
+ * the odds on screen are the ten-minute ones for most of the day — and the
+ * client's own poll keeps refreshing what it shows either way.
+ */
+export const DAY_TTL_RELAXED_MS = 30 * 60 * 1000;
+
+/**
+ * Rows written for one day: the day's rows count themselves, and the live board
+ * counts only what it wrote since the day opened (`liveBase`).
+ */
+export function writesFor(dayLeagues, liveLeagues, liveBase) {
+  const total = (leagues) =>
+    Object.values(leagues ?? {}).reduce((sum, entry) => sum + (Number(entry?.writes) || 0), 0);
+  return total(dayLeagues) + Math.max(0, total(liveLeagues) - (Number(liveBase) || 0));
+}
+
+/** `normal`, `tight` (no discovery) or `throttle` (and a longer day TTL). */
+export function writeGuard(writes, target = DAILY_WRITE_TARGET) {
+  if (Number(writes) >= target * WRITE_HARD) return 'throttle';
+  if (Number(writes) >= target * WRITE_SOFT) return 'tight';
+  return 'normal';
+}
+
+/**
  * The window in which a scoreboard can still be moving: from half an hour
  * before kick-off (a board due to start is worth having warm) to a little past
  * the 150 minutes the referee waits for a final score. Kick-off times never
@@ -190,7 +239,7 @@ let schemaReady = null;
 const ensureTable = (db) =>
   (schemaReady ??= db
     .prepare(
-      'CREATE TABLE IF NOT EXISTS feed_league (day TEXT NOT NULL, slug TEXT NOT NULL, at INTEGER NOT NULL, tried INTEGER NOT NULL DEFAULT 0, events TEXT NOT NULL, PRIMARY KEY (day, slug))',
+      'CREATE TABLE IF NOT EXISTS feed_league (day TEXT NOT NULL, slug TEXT NOT NULL, at INTEGER NOT NULL, tried INTEGER NOT NULL DEFAULT 0, writes INTEGER NOT NULL DEFAULT 0, events TEXT NOT NULL, PRIMARY KEY (day, slug))',
     )
     .run()
     // A table from before attempts were tracked keeps its rows: the column is
@@ -199,6 +248,22 @@ const ensureTable = (db) =>
     .then(() =>
       db
         .prepare('ALTER TABLE feed_league ADD COLUMN tried INTEGER NOT NULL DEFAULT 0')
+        .run()
+        .catch(() => undefined),
+    )
+    // Every row counts how many times it was written. That is what lets the day
+    // report what it spent without paying a write to record the number.
+    .then(() =>
+      db
+        .prepare('ALTER TABLE feed_league ADD COLUMN writes INTEGER NOT NULL DEFAULT 0')
+        .run()
+        .catch(() => undefined),
+    )
+    // One row a day: where the live board's counter stood when the day opened,
+    // so its share of the bill can be told apart from yesterday's.
+    .then(() =>
+      db
+        .prepare('CREATE TABLE IF NOT EXISTS feed_budget (day TEXT PRIMARY KEY, live_base INTEGER NOT NULL, at INTEGER NOT NULL)')
         .run()
         .catch(() => undefined),
     )
@@ -212,12 +277,20 @@ export function d1FeedStore(db, options = {}) {
   return {
     async read(day) {
       await ensureTable(db);
-      const { results } = await db.prepare('SELECT slug, at, tried, events FROM feed_league WHERE day = ?').bind(day).all();
+      const { results } = await db
+        .prepare('SELECT slug, at, tried, writes, events FROM feed_league WHERE day = ?')
+        .bind(day)
+        .all();
       const leagues = {};
       let at = 0;
       for (const row of results ?? []) {
         try {
-          leagues[row.slug] = { at: row.at, tried: row.tried ?? 0, events: JSON.parse(row.events) };
+          leagues[row.slug] = {
+            at: row.at,
+            tried: row.tried ?? 0,
+            writes: row.writes ?? 0,
+            events: JSON.parse(row.events),
+          };
           at = Math.max(at, row.at);
         } catch {
           /* a half-written row is a league we fetch again */
@@ -233,8 +306,9 @@ export function d1FeedStore(db, options = {}) {
       const statements = slugs.map((slug) =>
         db
           .prepare(
-            'INSERT INTO feed_league (day, slug, at, events) VALUES (?, ?, ?, ?)' +
-              ' ON CONFLICT(day, slug) DO UPDATE SET at = excluded.at, events = excluded.events, tried = excluded.at' +
+            'INSERT INTO feed_league (day, slug, at, events, writes) VALUES (?, ?, ?, ?, 1)' +
+              ' ON CONFLICT(day, slug) DO UPDATE SET at = excluded.at, events = excluded.events, tried = excluded.at,' +
+              ' writes = feed_league.writes + 1' +
               ' WHERE excluded.at >= feed_league.at',
           )
           .bind(day, slug, entries[slug].at, JSON.stringify(entries[slug].events)),
@@ -268,9 +342,30 @@ export function d1FeedStore(db, options = {}) {
       await ensureTable(db);
       await db.batch(
         list.map((slug) =>
-          db.prepare('UPDATE feed_league SET tried = ? WHERE day = ? AND slug = ?').bind(at, day, slug),
+          db
+            .prepare('UPDATE feed_league SET tried = ?, writes = feed_league.writes + 1 WHERE day = ? AND slug = ?')
+            .bind(at, day, slug),
         ),
       );
+    },
+    /**
+     * What this day has already written, and where the live counter stood when
+     * it opened. `null` means the day is new: the caller opens it once.
+     */
+    async budget(day) {
+      await ensureTable(db);
+      const { results } = await db.prepare('SELECT live_base, at FROM feed_budget WHERE day = ?').bind(day).all();
+      const row = (results ?? [])[0];
+      return row ? { liveBase: row.live_base, at: row.at } : null;
+    },
+
+    /** Opens the day's budget row once; a second caller keeps the first base. */
+    async openBudget(day, liveBase, at) {
+      await ensureTable(db);
+      await db
+        .prepare('INSERT OR IGNORE INTO feed_budget (day, live_base, at) VALUES (?, ?, ?)')
+        .bind(day, liveBase, at)
+        .run();
     },
   };
 }
@@ -367,7 +462,10 @@ export async function warmFeed(store, options = {}) {
     }
   }
 
-  const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
+  // The guard may stretch the day's TTL when the day is writing too much: the
+  // caller hands the longer one in, and nothing else changes shape.
+  const ttl =
+    day === 'live' ? LIVE_TTL_MS : Number(options.ttlMs) > 0 ? Number(options.ttlMs) : DAY_TTL_MS;
   // The caller may name the competitions whose match is in its live window, and
   // they go before the merely stale ones: a rotation over the whole day leaves
   // a goal being scored now waiting behind boards whose last match ended hours
@@ -412,7 +510,10 @@ export async function warmFeed(store, options = {}) {
     // against a monthly allowance of 100 000 — and handing the freed slots back
     // to the plays would only refresh them faster, which is where the rest of
     // the write bill comes from.
-    const attempts = Math.min(reserve, DAY_DISCOVER_FETCHES, Math.max(0, max - chosen.length));
+    // The guard takes the discovery attempts away first: two writes a tick is
+    // the cheapest thing the day can give up without touching the odds on screen.
+    const attempts =
+      options.discovery === false ? 0 : Math.min(reserve, DAY_DISCOVER_FETCHES, Math.max(0, max - chosen.length));
     budget = [...chosen, ...empty.slice(0, attempts)];
   }
   if (budget.length === 0) {
@@ -436,8 +537,10 @@ export async function warmFeed(store, options = {}) {
   // never rewrites, so without it the same four filled the discovery share
   // every tick and the other 193 were never looked at again. The rest of the
   // day is ordered by content and its rows move on their own.
+  let touched = 0;
   if (typeof store.touch === 'function') {
     const attempted = day === 'live' ? budget : budget.filter((slug) => rank(slug) === 2);
+    touched = attempted.length;
     await store.touch(day, attempted, now).catch(() => undefined);
   }
   const merged = { ...known, ...updated };
@@ -445,6 +548,9 @@ export async function warmFeed(store, options = {}) {
     day,
     fetched: budget.length,
     saved: Object.keys(updated).length,
+    // Attempts recorded as a row write (the discovery slice for a day, every
+    // fetch for the live board): the other half of what this pass spent.
+    attempted: touched,
     failed: failed.length,
     // The first failure says what the rest are: usually the same connection
     // error repeated, or ESPN refusing one competition.

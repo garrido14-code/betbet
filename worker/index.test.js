@@ -30,9 +30,18 @@ function fakeStore() {
 function feedStore() {
   const days = new Map();
   const reads = [];
+  /** The guard's one row a day: where the live counter stood when it opened. */
+  const state = { budget: null };
   return {
     days,
     reads,
+    state,
+    async budget(day) {
+      return state.budget;
+    },
+    async openBudget(day, liveBase, at) {
+      if (!state.budget) state.budget = { liveBase, at };
+    },
     async read(day) {
       reads.push(day);
       const rows = days.get(day) ?? {};
@@ -59,6 +68,69 @@ function espn() {
     },
   };
 }
+
+describe('the day write guard', () => {
+  const kickoff = (id) => ({
+    id,
+    date: new Date(T0 + 240 * MINUTE).toISOString(),
+    status: { type: { state: 'pre' } },
+  });
+
+  it('stops the discovery attempts once the day has written 70% of its share', async () => {
+    const store = feedStore();
+    const espn$ = espn();
+    const rows = {};
+    for (let i = 0; i < 20; i += 1) {
+      rows[`play.${i}`] = { at: T0 - 20 * MINUTE, tried: 0, writes: 0, events: [kickoff(`p${i}`)] };
+    }
+    // Eight empties, so the quarter of twenty is five held back, not four.
+    for (let i = 0; i < 8; i += 1) rows[`empty.${i}`] = { at: T0 - 20 * MINUTE, tried: 0, writes: 0, events: [] };
+    // 2 300 of the day's 3 200 is past the first step.
+    rows['play.0'].writes = 2300;
+    store.days.set('20261202', rows);
+
+    const result = await warmBothDays(store, {
+      fetchImpl: espn$.impl,
+      leagues: Object.keys(rows),
+      day: '20261202',
+      now: T0,
+    });
+
+    expect(result.budget).toEqual({ writes: 2300, mode: 'tight' });
+    // Twenty fetches, five held back for discovery: the fifteen plays still go,
+    // and not one attempt is recorded.
+    expect(result.day.fetched).toBe(15);
+    expect(result.day.attempted).toBe(0);
+  });
+
+  it('stretches the day TTL once the day has written 85% of its share', async () => {
+    // Twenty minutes old: past the usual ten, short of the relaxed thirty, so
+    // this only stays unfetched if the guard really moved the TTL.
+    const board = { at: T0 - 20 * MINUTE, tried: 0, writes: 0, events: [kickoff('m1')] };
+    const run = async (writes) => {
+      const store = feedStore();
+      store.days.set('20261202', { 'eng.1': { ...board, writes } });
+      const espn$ = espn();
+      const result = await warmBothDays(store, {
+        fetchImpl: espn$.impl,
+        leagues: ['eng.1'],
+        day: '20261202',
+        now: T0,
+      });
+      return { result, calls: espn$.calls.length };
+    };
+
+    // The same board without the guard's count is fetched as usual.
+    const normal = await run(0);
+    expect(normal.result.budget.mode).toBe('normal');
+    expect(normal.result.day.fetched).toBe(1);
+
+    const throttled = await run(2800);
+    expect(throttled.result.budget.mode).toBe('throttle');
+    expect(throttled.result.day.fetched).toBe(0);
+    expect(throttled.calls).toBe(0);
+  });
+});
 
 describe('warmBothDays', () => {
   it('fills the day, then the live boards of the competitions that play', async () => {

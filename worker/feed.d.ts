@@ -5,6 +5,8 @@ export interface FeedEntry {
   at: number;
   /** When this competition was last asked, even if the answer was unchanged. */
   tried?: number;
+  /** How many times this row was written; the day's write bill is their sum. */
+  writes?: number;
   events: unknown[];
 }
 
@@ -21,6 +23,10 @@ export interface FeedStore {
    * Optional: a store without it keeps the old ordering by staleness.
    */
   touch?(day: string, slugs: string[], at: number): Promise<void>;
+  /** The day's budget row: where the live counter stood when it opened. */
+  budget?(day: string): Promise<{ liveBase: number; at: number } | null>;
+  /** Opens the day's budget row once; a second caller keeps the first base. */
+  openBudget?(day: string, liveBase: number, at: number): Promise<void>;
 }
 
 export interface FeedDeps {
@@ -33,6 +39,10 @@ export interface FeedDeps {
   priority?: string[];
   /** A day the caller already read, reused instead of reading it again. */
   snapshot?: { at: number; leagues: Record<string, FeedEntry> } | null;
+  /** The day's TTL once the write guard has tightened it; defaults to ten minutes. */
+  ttlMs?: number;
+  /** `false` takes the discovery attempts away (the guard's first step). */
+  discovery?: boolean;
 }
 
 export interface FeedContext {
@@ -41,6 +51,20 @@ export interface FeedContext {
 
 export const MAX_FETCHES: number;
 export const MAX_LEAGUES: number;
+/** A day's share of the monthly write allowance (100 000 over 30.4 days). */
+export const DAILY_WRITE_TARGET: number;
+/** The day's TTL once the guard has tightened it. */
+export const DAY_TTL_RELAXED_MS: number;
+
+/** Rows written for a day: its own rows, plus the live board's since it opened. */
+export function writesFor(
+  dayLeagues: Record<string, FeedEntry> | null | undefined,
+  liveLeagues: Record<string, FeedEntry> | null | undefined,
+  liveBase: number | undefined,
+): number;
+
+/** `normal`, `tight` (no discovery) or `throttle` (and a longer day TTL). */
+export function writeGuard(writes: number, target?: number): 'normal' | 'tight' | 'throttle';
 
 export function trimEvent(event: unknown): unknown;
 export function trimScoreboard(json: unknown): unknown[];
@@ -59,6 +83,8 @@ export interface WarmResult {
   fetched: number;
   /** Competitions that changed and were stored. */
   saved: number;
+  /** Attempts recorded as a row write: the discovery slice, or every live fetch. */
+  attempted: number;
   /** Scoreboards that did not answer (each of them is retried next tick). */
   failed: number;
   /** The first failure, when there was one. */

@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { parseEvent } from '../src/lib/espn';
 import { LEAGUES } from '../src/lib/leagues';
-import { MAX_FETCHES, MAX_PARALLEL, d1FeedStore, feedDayKey, handleFeed, trimScoreboard, warmFeed } from './feed.js';
+import {
+  DAILY_WRITE_TARGET,
+  MAX_FETCHES,
+  MAX_PARALLEL,
+  d1FeedStore,
+  feedDayKey,
+  handleFeed,
+  trimScoreboard,
+  warmFeed,
+  writeGuard,
+  writesFor,
+} from './feed.js';
 import { FEED_LEAGUES } from './leagues.js';
 
 const LEAGUE = { slug: 'eng.1', name: 'Premier League', abbr: 'ING' };
@@ -152,6 +163,23 @@ describe('trimScoreboard', () => {
 });
 
 
+describe('the write guard', () => {
+  it('opens at 70% of the day share and tightens at 85%', () => {
+    expect(writeGuard(0)).toBe('normal');
+    expect(writeGuard(DAILY_WRITE_TARGET * 0.69)).toBe('normal');
+    expect(writeGuard(DAILY_WRITE_TARGET * 0.7)).toBe('tight');
+    expect(writeGuard(DAILY_WRITE_TARGET * 0.85)).toBe('throttle');
+    // A target the caller passes in moves both points with it.
+    expect(writeGuard(70, 100)).toBe('tight');
+  });
+
+  it('counts the live board only from where the day opened', () => {
+    expect(writesFor({ a: { writes: 3 } }, { l: { writes: 10 } }, 8)).toBe(5);
+    // A live counter behind its base (a pruned row) never goes negative.
+    expect(writesFor({}, { l: { writes: 3 } }, 10)).toBe(0);
+  });
+});
+
 describe('d1FeedStore', () => {
   /** D1's statements over a Map, including the `at` guard on an upsert. */
   function fakeDb() {
@@ -162,27 +190,35 @@ describe('d1FeedStore', () => {
       prepare: null,
       batch: null,
     };
+    const budgets = new Map();
+    db.budgets = budgets;
     const apply = (statement) => {
+      if (statement.sql.startsWith('INSERT OR IGNORE INTO feed_budget')) {
+        const [day, liveBase, at] = statement.args;
+        if (!budgets.has(day)) budgets.set(day, { day, live_base: liveBase, at });
+        return { success: true };
+      }
       if (statement.sql.startsWith('UPDATE feed_league')) {
         const [at, day, slug] = statement.args;
         const key = `${day}|${slug}`;
         const row = rows.get(key);
-        if (row) rows.set(key, { ...row, tried: at });
+        if (row) rows.set(key, { ...row, tried: at, writes: (row.writes ?? 0) + 1 });
         return { success: true };
       }
       const [day, slug, at, events] = statement.args;
       const key = `${day}|${slug}`;
       const previous = rows.get(key);
       // A fresh row takes the column default; an update records the attempt too.
-      if (!previous) rows.set(key, { day, slug, at, tried: 0, events });
-      else if (at >= previous.at) rows.set(key, { day, slug, at, tried: at, events });
+      // Every write of a row counts itself, which is the day's write bill.
+      if (!previous) rows.set(key, { day, slug, at, tried: 0, writes: 1, events });
+      else if (at >= previous.at) rows.set(key, { day, slug, at, tried: at, writes: (previous.writes ?? 0) + 1, events });
       return { success: true };
     };
     db.prepare = (sql) => {
         const statement = {
           sql,
           args: [],
-          writes: sql.startsWith('INSERT INTO feed_league'),
+          writes: sql.startsWith('INSERT INTO feed_league') || sql.startsWith('INSERT OR IGNORE INTO feed_budget'),
           bind(...args) {
             statement.args = args;
             return statement;
@@ -192,6 +228,11 @@ describe('d1FeedStore', () => {
             return statement.writes ? apply(statement) : { success: true };
           },
           async all() {
+            if (sql.includes('feed_budget')) {
+              const [day] = statement.args;
+              const row = budgets.get(day);
+              return { results: row ? [row] : [] };
+            }
             const [day, ...rest] = statement.args;
             const results = [...rows.values()].filter((row) => (rest.length > 0 ? row.day === day && rest.includes(row.slug) : row.day === day));
             return { results };
@@ -239,6 +280,30 @@ describe('d1FeedStore', () => {
 
   it('answers nothing for a day it never stored', async () => {
     expect(await d1FeedStore(fakeDb()).read('20261201')).toEqual({ at: 0, leagues: {} });
+  });
+
+  it('counts every write a row takes, so the day can report what it spent', async () => {
+    const store = d1FeedStore(fakeDb());
+
+    await store.write(DAY, { 'eng.1': { at: T0, events: [] } });
+    await store.write(DAY, { 'eng.1': { at: T0 + 1, events: [] } });
+    await store.touch(DAY, ['eng.1'], T0 + 2);
+
+    const { leagues } = await store.read(DAY);
+    // A brand-new row, its rewrite and the attempt: three rows written, and no
+    // extra statement spent recording the number.
+    expect(leagues['eng.1'].writes).toBe(3);
+    expect(writesFor(leagues, {}, 0)).toBe(3);
+  });
+
+  it('keeps one budget row a day, and a second open does not reset it', async () => {
+    const store = d1FeedStore(fakeDb());
+
+    expect(await store.budget(DAY)).toBe(null);
+    await store.openBudget(DAY, 40, T0);
+    await store.openBudget(DAY, 90, T0 + 1);
+
+    expect(await store.budget(DAY)).toEqual({ liveBase: 40, at: T0 });
   });
 
   it('does not pay for a delete on every write', async () => {

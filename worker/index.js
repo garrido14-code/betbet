@@ -6,7 +6,17 @@
  */
 import { d1Store, handleApi, sweep } from './api.js';
 import { FEED_LEAGUES } from './leagues.js';
-import { MAX_FETCHES, d1FeedStore, feedDayKey, handleFeed, playingOf, warmFeed } from './feed.js';
+import {
+  DAY_TTL_RELAXED_MS,
+  MAX_FETCHES,
+  d1FeedStore,
+  feedDayKey,
+  handleFeed,
+  playingOf,
+  warmFeed,
+  writeGuard,
+  writesFor,
+} from './feed.js';
 import { pushConfigFromEnv } from './push.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
@@ -144,6 +154,21 @@ export async function warmBothDays(store, options = {}) {
   const reserved = Math.max(0, Math.min(options.liveFetches ?? LIVE_WARM, budget));
   const pinned = options.liveFetches !== undefined || options.dayFetches !== undefined;
   const now = typeof options.now === 'function' ? options.now() : (options.now ?? Date.now());
+  const dayKey = options.day ?? feedDayKey(now);
+
+  // What today has already written, read from the rows themselves: the day's
+  // rows carry their own write counts, and the live board's count is what it
+  // wrote since the day opened. Reading the live board here also saves the live
+  // warm a read of its own.
+  let liveSnapshot = null;
+  let budgetRow = null;
+  try {
+    [liveSnapshot, budgetRow] = await Promise.all([store.read('live'), store.budget?.(dayKey) ?? null]);
+  } catch {
+    liveSnapshot = null;
+    budgetRow = null;
+  }
+  const liveBase = writesFor({}, liveSnapshot?.leagues, 0);
 
   // The live window is read from the day *before* anything is fetched, so the
   // split is decided once. Warming the day first and topping it up afterwards
@@ -152,10 +177,16 @@ export async function warmBothDays(store, options = {}) {
   // just fetched instead of moving down the table.
   let snapshot = null;
   try {
-    snapshot = await store.read(options.day ?? feedDayKey());
+    snapshot = await store.read(dayKey);
   } catch {
     snapshot = null;
   }
+  // The day's share of the bill is its own rows plus the live board's writes
+  // since the day opened, which is what makes the count exact without a write.
+  // A failed read must not silence the warm: without a count the guard stays
+  // open, which is the old behaviour.
+  const dayWrites = liveSnapshot ? writesFor(snapshot?.leagues, liveSnapshot.leagues, budgetRow?.liveBase) : 0;
+  const mode = writeGuard(dayWrites);
   const known = snapshot ? Object.keys(snapshot.leagues ?? {}).length : 0;
   const playing = snapshot ? playingOf(snapshot.leagues, now) : [];
 
@@ -169,19 +200,34 @@ export async function warmBothDays(store, options = {}) {
   const dayFetches = Math.max(0, options.dayFetches ?? budget - liveFetches);
 
   // The snapshot above is the day this pass would read anyway: handing it over
-  // keeps the tick at one D1 read for the day.
-  const day = await warmFeed(store, { ...options, snapshot, maxFetches: dayFetches }).catch(() => null);
+  // keeps the tick at one D1 read for the day. The live board is the other one,
+  // and the guard's count is what it buys.
+  const day = await warmFeed(store, {
+    ...options,
+    snapshot,
+    maxFetches: dayFetches,
+    discovery: mode === 'normal',
+    ttlMs: mode === 'throttle' ? DAY_TTL_RELAXED_MS : undefined,
+  }).catch(() => null);
   const busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
   const live = await warmFeed(store, {
     ...options,
     day: 'live',
+    // The guard already read the live board: the warm reuses it instead of
+    // paying a second read of the same rows in the same tick.
+    snapshot: liveSnapshot ?? undefined,
     leagues: busy.length > 0 ? busy : FEED_LEAGUES,
     // The scoreboards a live tick can actually change: the day it just warmed
     // knows the kick-offs, so this costs no fetch of its own.
     priority: Array.isArray(day?.playing) ? day.playing : playing,
     maxFetches: liveFetches,
   }).catch(() => null);
-  return { day: day ?? null, live: live ?? null };
+  // Opening the day's budget row is the guard's only write: one a day, and it
+  // records where the live counter stood so its writes can be told apart.
+  if (!budgetRow && liveSnapshot && typeof store.openBudget === 'function') {
+    await store.openBudget(dayKey, liveBase, now).catch(() => undefined);
+  }
+  return { day: day ?? null, live: live ?? null, budget: { writes: dayWrites, mode } };
 }
 
 /**
