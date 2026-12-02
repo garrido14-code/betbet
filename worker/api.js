@@ -528,12 +528,22 @@ async function playerCard(request, store, origin) {
   return respond(200, { player: playerOf(player), ...publicBets(player.payload) }, origin);
 }
 
-/** The last messages of the room, oldest first, and the moment of this answer. */
+/**
+ * The last messages of the room, oldest first, and the moment of this answer.
+ *
+ * `count=1` also reports how deep the room is. It is optional on purpose:
+ * counting walks the whole window, and the room is polled every few seconds by
+ * everyone with it open — so the client asks for the depth now and then, not on
+ * every poll. Without the flag `total` is null.
+ */
 async function chatMessages(request, store, origin) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
-  const since = Number(new URL(request.url).searchParams.get('since') ?? 0) || 0;
-  return respond(200, { messages: await store.chatSince(since, CHAT_PAGE), at: Date.now() }, origin);
+  const params = new URL(request.url).searchParams;
+  const since = Number(params.get('since') ?? 0) || 0;
+  const messages = await store.chatSince(since, CHAT_PAGE);
+  const total = params.get('count') === '1' ? await store.chatCount() : null;
+  return respond(200, { messages, total, at: Date.now() }, origin);
 }
 
 /** One message in the room: trimmed, capped, and never faster than six a minute. */

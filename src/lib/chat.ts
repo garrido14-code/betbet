@@ -21,8 +21,22 @@ export const CHAT_MAX = 200;
 /** The rolling window the server trims to: keep it in step with `CHAT_KEEP`. */
 export const CHAT_KEEP = 200;
 
-export const loadChat = (since = 0) =>
-  apiGet<{ messages: ChatMessage[]; at: number }>(`/chat${since > 0 ? `?since=${since}` : ''}`);
+/**
+ * One poll of the room.
+ *
+ * `count` asks for how deep the room is, which costs the server a walk of the
+ * whole window — so the screen asks now and then rather than on every poll, and
+ * `total` comes back null when it did not ask.
+ */
+export const loadChat = (since = 0, count = false) => {
+  const query = new URLSearchParams();
+  if (since > 0) query.set('since', String(since));
+  if (count) query.set('count', '1');
+  const search = query.toString();
+  return apiGet<{ messages: ChatMessage[]; total: number | null; at: number }>(
+    `/chat${search ? `?${search}` : ''}`,
+  );
+};
 
 export const sendChat = (text: string) =>
   apiPost<{ message: ChatMessage; total: number }>('/chat', { text });

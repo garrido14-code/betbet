@@ -120,6 +120,19 @@ describe('the room', () => {
     expect(typeof list.at).toBe('number');
   });
 
+  it('reports the depth only when asked, so an ordinary poll stays cheap', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    await send(store, 'POST', '/chat', { token: ana.token, body: { text: 'uma' } });
+
+    const quiet = await (await send(store, 'GET', '/chat', { token: ana.token })).json();
+    expect(quiet.total).toBeNull();
+    expect(quiet.messages).toHaveLength(1);
+
+    const counted = await (await send(store, 'GET', '/chat?count=1', { token: ana.token })).json();
+    expect(counted.total).toBe(1);
+  });
+
   it('trims the room when a message pushes it past the window', async () => {
     const store = memoryStore();
     const ana = await openAccount(store);

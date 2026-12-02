@@ -22,6 +22,8 @@ import { IconRefresh } from './Icons';
 
 const POLL_MS = 6000;
 const KEEP = 60;
+/** Ask for the room's depth about once a minute, not on every poll. */
+const COUNT_EVERY = 10;
 /** How close to the end the reader must be for new messages to follow. */
 const FOLLOW_PX = 80;
 
@@ -37,9 +39,11 @@ export function Chat() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
-  // Null until this device posts: the room's depth only comes back with a post.
+  // The room's depth: it comes with the first poll, with every post, and then
+  // about once a minute, so it follows what other people write.
   const [total, setTotal] = useState<number | null>(null);
   const since = useRef(0);
+  const polls = useRef(0);
   const list = useRef<HTMLDivElement | null>(null);
   const follow = useRef(true);
   const mine = session?.player.nickname ?? '';
@@ -48,18 +52,24 @@ export function Chat() {
     setMessages((current) => mergeMessages(current, incoming, KEEP));
   }, []);
 
-  const load = useCallback(async () => {
-    try {
-      const body = await loadChat(since.current);
-      keep(body.messages);
-      since.current = nextSince(since.current, body.messages);
-      setError('');
-    } catch {
-      setError('Sem ligação à sala.');
-    } finally {
-      setLoading(false);
-    }
-  }, [keep]);
+  const load = useCallback(
+    async (fresh = false) => {
+      const count = fresh || polls.current % COUNT_EVERY === 0;
+      polls.current += 1;
+      try {
+        const body = await loadChat(since.current, count);
+        keep(body.messages);
+        since.current = nextSince(since.current, body.messages);
+        if (body.total !== null) setTotal(body.total);
+        setError('');
+      } catch {
+        setError('Sem ligação à sala.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [keep],
+  );
 
   useEffect(() => {
     void load();
@@ -114,7 +124,7 @@ export function Chat() {
       <section className="hero" style={{ marginTop: 4 }}>
         <div className="hero__top">
           <span className="kicker">SALA DA LIGA</span>
-          <button type="button" className="kicker__btn" onClick={() => void load()}>
+          <button type="button" className="kicker__btn" onClick={() => void load(true)}>
             <IconRefresh /> ATUALIZAR
           </button>
         </div>
