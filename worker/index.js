@@ -72,6 +72,11 @@ const SCHEDULER_GROUPS = 4;
  * odds and kick-off changes the app bets on, with a ten-minute TTL. The client
  * also refreshes the leagues it shows on every poll, so the warm is a head
  * start, not the only path to a moving score.
+ *
+ * Those three are a ceiling, not a quota: a window with fewer competitions
+ * leaves fetches the live board cannot use, and they go back to the day. At
+ * 09:00 on 2 December one competition was on the pitch, so two of the three
+ * were better spent on the day's 23 matches with odds to move.
  */
 export const LIVE_WARM = 3;
 
@@ -133,17 +138,45 @@ export async function warmBothDays(store, options = {}) {
   // The day and the live board share one invocation's budget, so the two
   // together never ask for more scoreboards than the runtime lets them fetch.
   const budget = Math.max(0, Number(options.budget ?? MAX_FETCHES) || 0);
-  const liveFetches = Math.max(0, Math.min(options.liveFetches ?? LIVE_WARM, budget));
-  const dayFetches = Math.max(0, options.dayFetches ?? budget - liveFetches);
-  const day = await warmFeed(store, { ...options, maxFetches: dayFetches }).catch(() => null);
-  const busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
+  const reserved = Math.max(0, Math.min(options.liveFetches ?? LIVE_WARM, budget));
+  const dayFetches = Math.max(0, options.dayFetches ?? budget - reserved);
+  let day = await warmFeed(store, { ...options, maxFetches: dayFetches }).catch(() => null);
+  let playing = Array.isArray(day?.playing) ? day.playing : [];
+  let busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
+
+  // A live competition has one scoreboard moving, so a window with fewer
+  // competitions than the reservation leaves fetches the live board cannot use,
+  // and they go back to the day: on 2 December at 09:00 only one league was
+  // on the pitch, and the other two were worth more on the day's 23 matches
+  // with odds to move. A caller that pinned the split keeps it, and a cold day
+  // (nothing stored yet) keeps its reservation: it knows no window yet.
+  const pinned = options.liveFetches !== undefined || options.dayFetches !== undefined;
+  const known = Number(day?.leagues) || 0;
+  const liveFetches = pinned || known === 0 ? reserved : Math.min(reserved, playing.length);
+  const spare = reserved - liveFetches;
+  if (spare > 0) {
+    const more = await warmFeed(store, { ...options, maxFetches: spare }).catch(() => null);
+    if (more) {
+      day = day
+        ? {
+            ...more,
+            fetched: day.fetched + more.fetched,
+            saved: day.saved + more.saved,
+            failed: day.failed + more.failed,
+          }
+        : more;
+      playing = Array.isArray(more.playing) ? more.playing : playing;
+      busy = Array.isArray(more.busy) ? more.busy : busy;
+    }
+  }
+
   const live = await warmFeed(store, {
     ...options,
     day: 'live',
     leagues: busy.length > 0 ? busy : FEED_LEAGUES,
     // The scoreboards a live tick can actually change: the day it just warmed
     // knows the kick-offs, so this costs no fetch of its own.
-    priority: Array.isArray(day?.playing) ? day.playing : [],
+    priority: playing,
     maxFetches: liveFetches,
   }).catch(() => null);
   return { day: day ?? null, live: live ?? null };

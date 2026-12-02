@@ -124,6 +124,49 @@ describe('warmBothDays', () => {
     expect(live[0]).toContain('/eng.1/scoreboard');
   });
 
+  it('hands the live reserve its window does not need back to the day', async () => {
+    const store = feedStore();
+    const at = (minutes) => new Date(T0 + minutes * MINUTE).toISOString();
+    const event = (id, minutes, state) => ({ id, date: at(minutes), status: { type: { state } } });
+    const leagues = Array.from({ length: 25 }, (_, index) => `liga.${index + 1}`);
+    const rows = {};
+    for (const slug of leagues) rows[slug] = { at: T0 - 120 * MINUTE, events: [event(slug, 240, 'pre')] };
+    // One competition is on the pitch, so one live scoreboard is enough.
+    rows['eng.1'] = { at: T0 - 120 * MINUTE, events: [event('live', -20, 'in')] };
+    await store.write('20261202', rows);
+
+    const calls = [];
+    const impl = async (url) => {
+      const href = String(url);
+      calls.push(href);
+      const slug = href.match(/soccer\/([^/]+)\/scoreboard/)[1];
+      // Every answer differs by the request count, so a pass stores its rows and
+      // the next pass moves on to the next stalest competitions.
+      const events = rows[slug].events.map((row) => ({
+        ...row,
+        status: { ...row.status, displayClock: String(calls.length) },
+      }));
+      return { ok: true, status: 200, json: async () => ({ events }) };
+    };
+
+    const result = await warmBothDays(store, {
+      fetchImpl: impl,
+      day: '20261202',
+      leagues: [...leagues, 'eng.1'],
+      budget: 10,
+      now: T0,
+    });
+
+    // Seven for the day, one for the one live competition, and the two the
+    // window did not need go back to the day: nine and one in one budget.
+    expect(result?.day?.fetched).toBe(9);
+    expect(result?.live?.fetched).toBe(1);
+    expect(result?.day?.playing).toEqual(['eng.1']);
+    expect(result?.live?.playing).toEqual(['eng.1']);
+    expect(calls.filter((url) => url.includes('dates='))).toHaveLength(9);
+    expect(calls.filter((url) => !url.includes('dates='))).toHaveLength(1);
+  });
+
   it('does nothing without a store', async () => {
     expect(await warmBothDays(null)).toBeNull();
   });
@@ -133,7 +176,7 @@ describe('warmAfterSweep', () => {
   // The whole table is cold: thirty competitions nothing has stored yet.
   const cold = Array.from({ length: 30 }, (_, index) => `lg.${index}`);
 
-  it('gives a quiet sweep whole budget to the day, minus the live reservation', async () => {
+  it('gives a quiet sweep the whole budget to the day after a cold first fill', async () => {
     const store = feedStore();
     const espn$ = espn();
 
@@ -143,13 +186,14 @@ describe('warmAfterSweep', () => {
       now: T0,
     });
 
-    expect(result?.day?.fetched).toBe(17);
-    expect(result?.day?.saved).toBe(17);
-    expect(result?.live?.fetched).toBe(3);
-    // Seventeen for the day, three for the live boards: exactly the twenty an
-    // invocation may fetch, so no scoreboard is refused for going over.
+    // A cold table has nothing that plays: none of the 30 competitions is
+    // stored yet, so no window is known and the whole twenty go to the day
+    // rather than to live boards of competitions that are not stored.
+    expect(result?.day?.fetched).toBe(20);
+    expect(result?.day?.saved).toBe(20);
+    expect(result?.live?.fetched).toBe(0);
     expect(espn$.calls).toHaveLength(20);
-    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(17);
+    expect(espn$.calls.filter((url) => url.includes('dates='))).toHaveLength(20);
   });
 
   it('spends only what the sweep left', async () => {
