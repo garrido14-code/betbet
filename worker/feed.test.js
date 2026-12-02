@@ -563,11 +563,36 @@ describe('warmFeed', () => {
 
     const result = await warmFeed(store, { day: DAY, leagues: slugs, fetchImpl: espn.impl, now: T0, maxFetches: 4 });
 
-    // Every empty board fetched is an attempt recorded, and the quarter is both
-    // the floor and the ceiling: one of four here, four of seventeen in the
-    // tick's real budget.
+    // Every empty board fetched is an attempt recorded: one of four here, and
+    // never more than two in a tick's real budget.
     expect(result.fetched).toBe(1);
     expect(espn.calls).toHaveLength(1);
+  });
+
+  it('spends two of the quarter it holds for discovery and leaves the rest idle', async () => {
+    const store = memoryStore();
+    const play = Array.from({ length: 20 }, (_, i) => `play.${i + 1}`);
+    const empty = Array.from({ length: 8 }, (_, i) => `empty.${i + 1}`);
+    const rows = {};
+    for (const slug of play) rows[slug] = { at: T0 - 120 * 60 * 1000, events: board(slug).events };
+    for (const slug of empty) rows[slug] = { at: T0 - 120 * 60 * 1000, events: [] };
+    await store.write(DAY, rows);
+    const espn = counter();
+
+    const result = await warmFeed(store, {
+      day: DAY,
+      leagues: [...play, ...empty],
+      fetchImpl: espn.impl,
+      now: T0,
+      maxFetches: 17,
+    });
+
+    // Seventeen is the day's budget in the tick: four are held for discovery,
+    // two are spent, and the other two stay idle instead of going to the plays.
+    const dated = espn.calls.filter((url) => url.includes('dates='));
+    expect(result.fetched).toBe(15);
+    expect(dated.filter((url) => url.includes('play.'))).toHaveLength(13);
+    expect(dated.filter((url) => url.includes('empty.'))).toHaveLength(2);
   });
 
   it('costs nothing once the day is warm', async () => {

@@ -130,8 +130,8 @@ export async function sweepIfDue(store, trigger, options = {}) {
  * and a failure in either never stops the other.
  *
  * The day spends on the competitions that play it before the ones it has cached
- * as empty, and keeps a quarter of its fetches for those empties: without that
- * slice a fixture ESPN publishes after the first warm would never be found.
+ * as empty, and keeps two of its fetches for those empties: without that slice
+ * a fixture ESPN publishes after the first warm would never be found.
  */
 export async function warmBothDays(store, options = {}) {
   if (!store) return null;

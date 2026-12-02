@@ -38,10 +38,22 @@ const KICKOFF_SOON_MS = 30 * 60 * 1000;
 const IN_PLAY_MS = 150 * 60 * 1000;
 
 /**
- * The share of a day's budget that re-reads competitions already cached as
- * empty. Without it a table of 220 competitions where 23 play would spend every
+ * How many of the slots the day holds back for discovery it actually spends.
+ * Without the slice a table of 220 competitions where 23 play would spend every
  * fetch on those 23 and never notice a fixture ESPN publishes later; with it,
  * the empties are walked again in a few hours instead of never.
+ *
+ * Every empty board fetched is an attempt recorded (a write), so this is the
+ * one number in the day that sits directly on the D1 bill: two a tick is 576
+ * writes a day for the whole rotation, and still walks the 197 empties of a
+ * full table in about eight hours. The rest of the slice stays idle rather than
+ * going back to the plays, whose refresh rate is what the bill follows.
+ */
+const DAY_DISCOVER_FETCHES = 2;
+
+/**
+ * The share of a day's budget held back from the competitions that play, so
+ * discovery is never crowded out by a busier day.
  */
 const DAY_DISCOVER_SHARE = 0.25;
 
@@ -387,23 +399,21 @@ export async function warmFeed(store, options = {}) {
   if (day === 'live' || max === 0) {
     budget = due.slice(0, max);
   } else {
-    // A quarter of the day is spent on the competitions cached as empty, so a
+    // A quarter of the day is held back from the competitions that play, so a
     // fixture published after the first warm is still found; the rest goes to
     // the ones that play. A brand-new day has no empty rows yet, so it fills as
     // fast as before.
     const real = due.filter((slug) => rank(slug) !== 2);
     const empty = due.filter((slug) => rank(slug) === 2);
-    // Only what there is to discover: a cold day has no empty rows yet, and
-    // holding a quarter back from it would only fill the table slower.
     const reserve = Math.min(empty.length, Math.floor(max * DAY_DISCOVER_SHARE));
     const chosen = real.slice(0, Math.max(0, max - reserve));
-    // The slice is a ceiling too, not only a floor: each empty board fetched is
-    // one attempt recorded (a write), and on a quiet day the old rule spent the
-    // whole budget on them — seventeen writes a tick, 3 650 a day against a
-    // monthly allowance of 100 000. Four a tick walks the 197 empties of a
-    // 220-competition table in about four hours, which is what the slice was
-    // for in the first place.
-    budget = [...chosen, ...empty.slice(0, Math.min(reserve, Math.max(0, max - chosen.length)))];
+    // Only two of the held-back slots are spent. On a quiet day the old rule
+    // spent the whole budget on them — seventeen writes a tick, 3 650 a day
+    // against a monthly allowance of 100 000 — and handing the freed slots back
+    // to the plays would only refresh them faster, which is where the rest of
+    // the write bill comes from.
+    const attempts = Math.min(reserve, DAY_DISCOVER_FETCHES, Math.max(0, max - chosen.length));
+    budget = [...chosen, ...empty.slice(0, attempts)];
   }
   if (budget.length === 0) {
     return {
