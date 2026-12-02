@@ -39,7 +39,7 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
   const live = match.state === 'in';
   const post = match.state === 'post';
   const hasAny = mk.home !== null || mk.over25 !== null;
-  const closed = (market: MarketKey) => post || mk[market] === null;
+  const closed = (market: MarketKey) => post || !mk.accepting || mk[market] === null;
 
   return (
     <article
@@ -74,6 +74,8 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
       </div>
 
       {live && mk.probs && <ProbBar probs={mk.probs} />}
+
+      {!mk.accepting && !post && <p className="odds-unco">{mk.closedReason}.</p>}
 
       {unconfirmed && !post && <p className="odds-unco">{UNCONFIRMED_ODDS_TAG}</p>}
 

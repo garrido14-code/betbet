@@ -10,7 +10,7 @@ function match(): Match {
     league: 'eng.1',
     leagueName: 'Premier League',
     leagueAbbr: 'ING',
-    kickoff: '2026-11-24T20:00:00Z',
+    kickoff: '2030-06-01T20:00:00Z',
     day: '2026-11-24',
     state: 'pre',
     minute: 0,

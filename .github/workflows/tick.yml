@@ -4,7 +4,9 @@ name: Tick
 # `triggers`), so this workflow is the scheduler: it pings /api/tick and is also
 # the alarm. A run fails when the feed has not confirmed results for more than
 # 20 minutes, so a silent stop reaches the inbox without anyone opening the app.
-# It then sweeps anyway, so a late run heals.
+# It then sweeps anyway, so a late run heals. The same ping also fills the
+# day's feed with the spare subrequest budget, so the first visitor of the
+# day finds a warm table instead of paying seven requests for it.
 #
 # The workflow can only warn about the feed while GitHub keeps running it, so it
 # also talks to an external dead-man's switch (healthchecks.io): a "start" ping

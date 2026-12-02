@@ -44,6 +44,10 @@ export interface PublicBet {
   odds: number;
   status: 'pending' | 'won' | 'lost' | 'void';
   payout: number;
+  /** What the referee paid this ticket; null while it is open or never closed. */
+  xp: number | null;
+  /** When the app recorded the bet, in ms, or null when the backup lacks it. */
+  placedAt: number | null;
   finalScore: string | null;
   settledAt: number | null;
   legs: PublicLeg[];
@@ -141,6 +145,13 @@ export interface SyncStore {
   ): Promise<{ status: string; realKickoff: number | null; indexedAt: number }[]>;
   /** True only for the caller that claims the ticket: no open leg and not claimed before. */
   claimTicket(accountId: string, betId: string, now: number): Promise<boolean>;
+  /** Records what a claimed ticket actually paid, so the card can show it. */
+  setClaimScore(accountId: string, betId: string, xp: number): Promise<void>;
+  claimScores(accountId: string): Promise<Map<string, number>>;
+  /** When the one-off score repair last ran, or null if it never did. */
+  markRepair(at: number): Promise<void>;
+  lastRepair(): Promise<number | null>;
+  accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
   pendingLegsFor(
     league: string,

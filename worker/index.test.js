@@ -23,6 +23,15 @@ function fakeStore() {
       return [];
     },
     async pruneLegs() {},
+    async lastRepair() {
+      return state.repair;
+    },
+    async markRepair(at) {
+      state.repair = at;
+    },
+    async accountsWithPayload() {
+      return [];
+    },
   };
 }
 

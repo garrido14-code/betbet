@@ -13,7 +13,7 @@ import {
   writeGuard,
   writesFor,
 } from './feed.js';
-import { FEED_LEAGUES } from './leagues.js';
+import { FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
 
 const LEAGUE = { slug: 'eng.1', name: 'Premier League', abbr: 'ING' };
 const DAY = '20261124';
@@ -403,6 +403,10 @@ describe('warmFeed', () => {
 
   it('lists the same competitions as the app', () => {
     expect(FEED_LEAGUES).toEqual(LEAGUES.map((league) => league.slug));
+  });
+
+  it('names the slug behind every league code a bet leg may carry', () => {
+    expect(LEAGUE_SLUGS).toEqual(Object.fromEntries(LEAGUES.map((league) => [league.abbr, league.slug])));
   });
 
   it('knows the day the app opens on', () => {

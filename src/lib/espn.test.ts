@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LEAGUES, feedStale, fetchDay } from './espn';
+import type { Match } from './types';
+import { LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay } from './espn';
 
 /**
  * A Worker that answers with everything it has stored for the day, up to the
@@ -35,6 +36,59 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+function fixture(overrides: Partial<Match> = {}): Match {
+  const team = (abbr: string) => ({ name: abbr, short: abbr, abbr, logo: null, score: null, form: null, id: abbr });
+  return {
+    id: 'm1',
+    league: 'eng.1',
+    leagueName: 'Premier League',
+    leagueAbbr: 'ING',
+    kickoff: '2030-06-01T20:00:00Z',
+    day: '2030-06-01',
+    state: 'pre',
+    minute: 0,
+    clockText: '',
+    detail: '',
+    home: team('ARS'),
+    away: team('CHE'),
+    venue: null,
+    raw: { home: 2, draw: 3.4, away: 3.8, totalLine: 2.5, over: 1.9, under: 1.95, provider: 'test' },
+    ...overrides,
+  };
+}
+
+describe('the betting window', () => {
+  const KICKOFF = Date.parse('2030-06-01T20:00:00Z');
+
+  it('takes bets up to kick-off', () => {
+    const mk = buildMarkets(fixture(), KICKOFF - 1000);
+    expect(bettingOpen(fixture(), KICKOFF - 1000)).toBe(true);
+    expect(mk.accepting).toBe(true);
+    expect(mk.home).not.toBeNull();
+  });
+
+  it('shuts at kick-off even when the feed still calls the match upcoming', () => {
+    const mk = buildMarkets(fixture(), KICKOFF + 1000);
+    expect(mk.accepting).toBe(false);
+    expect(mk.closedReason).toBe('Jogo já começou');
+  });
+
+  it('keeps the live prices for an early cash-out but takes no new bets', () => {
+    const base = fixture();
+    const live: Match = {
+      ...base,
+      state: 'in',
+      minute: 55,
+      home: { ...base.home, score: 1 },
+      away: { ...base.away, score: 0 },
+    };
+    const mk = buildMarkets(live, KICKOFF + 55 * 60_000);
+    expect(mk.accepting).toBe(false);
+    expect(mk.closedReason).toBe('Jogo já começou');
+    expect(mk.home).not.toBeNull();
+  });
 });
 
 describe('the worker holding the feed back', () => {

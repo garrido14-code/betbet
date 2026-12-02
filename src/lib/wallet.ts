@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { buildMarkets, marketGroupLabel } from './espn';
+import { bettingOpen, buildMarkets, marketGroupLabel } from './espn';
 import type { Match, MarketKey } from './types';
 
 const KEY = 'betbet.wallet.v1';
@@ -237,6 +237,11 @@ export function placeBets(
   const now = Date.now();
   const unconfirmed = options.unconfirmedOdds || undefined;
   if (picks.length === 0) return { ok: false, error: 'Bilhete vazio', total: 0, combined: 0 };
+  // The ticket window shuts at kick-off, checked again here so a slip left open
+  // across the start of a match cannot be confirmed.
+  if (picks.some((p) => !bettingOpen(p.match))) {
+    return { ok: false, error: 'Um dos jogos já começou — remove essa seleção', total: 0, combined: 0 };
+  }
   if (picks.some((p) => p.stake <= 0 || !isFinite(p.stake))) {
     return { ok: false, error: 'Define um valor por aposta', total: 0, combined: 0 };
   }

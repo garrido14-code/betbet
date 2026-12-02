@@ -18,7 +18,7 @@ function match(id = '401'): Match {
     league: 'por.1',
     leagueName: 'Liga Portugal',
     leagueAbbr: 'POR',
-    kickoff: '2026-11-25T20:00:00.000Z',
+    kickoff: '2030-06-01T20:00:00.000Z',
     day: '2026-11-25',
     state: 'pre',
     minute: 0,

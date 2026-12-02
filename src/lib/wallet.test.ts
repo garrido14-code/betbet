@@ -25,7 +25,7 @@ function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
     league: 'eng.1',
     leagueName: 'Premier League',
     leagueAbbr: 'ING',
-    kickoff: '2026-11-24T20:00:00Z',
+    kickoff: '2030-06-01T20:00:00Z',
     day: '2026-11-24',
     state: 'pre',
     minute: 0,
@@ -116,6 +116,24 @@ describe('placeBets', () => {
     const result = placeBets('multiple', [pick(match), pick(match, 10, 'away')]);
     expect(result.ok).toBe(false);
     expect(result.error).toBe('Seleções do mesmo jogo não podem combinar');
+  });
+
+  it('refuses a pick on a match that has already kicked off', () => {
+    const started = makeMatch('m1', { kickoff: '2020-02-01T20:00:00Z' });
+    const result = placeBets('single', [pick(started, 10)]);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/já começou/);
+    expect(getWallet().bets).toHaveLength(0);
+    expect(getWallet().balance).toBe(START_BALANCE);
+  });
+
+  it('refuses a multiple with any leg that has already started', () => {
+    const result = placeBets('multiple', [
+      pick(makeMatch('m1')),
+      pick(makeMatch('m2', { kickoff: '2020-02-01T20:00:00Z' })),
+    ]);
+    expect(result.ok).toBe(false);
+    expect(getWallet().bets).toHaveLength(0);
   });
 
   it('rejects a stake above the balance', () => {
@@ -281,13 +299,13 @@ describe('awaitingResult', () => {
   it('flags a bet whose match should already be over', () => {
     placeBets('single', [pick(makeMatch('m1'), 10)]);
     const bet = getWallet().bets[0];
-    expect(awaitingResult(bet, Date.parse('2026-11-24T23:30:00Z'))).toBe(true);
+    expect(awaitingResult(bet, Date.parse('2030-06-01T23:30:00Z'))).toBe(true);
   });
 
   it('does not flag a bet that kicked off recently', () => {
     placeBets('single', [pick(makeMatch('m1'), 10)]);
     const bet = getWallet().bets[0];
-    expect(awaitingResult(bet, Date.parse('2026-11-24T20:30:00Z'))).toBe(false);
+    expect(awaitingResult(bet, Date.parse('2030-06-01T20:30:00Z'))).toBe(false);
   });
 
   it('does not flag a settled bet', () => {

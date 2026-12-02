@@ -67,6 +67,11 @@ export interface MarketSet extends Record<MarketKey, number | null> {
   totalLine: number | null;
   closed: boolean;
   closedReason: string | null;
+  /**
+   * Whether the app still takes new bets on these prices. Betting closes at
+   * kick-off; the prices themselves stay usable (a live cash-out needs them).
+   */
+  accepting: boolean;
   /** Edge (fraction) on markets where a real quote exists and the model is independent. */
   value: Partial<Record<MarketKey, number>>;
 }

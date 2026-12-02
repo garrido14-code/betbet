@@ -5,6 +5,19 @@ import { fetchLeagueDay, LEAGUES, parseEvent } from '../src/lib/espn';
 import { placeBets, resetWallet, settleMatches, walletSnapshot } from '../src/lib/wallet';
 
 /**
+ * The same fixture as it looked before kick-off. These tests are about what the
+ * referee settles, and the app only takes a bet before a match starts.
+ */
+const beforeKickoff = (match) => ({
+  ...match,
+  state: 'pre',
+  postponed: false,
+  kickoff: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  home: { ...match.home, score: null },
+  away: { ...match.away, score: null },
+});
+
+/**
  * A real ESPN scoreboard, saved verbatim from
  * https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard?dates=20261127
  * on 2026-12-01. Both readers of that payload are pinned here: the Worker's
@@ -117,7 +130,7 @@ describe('ESPN postponed fixtures', () => {
   it('does not settle a bet on a postponed match', () => {
     const match = parseEvent(eventOf(postponedFixture, postponedId), league);
     resetWallet();
-    placeBets('single', [{ match, market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
+    placeBets('single', [{ match: beforeKickoff(match), market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
 
     expect(settleMatches([match])).toHaveLength(0);
     expect(walletSnapshot().bets[0].status).toBe('pending');
@@ -126,7 +139,7 @@ describe('ESPN postponed fixtures', () => {
   it('settles a played fixture from the same scoreboard', () => {
     const match = parseEvent(eventOf(postponedFixture, playedId), league);
     resetWallet();
-    placeBets('single', [{ match, market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
+    placeBets('single', [{ match: beforeKickoff(match), market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
 
     const settled = settleMatches([match]);
     expect(settled).toHaveLength(1);
@@ -158,7 +171,7 @@ describe('ESPN extra time', () => {
     });
 
     resetWallet();
-    placeBets('single', [{ match, market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
+    placeBets('single', [{ match: beforeKickoff(match), market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
     const settled = settleMatches([match]);
     expect(settled[0]).toMatchObject({ status: 'won', payout: 20, finalScore: '2–1' });
   });

@@ -179,7 +179,7 @@ export function MatchSheet({
                     label={marketShort(market)}
                     value={mk[market]}
                     selected={isSelected(market)}
-                    disabled={mk[market] === null || post}
+                    disabled={mk[market] === null || post || !mk.accepting}
                     onPick={() => onPick(market)}
                     edge={mk.value[market] ?? null}
                     unconfirmed={unconfirmed}

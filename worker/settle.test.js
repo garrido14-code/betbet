@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchFinalScores, handleApi, indexedLegs, memoryStore, sweep } from './api.js';
+import { fetchFinalScores, handleApi, indexedLegs, memoryStore, repairScores, sweep } from './api.js';
 
 // The clock is real: a leg pushed now is still ahead of its kick-off, and the
 // referee is asked for a score hours later.
@@ -146,6 +146,23 @@ describe('referee extraction', () => {
   it('accepts a leg whose slug is missing by mapping the league code', () => {
     const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'ING' })])]));
     expect(parsed[0].league).toBe('eng.1');
+  });
+
+  it('names a competition the app lists even when it is not one of the big leagues', () => {
+    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'ACL' })])]));
+    expect(parsed[0].league).toBe('afc.champions');
+
+    const women = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'FW3' })])]));
+    expect(women[0].league).toBe('fifa.wworldq.uefa');
+  });
+
+  it('takes a competition that is already a slug', () => {
+    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'fifa.friendly.w' })])]));
+    expect(parsed[0].league).toBe('fifa.friendly.w');
+  });
+
+  it('still drops a leg whose competition it cannot name', () => {
+    expect(indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'XXX' })])]))).toEqual([]);
   });
 
   it('ignores junk payloads instead of throwing', () => {
@@ -647,5 +664,86 @@ describe('heartbeat freshness', () => {
     expect(beat.lastSweepAt).toBe(NOW + 60_000);
     expect(beat.lastConfirmedAt).toBe(NOW);
     expect(beat.lastSweep).toMatchObject({ groups: 1, fetched: 0, failed: 1 });
+  });
+});
+
+describe('repair of a ticket that never scored', () => {
+  it('pays a bet placed before its match once its legs are finally decided', async () => {
+    const store = memoryStore();
+    const account = await openAccount(store);
+    const started = Date.now() - 5 * 60 * 60 * 1000;
+    const kickoff = new Date(started).toISOString();
+    // Placed an hour before the match, but only indexed now: the referee read
+    // that as a bet that arrived after the result and paid it nothing.
+    const bet = {
+      ...pendingBet([leg({ league: 'ACL', leagueSlug: undefined, kickoff })]),
+      placedAt: started - 60 * 60 * 1000,
+      status: 'won',
+      payout: 18,
+      settledAt: Date.now(),
+      finalScore: '2-0',
+    };
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([bet]), baseRevision: 1 },
+      token: account.token,
+    });
+
+    const espn = fakeEspn(scoreboard('401', 2, 0, true, kickoff));
+    await sweep(store, { now: Date.now(), fetch: espn });
+    // It reached the referee after the match, but the bet itself was placed
+    // before it, so the repair that runs after a sweep pays it.
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+    expect((await store.claimScores(account.accountId)).get('b-1')).toBe(35);
+
+    // Running the repair again pays nothing: the claim already carries the XP.
+    const again = await repairScores(store, { now: Date.now() });
+    expect(again.scored).toBe(0);
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+  });
+
+  it('allows the same hour of slack the referee gives any leg', async () => {
+    const store = memoryStore();
+    const account = await openAccount(store);
+    const started = Date.now() - 5 * 60 * 60 * 1000;
+    const kickoff = new Date(started).toISOString();
+    const bet = {
+      ...pendingBet([leg({ league: 'ACL', leagueSlug: undefined, kickoff })]),
+      placedAt: started + 30 * 60 * 1000,
+      status: 'won',
+      payout: 18,
+      settledAt: Date.now(),
+      finalScore: '2-0',
+    };
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([bet]), baseRevision: 1 },
+      token: account.token,
+    });
+
+    await sweep(store, { now: Date.now(), fetch: fakeEspn(scoreboard('401', 2, 0, true, kickoff)) });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+  });
+
+  it('refuses a bet that only appeared after its match had started', async () => {
+    const store = memoryStore();
+    const account = await openAccount(store);
+    const started = Date.now() - 5 * 60 * 60 * 1000;
+    const kickoff = new Date(started).toISOString();
+    const bet = {
+      ...pendingBet([leg({ league: 'ACL', leagueSlug: undefined, kickoff })]),
+      placedAt: Date.now() - 2 * 60 * 60 * 1000,
+      status: 'won',
+      payout: 18,
+      settledAt: Date.now(),
+      finalScore: '2-0',
+    };
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([bet]), baseRevision: 1 },
+      token: account.token,
+    });
+
+    await sweep(store, { now: Date.now(), fetch: fakeEspn(scoreboard('401', 2, 0, true, kickoff)) });
+    const fixed = await repairScores(store, { now: Date.now() });
+    expect(fixed.scored).toBe(0);
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
   });
 });

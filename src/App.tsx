@@ -463,7 +463,7 @@ export default function App() {
         market: picked.market,
         odds,
         label: marketLabel(match, picked.market),
-        closed: odds === null || match.state === 'post',
+        closed: odds === null || match.state === 'post' || !mk.accepting,
       });
     }
     return out;
@@ -594,8 +594,8 @@ export default function App() {
   const toggle = useCallback(
     (match: Match, market: MarketKey) => {
       const mk = buildMarkets(match);
-      if (match.state === 'post') {
-        notify('Este jogo já terminou', 'err');
+      if (!mk.accepting) {
+        notify(mk.closedReason ?? 'As apostas fecharam ao apito inicial', 'err');
         return;
       }
       if (mk[market] === null) {

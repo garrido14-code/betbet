@@ -8,6 +8,7 @@
  * keeps it working inside the Android WebView.
  */
 
+import { FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
 import { notifySettled } from './push.js';
 
 /** Ceiling for the synced backup and, with a little slack for the wrapper, for
@@ -33,28 +34,8 @@ const MATCH_VOID_AFTER_MS = 24 * 60 * 60 * 1000;
  */
 const MATCH_EXPIRE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 
-/** ESPN slugs by the three-letter code a bet leg carries. */
-const LEAGUE_SLUGS = {
-  ING: 'eng.1',
-  ESP: 'esp.1',
-  ITA: 'ita.1',
-  ALE: 'ger.1',
-  FRA: 'fra.1',
-  POR: 'por.1',
-  HOL: 'ned.1',
-  BEL: 'bel.1',
-  TUR: 'tur.1',
-  ESC: 'sco.1',
-  GRE: 'gre.1',
-  AUT: 'aut.1',
-  SUI: 'sui.1',
-  UCL: 'uefa.champions',
-  UEL: 'uefa.europa',
-  UECL: 'uefa.europa.conf',
-  UNL: 'uefa.nations',
-  EUQ: 'uefa.euroq',
-  WCQ: 'fifa.worldq.uefa',
-};
+/** Every slug the app lists, so a leg that already carries one is taken as is. */
+const FEED_SLUGS = new Set(FEED_LEAGUES);
 
 const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
@@ -259,6 +240,33 @@ function payloadOf(value) {
  * — and scored — on the server. Anything that does not look like a leg is
  * skipped, never guessed.
  */
+/**
+ * The ESPN slug behind a leg: the one the app recorded when the bet was placed,
+ * the code it shows for the competition, or — for a backup written by an older
+ * build — the slug itself. The referee needs the slug to find that day's
+ * scoreboard, so a leg whose competition cannot be named is skipped, never
+ * guessed.
+ */
+function slugOfLeg(leg) {
+  if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) return leg.leagueSlug;
+  if (typeof leg.league !== 'string') return null;
+  const raw = leg.league.trim();
+  if (raw.length === 0) return null;
+  const code = raw.toUpperCase();
+  if (Object.prototype.hasOwnProperty.call(LEAGUE_SLUGS, code)) return LEAGUE_SLUGS[code];
+  return FEED_SLUGS.has(raw) ? raw : null;
+}
+
+/** The bets a synced backup holds, already parsed, or none when it is unreadable. */
+function betsOf(payload) {
+  try {
+    const bets = JSON.parse(payload)?.wallet?.bets;
+    return Array.isArray(bets) ? bets : [];
+  } catch {
+    return [];
+  }
+}
+
 export function indexedLegs(payload, now = Date.now()) {
   if (typeof payload !== 'string' || payload.length === 0) return [];
   let parsed;
@@ -278,8 +286,7 @@ export function indexedLegs(payload, now = Date.now()) {
       if (!leg || typeof leg.matchId !== 'string' || typeof leg.market !== 'string') continue;
       const kickoff = Date.parse(leg.kickoff);
       if (!Number.isFinite(kickoff)) continue;
-      const league =
-        typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0 ? leg.leagueSlug : LEAGUE_SLUGS[leg.league];
+      const league = slugOfLeg(leg);
       if (!league) continue;
       out.push({
         betId: bet.id,
@@ -463,14 +470,8 @@ async function leaderboard(request, store, origin) {
  * is a table of results, not a bank statement, and the response is trimmed
  * before it leaves the server.
  */
-function publicBets(payload) {
-  let wallet = null;
-  try {
-    wallet = JSON.parse(payload)?.wallet ?? null;
-  } catch {
-    wallet = null;
-  }
-  const bets = Array.isArray(wallet?.bets) ? wallet.bets.filter((bet) => bet && typeof bet === 'object') : [];
+function publicBets(payload, claims = new Map()) {
+  const bets = betsOf(payload).filter((bet) => bet && typeof bet === 'object');
   const row = (bet) => ({
     id: String(bet.id ?? ''),
     type: bet.type === 'multiple' ? 'multiple' : 'single',
@@ -478,6 +479,11 @@ function publicBets(payload) {
     odds: Number(bet.odds) || 0,
     status: ['pending', 'won', 'lost', 'void'].includes(bet.status) ? bet.status : 'pending',
     payout: Number(bet.payout) || 0,
+    // What the referee paid this ticket, so anyone looking at the profile can
+    // tell a win that counted from one it never decided. Null when it never
+    // closed (or before this was recorded).
+    xp: claims.has(bet.id) ? Number(claims.get(bet.id)) || 0 : null,
+    placedAt: Number(bet.placedAt) || null,
     finalScore: typeof bet.finalScore === 'string' ? bet.finalScore : null,
     settledAt: Number(bet.settledAt) || null,
     legs: (Array.isArray(bet.legs) ? bet.legs : [])
@@ -525,7 +531,7 @@ async function playerCard(request, store, origin) {
 
   const player = await store.playerByNickname(key);
   if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
-  return respond(200, { player: playerOf(player), ...publicBets(player.payload) }, origin);
+  return respond(200, { player: playerOf(player), ...publicBets(player.payload, await store.claimScores(player.id)) }, origin);
 }
 
 /**
@@ -719,6 +725,13 @@ function adminAuthorised(request, options) {
   return expected.length > 0 && given.length > 0 && sameSecret(given, expected);
 }
 
+/** One-off repair, run by hand with the sweep's token. */
+async function adminRepair(request, store, origin, options) {
+  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  const result = await repairScores(store, { now: Date.now() });
+  return respond(200, { ok: true, ...result }, origin);
+}
+
 /**
  * Sweep for an external scheduler, since this host runs no cron. Safe to call
  * as often as wanted: every leg write is a compare-and-set on `pending`.
@@ -905,6 +918,9 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'POST' && path === '/admin/player/delete') {
     return adminDeletePlayer(request, store, origin, options);
   }
+  if (method === 'POST' && path === '/admin/scores/repair') {
+    return adminRepair(request, store, origin, options);
+  }
   if (method === 'DELETE' && path === '/account') return deleteAccount(request, store, origin);
   return respond(404, { error: 'Rota desconhecida' }, origin);
 }
@@ -920,6 +936,7 @@ export function memoryStore() {
     const chat = new Map();
     let sweepState = null;
   let confirmedAt = null;
+  let repairAt = null;
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
   const betKey = (accountId, betId) => `${accountId}|${betId}`;
 
@@ -1034,6 +1051,12 @@ export function memoryStore() {
     async lastSweep() {
       return sweepState;
     },
+    async markRepair(at) {
+      repairAt = at;
+    },
+    async lastRepair() {
+      return repairAt;
+    },
     async markConfirmed(at) {
       confirmedAt = at;
     },
@@ -1103,8 +1126,26 @@ export function memoryStore() {
       for (const leg of legs.values()) {
         if (leg.accountId === accountId && leg.betId === betId && leg.status === 'pending') return false;
       }
-      scored.set(key, now);
+      scored.set(key, { at: now, xp: 0 });
       return true;
+    },
+    async setClaimScore(accountId, betId, xp) {
+      const claim = scored.get(betKey(accountId, betId));
+      if (claim) claim.xp = Number(xp) || 0;
+    },
+    async claimScores(accountId) {
+      const prefix = `${accountId}|`;
+      const out = new Map();
+      for (const [key, claim] of scored) {
+        if (key.startsWith(prefix)) out.set(key.slice(prefix.length), Number(claim.xp) || 0);
+      }
+      return out;
+    },
+    async accountsWithPayload(limit) {
+      return [...accounts.values()]
+        .filter((row) => typeof row.payload === 'string' && row.payload.length > 0 && typeof row.nickname === 'string')
+        .slice(0, limit)
+        .map((row) => ({ id: row.id, nickname: row.nickname, payload: row.payload }));
     },
     async settledLegs(accountId, after, limit) {
       return [...legs.values()]
@@ -1134,7 +1175,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, PRIMARY KEY (account_id, bet_id, match_id))',
   'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
-  'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
@@ -1158,6 +1199,8 @@ const COLUMNS = [
 
 /** Columns the leg table gained after it existed, for the same reason. */
 const LEG_COLUMNS = ['indexed_at INTEGER NOT NULL DEFAULT 0', 'real_kickoff INTEGER'];
+
+const SCORE_COLUMNS = ['xp INTEGER NOT NULL DEFAULT 0'];
 
 const PLAYER_COLUMNS =
   'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled';
@@ -1185,6 +1228,12 @@ export function d1Store(db) {
               .run()
               .catch(() => undefined);
           }
+          for (const column of SCORE_COLUMNS) {
+            await db
+              .prepare(`ALTER TABLE scored_bets ADD COLUMN ${column}`)
+              .run()
+              .catch(() => undefined);
+          }
           // The old `late` flag became indexed_at + real_kickoff: drop the leftover.
           await db
             .prepare('ALTER TABLE bet_legs DROP COLUMN late')
@@ -1203,6 +1252,7 @@ export function d1Store(db) {
             )
             .all();
           await db.prepare('SELECT indexed_at, real_kickoff FROM bet_legs LIMIT 1').all();
+          await db.prepare('SELECT xp FROM scored_bets LIMIT 1').all();
         })
         .catch((error) => {
           ready = null;
@@ -1466,6 +1516,29 @@ export function d1Store(db) {
         .run();
       return (result?.meta?.changes ?? 0) > 0;
     },
+    async setClaimScore(accountId, betId, xp) {
+      await ensure();
+      await db
+        .prepare('UPDATE scored_bets SET xp = ? WHERE account_id = ? AND bet_id = ?')
+        .bind(Number(xp) || 0, accountId, betId)
+        .run();
+    },
+    async claimScores(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT bet_id AS betId, xp FROM scored_bets WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.xp) || 0]));
+    },
+    async accountsWithPayload(limit) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT id, nickname, payload FROM accounts WHERE payload IS NOT NULL AND nickname IS NOT NULL LIMIT ?')
+        .bind(limit)
+        .all();
+      return rows?.results ?? [];
+    },
     async settledLegs(accountId, after, limit) {
       await ensure();
       const rows = await db
@@ -1494,6 +1567,20 @@ export function d1Store(db) {
         )
         .bind('last', at, JSON.stringify(detail ?? null))
         .run();
+    },
+    async markRepair(at) {
+      await ensure();
+      await db
+        .prepare(
+          'INSERT INTO sweep_state (id, at, detail) VALUES (?, ?, ?)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at, detail = excluded.detail',
+        )
+        .bind('repair-v1', at, null)
+        .run();
+    },
+    async lastRepair() {
+      await ensure();
+      const row = await db.prepare('SELECT at FROM sweep_state WHERE id = ?').bind('repair-v1').first();
+      return row?.at ?? null;
     },
     async lastSweep() {
       await ensure();
@@ -1607,7 +1694,13 @@ async function closeTicket(store, { accountId, betId }, now) {
   const countable =
     decided.length > 0 &&
     decided.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= leg.indexedAt);
-  if (countable) await store.addScore(accountId, ticketScore(statuses));
+  if (countable) {
+    const score = ticketScore(statuses);
+    await store.addScore(accountId, score);
+    // What the ticket actually paid, so a profile can show it and a repair run
+    // can tell a ticket that counted from one that never did.
+    await store.setClaimScore(accountId, betId, score.xp);
+  }
   // The verdict is the whole message of the notification: won, lost or annulled.
   const status =
     decided.length === 0 ? 'void' : decided.every((leg) => leg.status === 'won') ? 'won' : 'lost';
@@ -1703,6 +1796,18 @@ export async function sweep(store, options = {}) {
     }
   }
 
+  // Tickets that reached the referee after their match never scored. The first
+  // run after a deploy indexes every bank once; every run after that just looks
+  // for closed tickets still to be paid, which is a handful of reads.
+  if (!(await store.lastRepair())) {
+    const repaired = await repairScores(store, { now });
+    scored += repaired.scored;
+    await store.markRepair(now);
+  } else {
+    const repaired = await repairScores(store, { now, index: false });
+    scored += repaired.scored;
+  }
+
   await store.pruneLegs(now - SWEEP.keepSettledMs);
 
   // Best effort, after everything is written: a phone that cannot be reached
@@ -1721,4 +1826,61 @@ export async function sweep(store, options = {}) {
   if (failed === 0) await store.markConfirmed?.(now);
 
   return { groups: groups.length, fetched, failed, settled, voided, scored, closed };
+}
+
+/**
+ * Pays the tickets the referee closed without XP because the competition was
+ * missing from its own code table: those legs were never indexed, so the ticket
+ * was never decided at all. Every bank is indexed again from its backup, and a
+ * ticket is paid only when the bet itself was placed inside the same window the
+ * referee allows any leg — up to an hour after kick-off — because the app
+ * records `placedAt`, and a bet written after the result was known is exactly
+ * what the referee must not reward.
+ *
+ * Idempotent: a ticket with XP already recorded is left alone, and the claim
+ * stays the lock. Meant to be run by hand, after a deploy, with the sweep token.
+ */
+export async function repairScores(store, options = {}) {
+  const now = Number(options.now) || Date.now();
+  const players = await store.accountsWithPayload(Number(options.maxPlayers) || 500);
+  let indexed = 0;
+  let scored = 0;
+  let xp = 0;
+  const tickets = [];
+
+  for (const player of players) {
+    if (options.index !== false) {
+      const legs = indexedLegs(player.payload, now);
+      await store.syncLegs(player.id, legs, now);
+      indexed += legs.length;
+    }
+
+    const claims = await store.claimScores(player.id);
+    for (const bet of betsOf(player.payload)) {
+      if (!bet || typeof bet.id !== 'string' || bet.status === 'pending') continue;
+      const paid = claims.get(bet.id);
+      if (typeof paid === 'number' && paid > 0) continue;
+      if (!(Number(bet.settledAt) >= now - SWEEP.keepSettledMs)) continue;
+      const placedAt = Number(bet.placedAt);
+      if (!Number.isFinite(placedAt) || placedAt <= 0) continue;
+
+      const rows = await store.legsOfBet(player.id, bet.id);
+      if (rows.length === 0 || rows.some((leg) => leg.status === 'pending')) continue;
+      const decided = rows.filter((leg) => leg.status !== 'void');
+      if (decided.length === 0) continue;
+      if (!decided.every((leg) => leg.realKickoff !== null && placedAt <= leg.realKickoff + LATE_LEG_GRACE_MS)) {
+        continue;
+      }
+
+      await store.claimTicket(player.id, bet.id, now);
+      const score = ticketScore(rows.map((leg) => leg.status));
+      await store.addScore(player.id, score);
+      await store.setClaimScore(player.id, bet.id, score.xp);
+      scored += 1;
+      xp += score.xp;
+      tickets.push({ nickname: player.nickname, betId: bet.id, xp: score.xp });
+    }
+  }
+
+  return { players: players.length, indexed, scored, xp, tickets };
 }

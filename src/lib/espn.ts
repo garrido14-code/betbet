@@ -562,6 +562,10 @@ function pregameValue(
  *  - before kick-off: the real quoted prices, everything else derived from them;
  *  - in play: prices from a Poisson model fed by the real market expectations,
  *    the current score and the clock.
+ *
+ * Prices exist for a whole match, but new bets only until kick-off: `accepting`
+ * says which. A stale feed used to leave a fixture that had already started (or
+ * even finished) looking bettable, so the window is checked against the clock.
  */
 /**
  * Whether ESPN actually prices this match. Without a line there is no market to
@@ -574,7 +578,22 @@ export function hasMarket(match: Match): boolean {
   return raw.home !== null || raw.away !== null || (raw.over !== null && raw.under !== null);
 }
 
-export function buildMarkets(match: Match): MarketSet {
+/** Why the betting window is shut on a fixture that has already started. */
+export const BETTING_CLOSED_AT_KICKOFF = 'Jogo já começou';
+
+/**
+ * Whether the app still takes new bets on a match. The window closes at
+ * kick-off: after that the prices describe a game already under way, and a
+ * result the feed has not caught up with would be a free guess.
+ */
+export function bettingOpen(match: Match, now = Date.now()): boolean {
+  if (match.state === 'post' || match.postponed) return false;
+  const kickoff = Date.parse(match.kickoff);
+  // Without a start time there is no way to know the fixture has not begun.
+  return Number.isFinite(kickoff) ? now < kickoff : false;
+}
+
+export function buildMarkets(match: Match, now = Date.now()): MarketSet {
   const base: MarketSet = {
     ...emptyMarkets(),
     probs: null,
@@ -583,12 +602,14 @@ export function buildMarkets(match: Match): MarketSet {
     totalLine: match.raw?.totalLine ?? null,
     closed: true,
     closedReason: 'Sem mercado',
+    accepting: false,
     value: {},
   };
 
   const raw = match.raw;
   if (!raw) return base;
   if (match.state === 'post') return { ...base, closedReason: 'Jogo terminado' };
+  const accepting = bettingOpen(match, now);
 
   const fair = normalize([implied(raw.home), implied(raw.draw), implied(raw.away)]);
   const totalLine = raw.totalLine;
@@ -641,7 +662,8 @@ export function buildMarkets(match: Match): MarketSet {
       totals: totalsTag,
       totalLine,
       closed: false,
-      closedReason: null,
+      closedReason: accepting ? null : BETTING_CLOSED_AT_KICKOFF,
+      accepting,
       value: pregameValue(raw, totalLine, fair),
     };
   }
@@ -678,6 +700,9 @@ export function buildMarkets(match: Match): MarketSet {
   // A market whose outcome is already decided stops accepting bets.
   const live = (p: number) => (p > 0.005 && p < 0.995 ? price(p, MARGIN_LIVE) : null);
 
+  // The live prices stay (a cash-out is priced from them); only the window shuts.
+  if (!accepting) closedReason = BETTING_CLOSED_AT_KICKOFF;
+
   return {
     ...base,
     home: live(probs.home),
@@ -700,6 +725,7 @@ export function buildMarkets(match: Match): MarketSet {
     totalLine: 2.5,
     closed: false,
     closedReason,
+    accepting,
     value: {},
   };
 }

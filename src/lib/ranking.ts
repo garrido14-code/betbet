@@ -83,6 +83,10 @@ export interface PublicBet {
   odds: number;
   status: 'pending' | 'won' | 'lost' | 'void';
   payout: number;
+  /** What the referee paid this ticket; null while it is open or never closed. */
+  xp: number | null;
+  /** When the app recorded the bet, in ms, or null when the backup lacks it. */
+  placedAt: number | null;
   finalScore: string | null;
   settledAt: number | null;
   legs: PublicLeg[];
