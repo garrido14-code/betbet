@@ -125,10 +125,11 @@ describe('server verdicts applied on the client', () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
-      return new Response(
-        JSON.stringify({ legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7 }], cursor: 7 }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
+      const legs = calls === 1 ? [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7 }] : [];
+      return new Response(JSON.stringify({ legs, cursor: 7 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     }) as unknown as typeof fetch;
 
     try {
@@ -152,7 +153,7 @@ describe('server verdicts applied on the client', () => {
       expect(localStorage.getItem('betbet.verdicts.review')).toBe('2');
 
       expect(await settle.recheckVerdicts()).toEqual([]);
-      expect(calls).toBe(1);
+      expect(calls).toBe(2);
     } finally {
       globalThis.fetch = realFetch;
       localStorage.removeItem('betbet.account.v2');
@@ -161,7 +162,7 @@ describe('server verdicts applied on the client', () => {
     }
   });
 
-  it('walks every page of the history and stops at the first short one', async () => {
+  it('reads every full page and stops on the empty one, whatever the page size', async () => {
     localStorage.setItem(
       'betbet.account.v2',
       JSON.stringify({
@@ -176,11 +177,13 @@ describe('server verdicts applied on the client', () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
+      // Two pages that are both full: the size of a page says nothing about
+      // whether more verdicts are waiting.
       const legs =
-        calls === 1
-          ? Array.from({ length: 300 }, () => ({ betId: 'b-x', matchId: '402', status: 'won', score: '1-0', settledAt: 100 }))
-          : [{ betId: 'b-x', matchId: '402', status: 'won', score: '1-0', settledAt: 200 }];
-      return new Response(JSON.stringify({ legs, cursor: calls === 1 ? 100 : 200 }), {
+        calls <= 2
+          ? Array.from({ length: 300 }, () => ({ betId: 'b-x', matchId: '402', status: 'won', score: '1-0', settledAt: calls * 100 }))
+          : [];
+      return new Response(JSON.stringify({ legs, cursor: calls * 100 }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -191,8 +194,47 @@ describe('server verdicts applied on the client', () => {
       const settle = await import('./settle');
       const fixed = await settle.recheckVerdicts();
       expect(fixed).toEqual([]);
-      expect(calls).toBe(2);
+      expect(calls).toBe(3);
       expect(localStorage.getItem('betbet.settled.v1')).toBe('200');
+      expect(localStorage.getItem('betbet.verdicts.review')).toBe('2');
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem('betbet.account.v2');
+      localStorage.removeItem('betbet.settled.v1');
+      localStorage.removeItem('betbet.verdicts.review');
+    }
+  });
+
+  it('stops when the cursor will not move instead of asking again', async () => {
+    localStorage.setItem(
+      'betbet.account.v2',
+      JSON.stringify({
+        accountId: 'acc',
+        token: 'tok',
+        player: { name: 'Teste', nickname: 'teste', xp: 0, wins: 0, settled: 0 },
+        revision: 1,
+        synced: null,
+      }),
+    );
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      // The server keeps handing back the same page: reading it again would
+      // change nothing.
+      return new Response(
+        JSON.stringify({ legs: [{ betId: 'b', matchId: '402', status: 'won', score: '1-0', settledAt: 5 }], cursor: 5 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      vi.resetModules();
+      const settle = await import('./settle');
+      expect(await settle.recheckVerdicts()).toEqual([]);
+      expect(calls).toBe(2);
+      expect(localStorage.getItem('betbet.settled.v1')).toBe('5');
+      expect(localStorage.getItem('betbet.verdicts.review')).toBe('2');
     } finally {
       globalThis.fetch = realFetch;
       localStorage.removeItem('betbet.account.v2');

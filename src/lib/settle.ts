@@ -25,9 +25,6 @@ const CURSOR_KEY = 'betbet.settled.v1';
 const REVIEW_KEY = 'betbet.verdicts.review';
 const REVIEW_VERSION = '2';
 
-/** The server answers with at most this many verdicts per page. */
-const REVIEW_PAGE = 300;
-
 /**
  * How long the whole re-read may take. It runs beside the ordinary pull, and a
  * slow network must not keep the app waiting on it: whatever is left unread is
@@ -184,14 +181,19 @@ export async function recheckVerdicts(timeoutMs = RECHECK_TIMEOUT_MS): Promise<B
     const timer = setTimeout(() => controller.abort(), left);
     try {
       const { legs, cursor } = await settlements(after, controller.signal);
+      // An empty page is the end of the history, whatever the page size is.
       if (!Array.isArray(legs) || legs.length === 0) {
         done = true;
         break;
       }
       corrected.push(...applyVerdicts(legs as Verdict[]));
       const next = Math.max(after, Number(cursor) || 0);
-      // A short page is the last one; a cursor that will not move stops the walk.
-      done = legs.length < REVIEW_PAGE || next <= after;
+      // A full page is not the last one: only a cursor that stops moving ends
+      // the walk, so how many verdicts fit in a page stays the server's business.
+      if (next <= after) {
+        done = true;
+        break;
+      }
       after = next;
     } catch {
       // Slow or missing network: the pages already applied stay applied, and the
