@@ -1317,7 +1317,12 @@ export function memoryStore() {
     async legsOfBet(accountId, betId) {
       return [...legs.values()]
         .filter((leg) => leg.accountId === accountId && leg.betId === betId)
-        .map((leg) => ({ status: leg.status, realKickoff: leg.realKickoff ?? null, indexedAt: leg.indexedAt ?? 0 }));
+        .map((leg) => ({
+          status: leg.status,
+          realKickoff: leg.realKickoff ?? null,
+          indexedAt: leg.indexedAt ?? 0,
+          reason: leg.reason ?? null,
+        }));
     },
     async claimTicket(accountId, betId, now) {
       const key = betKey(accountId, betId);
@@ -1742,7 +1747,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          'SELECT status, real_kickoff AS realKickoff, indexed_at AS indexedAt FROM bet_legs WHERE account_id = ? AND bet_id = ?',
+          'SELECT status, real_kickoff AS realKickoff, indexed_at AS indexedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
         )
         .bind(accountId, betId)
         .all();
@@ -1918,6 +1923,23 @@ export async function fetchFinalScores(fetchImpl, league, day) {
 }
 
 /**
+ * The stake of one ticket in the account's backup, or null when the bet is no
+ * longer there. The callback of a refunded ticket is that stake, so this is how
+ * the notification can name the points that came back.
+ */
+function stakeOfBet(payload, betId) {
+  if (typeof payload !== 'string' || payload.length === 0) return null;
+  try {
+    const bets = JSON.parse(payload)?.wallet?.bets;
+    const bet = Array.isArray(bets) ? bets.find((row) => row?.id === betId) : null;
+    const stake = Number(bet?.stake);
+    return Number.isFinite(stake) && stake > 0 ? stake : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Closes a ticket once its last leg is decided, paying XP only when every leg
  * was seen by the scoreboard and first reached the server while its real match
  * was still ahead (or within the grace). The claim is the lock: a re-run, a
@@ -1941,10 +1963,16 @@ async function closeTicket(store, { accountId, betId }, now) {
     // What the ticket actually paid, so a profile can show it.
     await store.setClaimScore(accountId, betId, score.xp);
   }
-  // The verdict is the whole message of the notification: won, lost or annulled.
+  // The verdict is the whole message of the notification: won, lost or refunded.
   const status =
     decided.length === 0 ? 'void' : decided.every((leg) => leg.status === 'won') ? 'won' : 'lost';
-  return { accountId, betId, status };
+  if (status !== 'void') return { accountId, betId, status, reason: null, refund: null };
+  // A refunded ticket is told with its cause and the points that came back, the
+  // same words the app puts in its toast and its history. Both are already here:
+  // the reason on the annulled leg, the stake in the bank the phone synced.
+  const reason = legs.find((leg) => leg.reason)?.reason ?? null;
+  const refund = stakeOfBet((await store.accountById(accountId))?.payload, betId);
+  return { accountId, betId, status, reason, refund };
 }
 
 /**

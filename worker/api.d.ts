@@ -100,8 +100,18 @@ export interface SweepResult {
   voided: number;
   /** Tickets this run closed; each is paid at most once, and unverified ones not at all. */
   scored: number;
-  /** The tickets it closed, so their phones can be told. */
-  closed: { accountId: string; betId: string; status: 'won' | 'lost' | 'void' }[];
+  /**
+   * The tickets it closed, so their phones can be told. A refunded one carries
+   * the cause of the annulment and the stake that came back, which is what the
+   * notification says; both are null for a ticket that was decided.
+   */
+  closed: {
+    accountId: string;
+    betId: string;
+    status: 'won' | 'lost' | 'void';
+    reason: string | null;
+    refund: number | null;
+  }[];
 }
 
 export interface PushSubscriptionRow {
@@ -147,7 +157,7 @@ export interface SyncStore {
   legsOfBet(
     accountId: string,
     betId: string,
-  ): Promise<{ status: string; realKickoff: number | null; indexedAt: number }[]>;
+  ): Promise<{ status: string; realKickoff: number | null; indexedAt: number; reason: string | null }[]>;
   /** True only for the caller that claims the ticket: no open leg and not claimed before. */
   claimTicket(accountId: string, betId: string, now: number): Promise<boolean>;
   /** Records what a claimed ticket actually paid, so the card can show it. */

@@ -130,21 +130,51 @@ export async function sendPush(subscription, message, config, fetchImpl = fetch,
   return response.status;
 }
 
+/**
+ * Why a leg was annulled, in the player's words. The app says the same thing in
+ * its toast and in the history (`src/lib/refund.ts`): a notification that called
+ * a refunded ticket "annulled", with no cause and no points, would contradict
+ * the two screens the player opens next.
+ */
+const VOID_CAUSE = {
+  late: 'chegou depois do apito',
+  placed: 'foi feita com o jogo a começar',
+  postponed: 'o jogo foi adiado',
+  missing: 'o jogo não apareceu no calendário',
+  expired: 'o resultado não chegou a tempo',
+};
+const UNKNOWN_CAUSE = 'a perna não contou';
+
+/** The sentence for the refunded tickets of one player, cause and points included. */
+function refundLine(counts) {
+  const causes = [...new Set(Array.isArray(counts.causes) ? counts.causes : [])].filter(Boolean);
+  // A ticket indexed before the stake was known still says why, just not how much.
+  const points = counts.refund > 0 ? ` · +${counts.refund} pts` : '';
+  if (counts.voided === 1) return `Devolvida: ${VOID_CAUSE[causes[0]] ?? UNKNOWN_CAUSE}${points}`;
+  if (causes.length === 1) return `Devolvidas: ${VOID_CAUSE[causes[0]] ?? UNKNOWN_CAUSE}${points}`;
+  return `${counts.voided} apostas devolvidas${points}`;
+}
+
 /** How the message reads: one ticket or a handful, and how they went. */
 export function messageFor(counts, now) {
-  const total = counts.won + counts.lost + counts.voided;
+  const won = Number(counts.won) || 0;
+  const lost = Number(counts.lost) || 0;
+  const voided = Number(counts.voided) || 0;
+  const total = won + lost + voided;
   const title =
     total === 1
-      ? counts.won === 1
+      ? won === 1
         ? 'Bilhete ganho'
-        : counts.voided === 1
-          ? 'Bilhete anulado'
+        : voided === 1
+          ? 'Bilhete devolvido'
           : 'Bilhete perdido'
-      : `${total} bilhetes resolvidos`;
+      : total > 0 && voided === total
+        ? `${total} bilhetes devolvidos`
+        : `${total} bilhetes resolvidos`;
   const parts = [];
-  if (counts.won) parts.push(`${counts.won} ganho${counts.won > 1 ? 's' : ''}`);
-  if (counts.lost) parts.push(`${counts.lost} perdido${counts.lost > 1 ? 's' : ''}`);
-  if (counts.voided) parts.push(`${counts.voided} anulado${counts.voided > 1 ? 's' : ''}`);
+  if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}`);
+  if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
+  if (voided) parts.push(refundLine(counts));
   return {
     title,
     body: `${parts.join(' · ')}. Toca para ver o resultado.`,
@@ -166,10 +196,13 @@ export async function notifySettled(store, closed, config, options = {}) {
   const now = Number(options.now) || Date.now();
   const perAccount = new Map();
   for (const ticket of closed) {
-    const counts = perAccount.get(ticket.accountId) ?? { won: 0, lost: 0, voided: 0 };
+    const counts = perAccount.get(ticket.accountId) ?? { won: 0, lost: 0, voided: 0, refund: 0, causes: [] };
     if (ticket.status === 'won') counts.won += 1;
-    else if (ticket.status === 'void') counts.voided += 1;
-    else counts.lost += 1;
+    else if (ticket.status === 'void') {
+      counts.voided += 1;
+      counts.refund += Number(ticket.refund) || 0;
+      if (ticket.reason) counts.causes.push(ticket.reason);
+    } else counts.lost += 1;
     perAccount.set(ticket.accountId, counts);
   }
 

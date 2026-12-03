@@ -367,7 +367,11 @@ describe('settlement referee', () => {
       fetch: fakeEspn(scoreboard('401', 2, 0, true, lateKickoff)),
     });
     expect(result).toMatchObject({ settled: 0, voided: 1, scored: 1 });
-    expect(result.closed).toEqual([expect.objectContaining({ status: 'void' })]);
+    // The notification is told what the phone will show: the cause and the stake
+    // that came back, never a bare "annulled".
+    expect(result.closed).toEqual([
+      expect.objectContaining({ status: 'void', reason: 'late', refund: 10 }),
+    ]);
     expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['void']);
     expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
   });
@@ -718,8 +722,8 @@ describe('settlement referee', () => {
     await store.syncLegs(account.accountId, [seen, { ...seen, matchId: '402' }], 2000);
     await store.syncLegs(account.accountId, [seen], 3000);
     expect(await store.legsOfBet(account.accountId, 'b-1')).toEqual([
-      { status: 'pending', realKickoff: null, indexedAt: 1000 },
-      { status: 'pending', realKickoff: null, indexedAt: 2000 },
+      { status: 'pending', realKickoff: null, indexedAt: 1000, reason: null },
+      { status: 'pending', realKickoff: null, indexedAt: 2000, reason: null },
     ]);
   });
 

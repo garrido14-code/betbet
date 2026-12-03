@@ -125,7 +125,36 @@ describe('messageFor', () => {
   it('says what one ticket did', () => {
     expect(messageFor({ won: 1, lost: 0, voided: 0 }, 0).title).toBe('Bilhete ganho');
     expect(messageFor({ won: 0, lost: 1, voided: 0 }, 0).title).toBe('Bilhete perdido');
-    expect(messageFor({ won: 0, lost: 0, voided: 1 }, 0).title).toBe('Bilhete anulado');
+    expect(messageFor({ won: 0, lost: 0, voided: 1 }, 0).title).toBe('Bilhete devolvido');
+  });
+
+  it('says why a ticket came back, with the points it gave back', () => {
+    // The same sentence the app shows in its toast and its history: a refunded
+    // ticket is never just "annulled" here.
+    const message = messageFor({ won: 0, lost: 0, voided: 1, refund: 10, causes: ['late'] }, 0);
+    expect(message.title).toBe('Bilhete devolvido');
+    expect(message.body).toContain('Devolvida: chegou depois do apito · +10 pts');
+  });
+
+  it('names the refund beside the wins it shares the notification with', () => {
+    const message = messageFor({ won: 2, lost: 0, voided: 1, refund: 5, causes: ['postponed'] }, 0);
+    expect(message.title).toBe('3 bilhetes resolvidos');
+    expect(message.body).toContain('2 ganhos');
+    expect(message.body).toContain('Devolvida: o jogo foi adiado · +5 pts');
+  });
+
+  it('groups refunds by cause, and falls back when they differ', () => {
+    expect(messageFor({ won: 0, lost: 0, voided: 2, refund: 20, causes: ['late', 'late'] }, 0)).toMatchObject({
+      title: '2 bilhetes devolvidos',
+      body: 'Devolvidas: chegou depois do apito · +20 pts. Toca para ver o resultado.',
+    });
+    expect(
+      messageFor({ won: 0, lost: 0, voided: 2, refund: 20, causes: ['late', 'missing'] }, 0).body,
+    ).toContain('2 apostas devolvidas · +20 pts');
+    // A ticket indexed before the stake was known still says why, without points.
+    expect(messageFor({ won: 0, lost: 0, voided: 1, causes: [] }, 0).body).toBe(
+      'Devolvida: a perna não contou. Toca para ver o resultado.',
+    );
   });
 
   it('summarises a busy night in one line', () => {
@@ -177,6 +206,29 @@ describe('notifySettled', () => {
     const opened = await decrypt(sent[0].body, side);
     expect(JSON.parse(new TextDecoder().decode(opened.payload)).title).toBe('2 bilhetes resolvidos');
     expect(removed).toEqual([['https://push.example/gone', 'a']]);
+  });
+
+  it('tells a refunded ticket with its cause and its points', async () => {
+    const side = await receiver();
+    const { config } = await vapidConfig();
+    const store = { async pushSubsFor() { return [{ endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth }]; }, async deletePushSub() {} };
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, body: init.body });
+      return new Response(null, { status: 201 });
+    };
+
+    await notifySettled(
+      store,
+      [{ accountId: 'a', betId: 'b1', status: 'void', reason: 'late', refund: 10 }],
+      config,
+      { fetch: fetchImpl, now: 1_700_000_000_000 },
+    );
+
+    const opened = await decrypt(sent[0].body, side);
+    const message = JSON.parse(new TextDecoder().decode(opened.payload));
+    expect(message.title).toBe('Bilhete devolvido');
+    expect(message.body).toContain('Devolvida: chegou depois do apito · +10 pts');
   });
 
   it('does nothing when the server has no VAPID keys', async () => {
