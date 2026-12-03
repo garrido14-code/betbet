@@ -1948,9 +1948,10 @@ function stakeOfBet(payload, betId) {
  * What a won ticket paid, in the arithmetic of payment() in src/lib/wallet.ts:
  * an annulled leg is worth odds 1, so a multiple pays on the legs that survived.
  * Null when the bank no longer holds the ticket or never said what was staked —
- * the notification then simply leaves the amount out.
+ * the notification then simply leaves the amount out. Exported so a test can
+ * compare it with payment() itself across stakes, odds and annulled legs.
  */
-function payoutOfBet(bet, legs) {
+export function payoutOfBet(bet, legs) {
   const stake = Number(bet?.stake);
   if (!Number.isFinite(stake) || stake <= 0) return null;
   const done = new Map(legs.map((leg) => [leg.matchId, leg.status]));

@@ -353,7 +353,7 @@ function settledLeg(leg: Leg, match: Match): Leg {
  * What a ticket pays once its legs are decided: a lost leg kills it and an
  * annulled one is worth odds 1, so an all-void ticket refunds the stake.
  */
-function payment(bet: Bet, legs: Leg[]): { status: BetStatus; payout: number } {
+export function payment(bet: Bet, legs: Leg[]): { status: BetStatus; payout: number } {
   const anyLost = legs.some((l) => l.status === 'lost');
   const live = legs.filter((l) => l.status !== 'void');
   const odds =

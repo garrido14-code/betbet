@@ -247,6 +247,14 @@ export function memoryStore(): SyncStore;
 export function d1Store(db: unknown): SyncStore;
 export function wins(market: string, gh: number, ga: number): boolean;
 export function ticketScore(statuses: string[]): { xp: number; wins: number; settled: number };
+/**
+ * What a won ticket paid, in the arithmetic of payment() in src/lib/wallet.ts.
+ * Only asked for a win: a refund is named by its stake and a loss by nothing.
+ */
+export function payoutOfBet(
+  bet: { stake?: unknown; odds?: unknown; legs?: Array<{ matchId?: string; odds?: unknown }> } | null,
+  legs: Array<{ matchId: string; status: string }>,
+): number | null;
 export function indexedLegs(payload: unknown, now?: number): IndexedLeg[];
 export function fetchFinalScores(
   fetchImpl: typeof fetch,
