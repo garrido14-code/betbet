@@ -9,7 +9,14 @@
  */
 
 import { FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
-import { flushMorning, notifyOpenVoids, notifySettled, queueForMorning, quietHours } from './push.js';
+import {
+  TEST_KIND,
+  flushMorning,
+  notifyOpenVoids,
+  notifySettled,
+  queueForMorning,
+  quietHours,
+} from './push.js';
 
 /** Ceiling for the synced backup and, with a little slack for the wrapper, for
  *  the whole request body. A backup of ~1000 bets fits; anything larger is
@@ -1021,11 +1028,14 @@ async function pushTest(request, store, origin, options) {
 
   if (step === 'queue') {
     // A win, a loss and a multiple that lost a leg: the three lines the night's
-    // summary knows how to write, all of them this account's.
+    // summary knows how to write, all of them this account's — and all of them
+    // marked as a rehearsal, so an 08:00 flush throws them away instead of
+    // counting them as a night of results.
     const sample = `teste-${now}`;
     await queueForMorning(
       store,
       {
+        test: true,
         closed: [
           { accountId: account.id, betId: `${sample}-ganho`, status: 'won', payout: 42 },
           { accountId: account.id, betId: `${sample}-perdido`, status: 'lost' },
@@ -1035,14 +1045,19 @@ async function pushTest(request, store, origin, options) {
       now,
     );
     const rows = (await store.queuedPushes?.(500)) ?? [];
-    const queued = rows.filter((row) => row.accountId === account.id).length;
+    const queued = rows.filter(
+      (row) => row.accountId === account.id && String(row.kind).startsWith(TEST_KIND),
+    ).length;
     return respond(200, { ok: true, step, queued }, origin);
   }
 
+  // Only the samples: whatever this account really kept for the night is still
+  // waiting for the morning.
   const result = await flushMorning(store, options.push, {
     now,
     fetch: options.fetch ?? fetch,
     accountId: account.id,
+    tests: 'only',
   });
   return respond(200, { ok: true, step, ...result }, origin);
 }

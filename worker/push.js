@@ -354,19 +354,35 @@ export function messageForMorning({ counts = {}, tickets = [] } = {}, now) {
   };
 }
 
+/** The prefix of a row a rehearsal wrote: never told in a real morning. */
+export const TEST_KIND = 'test-';
+
+/** Whether this queued row came from the rehearsal rather than a real night. */
+function isTestRow(row) {
+  return typeof row?.kind === 'string' && row.kind.startsWith(TEST_KIND);
+}
+
 /**
  * Keeps tonight's news until morning instead of waking a phone at 03:00. One row
  * per ticket, so the flush can count a whole night into a single message.
+ *
+ * `test` marks the rows the rehearsal writes, so the real 08:00 flush can throw
+ * them away instead of counting them as a night of results.
  */
-export async function queueForMorning(store, { closed = [], openVoids = [] } = {}, now) {
+export async function queueForMorning(store, { closed = [], openVoids = [], test = false } = {}, now) {
   const at = Number(now) || Date.now();
+  const prefix = test ? TEST_KIND : '';
   for (const ticket of closed) {
     if (!ticket?.accountId) continue;
-    await store.queuePush?.(ticket.accountId, 'settled', JSON.stringify(ticket), at).catch(() => undefined);
+    await store
+      .queuePush?.(ticket.accountId, `${prefix}settled`, JSON.stringify(ticket), at)
+      .catch(() => undefined);
   }
   for (const ticket of openVoids) {
     if (!ticket?.accountId) continue;
-    await store.queuePush?.(ticket.accountId, 'open-void', JSON.stringify(ticket), at).catch(() => undefined);
+    await store
+      .queuePush?.(ticket.accountId, `${prefix}open-void`, JSON.stringify(ticket), at)
+      .catch(() => undefined);
   }
 }
 
@@ -389,9 +405,22 @@ export async function flushMorning(store, config, options = {}) {
   if (options.accountId) rows = rows.filter((row) => row.accountId === options.accountId);
   if (rows.length === 0) return started;
 
+  // A sample is never told in a real morning: the rows a rehearsal left unsent
+  // are dropped here without being counted, and a real night's rows are never
+  // spent by a rehearsal (`tests: 'only'` reads the samples instead).
+  const samples = rows.filter(isTestRow);
+  const real = rows.filter((row) => !isTestRow(row));
+  const tell = options.tests === 'only' ? samples : real;
+  const discard = options.tests === 'only' ? [] : samples;
+  const dropIds = discard.map((row) => row.id);
+  if (tell.length === 0) {
+    if (dropIds.length > 0) await store.clearQueuedPushes?.(dropIds).catch(() => undefined);
+    return started;
+  }
+
   const now = Number(options.now) || Date.now();
   const perAccount = new Map();
-  for (const row of rows) {
+  for (const row of tell) {
     let data;
     try {
       data = JSON.parse(row.data);
@@ -399,12 +428,13 @@ export async function flushMorning(store, config, options = {}) {
       continue;
     }
     if (!data || !row.accountId) continue;
+    const kind = isTestRow(row) ? row.kind.slice(TEST_KIND.length) : row.kind;
     const batch = perAccount.get(row.accountId) ?? {
       counts: { won: 0, lost: 0, voided: 0, refund: 0, payout: 0, causes: [] },
       tickets: new Map(),
       closed: new Set(),
     };
-    if (row.kind === 'open-void') {
+    if (kind === 'open-void') {
       batch.tickets.set(data.betId, data);
     } else {
       // A ticket that then closed during the same night is no longer "a multiple
@@ -436,7 +466,9 @@ export async function flushMorning(store, config, options = {}) {
     started.gone += result.gone;
     started.accounts += 1;
   }
-  await store.clearQueuedPushes?.(rows.map((row) => row.id)).catch(() => undefined);
+  await store
+    .clearQueuedPushes?.([...tell.map((row) => row.id), ...dropIds])
+    .catch(() => undefined);
   return started;
 }
 

@@ -283,6 +283,27 @@ describe('queueForMorning', () => {
       },
     ]);
   });
+
+  it('marks a rehearsal row, so a real morning can throw it away', async () => {
+    const kinds = [];
+    const store = {
+      async queuePush(accountId, kind) {
+        kinds.push(kind);
+      },
+    };
+
+    await queueForMorning(
+      store,
+      {
+        test: true,
+        closed: [{ accountId: 'a', betId: 'b1', status: 'won' }],
+        openVoids: [{ accountId: 'a', betId: 'm-1', odds: 2 }],
+      },
+      1,
+    );
+
+    expect(kinds).toEqual(['test-settled', 'test-open-void']);
+  });
 });
 
 describe('flushMorning', () => {
@@ -396,10 +417,9 @@ describe('POST /push/test', () => {
     expect(response.status).toBe(401);
   });
 
-  it('keeps the samples silently, then tells the night in one message', async () => {
+  it('keeps the samples silently, then tells them in one message', async () => {
     const store = memoryStore();
     const ana = await player(store, 'ana-teste');
-    const bia = await player(store, 'bia-teste');
     const side = await receiver();
     await store.savePushSub(
       ana.accountId,
@@ -414,11 +434,14 @@ describe('POST /push/test', () => {
     };
     const options = { push: config, fetch: fetchImpl };
 
-    // Both players hold something for the morning, as a real night would leave it.
-    const mine = await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
-    await (await send(store, '/push/test', { token: bia.token, body: { step: 'queue' }, options })).json();
-    expect(mine).toMatchObject({ ok: true, step: 'queue', queued: 3 });
+    const kept = await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
+    expect(kept).toMatchObject({ ok: true, step: 'queue', queued: 3 });
     expect(sent).toHaveLength(0);
+    expect((await store.queuedPushes(10)).map((row) => row.kind)).toEqual([
+      'test-settled',
+      'test-settled',
+      'test-open-void',
+    ]);
 
     const flushed = await (await send(store, '/push/test', { token: ana.token, body: { step: 'flush' }, options })).json();
     expect(flushed).toMatchObject({ ok: true, step: 'flush', sent: 1, failed: 0, gone: 0 });
@@ -429,10 +452,46 @@ describe('POST /push/test', () => {
     expect(message.body).toContain('1 ganho · +42 pts');
     expect(message.body).toContain('1 perdido');
     expect(message.body).toContain('1 múltipla ficou com odd 3.40');
+    expect(await store.queuedPushes(10)).toEqual([]);
+  });
 
-    // Only the caller's morning was spent: the other player keeps his own.
-    const left = await store.queuedPushes(50);
-    expect(left.map((row) => row.accountId)).toEqual([bia.accountId, bia.accountId, bia.accountId]);
+  it('leaves the real night alone, and the real morning throws the samples away', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-teste');
+    const bia = await player(store, 'bia-teste');
+    const { config } = await vapidConfig();
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, body: init.body });
+      return new Response(null, { status: 201 });
+    };
+    const options = { push: config, fetch: fetchImpl };
+
+    // Ana rehearses; Bia really has a ticket waiting for the morning.
+    await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
+    await queueForMorning(
+      store,
+      { closed: [{ accountId: bia.accountId, betId: 'b-real', status: 'won', payout: 7 }] },
+      Date.now(),
+    );
+
+    // 08:00: Bia's win is told, Ana's samples are dropped and nobody is woken by
+    // a rehearsal that was never sent.
+    const morning = await flushMorning(store, config, { fetch: fetchImpl, now: Date.now() });
+    expect(morning.accounts).toBe(1);
+    expect(await store.queuedPushes(10)).toEqual([]);
+
+    // A rehearsal flush spends only the samples, never a real row.
+    await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
+    await queueForMorning(
+      store,
+      { closed: [{ accountId: bia.accountId, betId: 'b-real-2', status: 'lost' }] },
+      Date.now(),
+    );
+    const rehearsal = await (await send(store, '/push/test', { token: ana.token, body: { step: 'flush' }, options })).json();
+    expect(rehearsal).toMatchObject({ step: 'flush', accounts: 1 });
+    const left = await store.queuedPushes(10);
+    expect(left.map((row) => [row.accountId, row.kind])).toEqual([[bia.accountId, 'settled']]);
   });
 });
 
