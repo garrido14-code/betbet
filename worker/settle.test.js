@@ -70,7 +70,7 @@ async function openAccount(store, payload = bank()) {
 }
 
 /** A finished match, as the ESPN scoreboard would report it. */
-function scoreboard(id, home, away, completed = true, date = KICKOFF) {
+function scoreboard(id, home, away, completed = true, date = KICKOFF, state = completed ? 'post' : 'pre') {
   return {
     events: [
       {
@@ -78,7 +78,7 @@ function scoreboard(id, home, away, completed = true, date = KICKOFF) {
         date,
         competitions: [
           {
-            status: { type: { completed } },
+            status: { type: { completed, state } },
             competitors: [
               { homeAway: 'home', score: String(home) },
               { homeAway: 'away', score: String(away) },
@@ -88,6 +88,11 @@ function scoreboard(id, home, away, completed = true, date = KICKOFF) {
       },
     ],
   };
+}
+
+/** A match the scoreboard lists as being played right now. */
+function liveBoard(id, home, away, date = KICKOFF) {
+  return scoreboard(id, home, away, false, date, 'in');
 }
 
 /** A match ESPN still lists, but marked as postponed or cancelled. */
@@ -131,6 +136,14 @@ describe('referee extraction', () => {
   it('reads the real kick-off of every event it fetches', async () => {
     const started = '2026-01-01T18:00:00.000Z';
     const sheet = await fetchFinalScores(fakeEspn(scoreboard('401', 2, 0, true, started)), 'por.1', '2026-01-01');
+    expect(sheet.starts.get('401')).toBe(Date.parse(started));
+  });
+
+  it('knows a match that is under way, and never reads a running score as a final', async () => {
+    const started = '2026-01-01T18:00:00.000Z';
+    const sheet = await fetchFinalScores(fakeEspn(liveBoard('401', 1, 0, started)), 'por.1', '2026-01-01');
+    expect([...sheet.live]).toEqual(['401']);
+    expect(sheet.scores.has('401')).toBe(false);
     expect(sheet.starts.get('401')).toBe(Date.parse(started));
   });
 
@@ -536,6 +549,62 @@ describe('settlement referee', () => {
 
     expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['void']);
     expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
+  });
+
+  it('annuls a late leg as soon as the scoreboard shows the match under way', async () => {
+    // No final score is needed: the scoreboard already says the ball rolled, and
+    // the leg only reached the server twenty minutes in.
+    const kickoff = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const forged = { ...pendingBet([leg({ kickoff })]), placedAt: Date.parse(kickoff) - 30 * 60 * 1000 };
+    const original = globalThis.fetch;
+    globalThis.fetch = fakeEspn(liveBoard('401', 1, 0, kickoff));
+    try {
+      await send(store, 'PUT', '/sync', { body: { payload: bank([forged]), baseRevision: 1 }, token: account.token });
+    } finally {
+      globalThis.fetch = original;
+    }
+
+    expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['void']);
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
+    const verdicts = await (await send(store, 'GET', '/settlements?after=0', { token: account.token })).json();
+    expect(verdicts.legs).toEqual([expect.objectContaining({ betId: 'b-1', status: 'void', score: null })]);
+  });
+
+  it('keeps a late arrival open while the scoreboard still shows the match ahead', async () => {
+    // The fixture moved later: arriving after the date the backup carries is not
+    // arriving after the whistle, so the leg waits for the real start.
+    const kickoff = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const later = new Date(Date.now() + 90 * 60 * 1000).toISOString();
+    const forged = { ...pendingBet([leg({ kickoff })]), placedAt: Date.parse(kickoff) - 30 * 60 * 1000 };
+    const original = globalThis.fetch;
+    globalThis.fetch = fakeEspn(scoreboard('401', 0, 0, false, later, 'pre'));
+    try {
+      await send(store, 'PUT', '/sync', { body: { payload: bank([forged]), baseRevision: 1 }, token: account.token });
+    } finally {
+      globalThis.fetch = original;
+    }
+
+    expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['pending']);
+  });
+
+  it('annuls a late arrival in the sweep while the match is still being played', async () => {
+    const kickoff = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+    const forged = { ...pendingBet([leg({ kickoff })]), placedAt: Date.parse(kickoff) - 30 * 60 * 1000 };
+    const original = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response('down', { status: 503 }));
+    try {
+      await send(store, 'PUT', '/sync', { body: { payload: bank([forged]), baseRevision: 1 }, token: account.token });
+    } finally {
+      globalThis.fetch = original;
+    }
+    // The push could not ask the scoreboard, and the group is not due for a
+    // result yet, so only the late-arrival pass can decide this leg.
+    expect(await store.dueLegGroups(Date.now() - 150 * 60 * 1000, 10)).toHaveLength(0);
+    expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['pending']);
+
+    const result = await sweep(store, { now: Date.now(), fetch: fakeEspn(liveBoard('401', 0, 1, kickoff)) });
+    expect(result.voided).toBe(1);
+    expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['void']);
   });
 
   it('annuls a late leg in the sync itself, before any sweep runs', async () => {

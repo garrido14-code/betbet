@@ -656,8 +656,9 @@ async function annulLateLeg(store, leg, now) {
  *
  * It asks the scoreboard for the real kick-off before annulling anything: the
  * date the backup carries can be stale, and a fixture that moved later must not
- * cost a player a ticket. Only a match already finished is decided here; the
- * rest stays for the sweep.
+ * cost a player a ticket. A match under way is enough: the final score is not
+ * needed to see that the bet arrived too late, so the ticket is refunded on the
+ * spot instead of waiting for the result. The rest stays for the sweep.
  */
 async function settleArrivedLate(store, accountId, legs, now, fetchImpl) {
   const groups = new Map(legs.map((leg) => [`${leg.league}|${leg.day}`, { league: leg.league, day: leg.day }]));
@@ -672,7 +673,7 @@ async function settleArrivedLate(store, accountId, legs, now, fetchImpl) {
 
     for (const leg of legs) {
       if (leg.league !== group.league || leg.day !== group.day) continue;
-      if (!sheet.scores.has(leg.matchId)) continue;
+      if (!sheet.scores.has(leg.matchId) && !sheet.live.has(leg.matchId)) continue;
       // This leg was just indexed, so this push is its arrival.
       if (!arrivedLate(now, sheet.starts.get(leg.matchId) ?? leg.kickoff)) continue;
       if (await annulLateLeg(store, { accountId, ...leg }, now)) {
@@ -1269,6 +1270,23 @@ export function memoryStore() {
     },
     // Annuls every leg of one ticket, so the whole bet is refunded instead of
     // paying with the selections that had not started yet.
+    // Legs that only reached the server after their own match had started: what
+    // the push could not decide while the feed was down.
+    async lateArrivals(grace, limit) {
+      return [...legs.values()]
+        .filter((leg) => leg.status === 'pending' && (leg.indexedAt ?? 0) > leg.kickoff + grace)
+        .sort((a, b) => a.indexedAt - b.indexedAt)
+        .slice(0, limit)
+        .map(({ accountId, betId, matchId, league, day, kickoff, indexedAt }) => ({
+          accountId,
+          betId,
+          matchId,
+          league,
+          day,
+          kickoff,
+          indexedAt,
+        }));
+    },
     async voidBet(accountId, betId, now) {
       let changed = 0;
       for (const [key, leg] of legs) {
@@ -1682,6 +1700,16 @@ export function d1Store(db) {
     },
     // Annuls every leg of one ticket, so the whole bet is refunded instead of
     // paying with the selections that had not started yet.
+    async lateArrivals(grace, limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, league, day, kickoff, indexed_at AS indexedAt FROM bet_legs WHERE status = 'pending' AND indexed_at > kickoff + ? ORDER BY indexed_at ASC LIMIT ?",
+        )
+        .bind(grace, limit)
+        .all();
+      return rows?.results ?? [];
+    },
     async voidBet(accountId, betId, now) {
       await ensure();
       const result = await db
@@ -1844,6 +1872,9 @@ export async function fetchFinalScores(fetchImpl, league, day) {
   const scores = new Map();
   const voids = new Set();
   const starts = new Map();
+  // The matches the scoreboard shows under way: their real kick-off is known, so
+  // a leg that only arrived after it can be annulled before the final score.
+  const live = new Set();
   for (const event of Array.isArray(json?.events) ? json.events : []) {
     const competition = event?.competitions?.[0];
     const id = String(event?.id ?? competition?.id);
@@ -1853,7 +1884,9 @@ export async function fetchFinalScores(fetchImpl, league, day) {
       voids.add(id);
       continue;
     }
-    const completed = competition?.status?.type?.completed ?? event?.status?.type?.completed;
+    const type = competition?.status?.type ?? event?.status?.type;
+    const completed = type?.completed;
+    if (!completed && type?.state === 'in') live.add(id);
     if (!completed) continue;
     const competitors = Array.isArray(competition?.competitors) ? competition.competitors : [];
     const home = competitors.find((team) => team?.homeAway === 'home');
@@ -1863,7 +1896,7 @@ export async function fetchFinalScores(fetchImpl, league, day) {
     if (gh === null || ga === null) continue;
     scores.set(id, { gh, ga });
   }
-  return { scores, voids, starts };
+  return { scores, voids, starts, live };
 }
 
 /**
@@ -1933,19 +1966,47 @@ export async function sweep(store, options = {}) {
     await close(late);
   }
 
-  // Read after that pass, so a group whose only legs were just annulled is not
-  // fetched for nothing.
-  const groups = await store.dueLegGroups(now - MATCH_ENDED_AFTER_MS, options.maxGroups ?? SWEEP.groups);
-
-  for (const group of groups) {
-    let sheet;
+  // One scoreboard per league and day, so a group fetched for a late arrival is
+  // not asked for again by the loop below.
+  const sheets = new Map();
+  const sheetFor = async (league, day) => {
+    const key = `${league}|${day}`;
+    if (sheets.has(key)) return sheets.get(key);
+    let sheet = null;
     try {
-      sheet = await fetchFinalScores(fetchImpl, group.league, group.day);
+      sheet = await fetchFinalScores(fetchImpl, league, day);
       fetched += 1;
     } catch {
       failed += 1;
-      continue;
     }
+    sheets.set(key, sheet);
+    return sheet;
+  };
+
+  // A leg that only reached the server after its own match had started is
+  // annulled as soon as the scoreboard shows the match under way: the final
+  // score is not needed to see that the bet arrived too late, and waiting for it
+  // would keep the refund pending for the rest of the game. This is the backstop
+  // for the push, which does the same whenever it can reach the feed.
+  for (const leg of await store.lateArrivals(LATE_LEG_GRACE_MS, SWEEP.legs)) {
+    const sheet = await sheetFor(leg.league, leg.day);
+    if (!sheet) continue;
+    const started = sheet.scores.has(leg.matchId) || sheet.live.has(leg.matchId);
+    if (!started) continue;
+    if (!arrivedLate(leg.indexedAt, sheet.starts.get(leg.matchId) ?? leg.kickoff)) continue;
+    if (await annulLateLeg(store, leg, now)) {
+      voided += 1;
+      await close(leg);
+    }
+  }
+
+  // Read after those passes, so a group whose only legs were just annulled is
+  // not fetched for nothing.
+  const groups = await store.dueLegGroups(now - MATCH_ENDED_AFTER_MS, options.maxGroups ?? SWEEP.groups);
+
+  for (const group of groups) {
+    const sheet = await sheetFor(group.league, group.day);
+    if (!sheet) continue;
 
     const legs = await store.pendingLegsFor(group.league, group.day, now - MATCH_ENDED_AFTER_MS, SWEEP.legs);
     for (const leg of legs) {

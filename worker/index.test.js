@@ -22,6 +22,9 @@ function fakeStore() {
     async lateTickets() {
       return [];
     },
+    async lateArrivals() {
+      return [];
+    },
     async expireLegs() {
       return [];
     },

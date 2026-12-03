@@ -153,6 +153,21 @@ export interface SyncStore {
   claimScores(accountId: string): Promise<Map<string, number>>;
   accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
+  /** Pending legs that only reached the server after their own kick-off. */
+  lateArrivals(
+    grace: number,
+    limit: number,
+  ): Promise<
+    {
+      accountId: string;
+      betId: string;
+      matchId: string;
+      league: string;
+      day: string;
+      kickoff: number;
+      indexedAt: number;
+    }[]
+  >;
   pendingLegsFor(
     league: string,
     day: string,
@@ -228,6 +243,8 @@ export function fetchFinalScores(
   voids: Set<string>;
   /** Real kick-off of every event the scoreboard lists, by event id. */
   starts: Map<string, number>;
+  /** Events the scoreboard shows under way, by event id. */
+  live: Set<string>;
 }>;
 export function sweep(
   store: SyncStore,
