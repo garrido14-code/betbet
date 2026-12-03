@@ -340,7 +340,10 @@ describe('server verdicts applied on the client', () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(
-        JSON.stringify({ legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7 }], cursor: 7 }),
+        JSON.stringify({
+          legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7, reason: 'late' }],
+          cursor: 7,
+        }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )) as unknown as typeof fetch;
 
@@ -356,6 +359,8 @@ describe('server verdicts applied on the client', () => {
       expect(settled).toHaveLength(1);
       expect(settled[0].status).toBe('void');
       expect(settled[0].payout).toBe(10);
+      // The cause travels with the verdict, so the toast can name it.
+      expect(settled[0].legs[0].voidReason).toBe('late');
 
       const bet = wallet.walletSnapshot().bets[0];
       expect(bet.status).toBe('void');
@@ -383,7 +388,10 @@ describe('server verdicts applied on the client', () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(
-        JSON.stringify({ legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7 }], cursor: 7 }),
+        JSON.stringify({
+          legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7, reason: 'late' }],
+          cursor: 7,
+        }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )) as unknown as typeof fetch;
 
@@ -402,6 +410,7 @@ describe('server verdicts applied on the client', () => {
       expect(corrected).toHaveLength(1);
       expect(corrected[0].status).toBe('void');
       expect(corrected[0].payout).toBe(10);
+      expect(corrected[0].legs[0].voidReason).toBe('late');
 
       const bet = wallet.walletSnapshot().bets[0];
       expect(bet.status).toBe('void');

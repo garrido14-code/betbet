@@ -20,6 +20,18 @@ const LATE_BET_GRACE_MS = 5 * 60 * 1000;
 export type BetStatus = 'pending' | 'won' | 'lost' | 'cashed' | 'void';
 export type BetType = 'single' | 'multiple';
 export type LegStatus = 'pending' | 'won' | 'lost' | 'void';
+/** Why a leg was annulled, as the server said: without it the app cannot explain the refund. */
+export type VoidReason = 'late' | 'placed' | 'postponed' | 'missing' | 'expired';
+
+export function isVoidReason(value: unknown): value is VoidReason {
+  return (
+    value === 'late' ||
+    value === 'placed' ||
+    value === 'postponed' ||
+    value === 'missing' ||
+    value === 'expired'
+  );
+}
 
 export interface Leg {
   matchId: string;
@@ -34,6 +46,8 @@ export interface Leg {
   kickoff: string;
   day: string;
   status: LegStatus;
+  /** Why this leg was annulled, when the server said. */
+  voidReason?: VoidReason;
 }
 
 export interface Bet {
@@ -355,7 +369,11 @@ function payment(bet: Bet, legs: Leg[]): { status: BetStatus; payout: number } {
  * `voidIds` were postponed or cancelled: their legs are annulled (odds 1), so a
  * multiple pays with the selections that survived and an all-void bet refunds.
  */
-export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet[] {
+export function settleMatches(
+  matches: Match[],
+  voidIds?: Iterable<string>,
+  reasons?: Map<string, VoidReason>,
+): Bet[] {
   const byId = new Map(matches.map((m) => [m.id, m]));
   const annulled = new Set(voidIds ?? []);
   const settled: Bet[] = [];
@@ -369,9 +387,10 @@ export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet
     // (an empty product is 1) instead of paying a result the player already knew.
     const late = bet.legs.some((leg) => placedAfterStart(bet, leg));
     const legs = bet.legs.map((leg) => {
-      if (late) return { ...leg, status: 'void' as const };
+      if (late) return { ...leg, status: 'void' as const, voidReason: 'placed' as const };
       if (leg.status !== 'pending') return leg;
-      if (annulled.has(leg.matchId)) return { ...leg, status: 'void' as const };
+      if (annulled.has(leg.matchId))
+        return { ...leg, status: 'void' as const, voidReason: reasons?.get(leg.matchId) };
       const match = byId.get(leg.matchId);
       // A postponed fixture is not a 0–0 result; the server annuls it instead.
       if (!match || match.state !== 'post' || match.postponed) return leg;
@@ -426,7 +445,7 @@ export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet
  * down when the phone had paid more, up when it had paid less than the refund.
  * The same verdict arriving twice changes nothing.
  */
-export function applyVoidCorrections(voidIds: Iterable<string>): Bet[] {
+export function applyVoidCorrections(voidIds: Iterable<string>, reasons?: Map<string, VoidReason>): Bet[] {
   const ids = new Set(voidIds);
   if (ids.size === 0) return [];
 
@@ -439,7 +458,9 @@ export function applyVoidCorrections(voidIds: Iterable<string>): Bet[] {
     if (bet.status === 'pending' || !bet.legs.some((leg) => ids.has(leg.matchId))) return bet;
 
     const legs = bet.legs.map((leg) =>
-      ids.has(leg.matchId) && leg.status !== 'void' ? { ...leg, status: 'void' as const } : leg,
+      ids.has(leg.matchId) && leg.status !== 'void'
+        ? { ...leg, status: 'void' as const, voidReason: reasons?.get(leg.matchId) }
+        : leg,
     );
     const { status, payout } = payment(bet, legs);
     const untouched = status === bet.status && payout === bet.payout && legs.every((l, i) => l === bet.legs[i]);

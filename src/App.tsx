@@ -40,6 +40,7 @@ import {
   type Mission,
 } from './lib/progress';
 import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
+import { correctionToast, refundToast } from './lib/refund';
 import { observeServerNow } from './lib/clock';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
@@ -158,19 +159,14 @@ export default function App() {
       // payout is restated, and the points follow it in either direction.
       if (settled.some((b) => b.adjustment !== undefined)) {
         const moved = settled.reduce((sum, b) => sum + (b.adjustment ?? 0), 0);
-        const amount = moved === 0 ? '' : moved > 0 ? ` · +${moved} pts devolvidos` : ` · −${-moved} pts`;
-        notify(`Bilhete anulado pelo servidor${amount}`, moved > 0 ? 'win' : 'err');
+        const corrected = settled.find((b) => b.adjustment !== undefined) ?? settled[0];
+        notify(correctionToast(corrected, moved), moved < 0 ? 'err' : 'win');
         buzz(16);
         return;
       }
       const voided = settled.filter((b) => b.status === 'void');
       if (voided.length > 0) {
-        const refund = voided.reduce((sum, b) => sum + b.payout, 0);
-        notify(
-          voided.length === 1
-            ? `Bilhete anulado · +${refund} pts devolvidos`
-            : `${voided.length} bilhetes anulados · +${refund} pts devolvidos`,
-        );
+        notify(refundToast(voided), 'win');
         buzz(16);
         return;
       }

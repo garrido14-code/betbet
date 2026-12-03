@@ -234,11 +234,13 @@ export async function login(nickname: string, pin: string): Promise<string | nul
 export interface ServerSettlement {
   betId: string;
   matchId: string;
-  /** `void` means the match was postponed or cancelled: the leg is annulled. */
+  /** `void` means the leg was annulled: the stake comes back. */
   status: 'won' | 'lost' | 'void';
   /** Final score as `home-away`; null for an annulled leg. */
   score: string | null;
   settledAt: number;
+  /** Why an annulled leg was annulled, so the player can be told. */
+  reason?: string | null;
 }
 
 /** Legs the server already decided for this account, oldest first. */

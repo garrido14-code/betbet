@@ -648,6 +648,7 @@ async function annulLateLeg(store, leg, now) {
     score: null,
     now,
     realKickoff: null,
+    reason: 'late',
   });
 }
 
@@ -1248,10 +1249,17 @@ export function memoryStore() {
           indexedAt: indexedAt ?? 0,
         }));
     },
-    async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff }) {
+    async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff, reason }) {
       const leg = legs.get(legKey(accountId, betId, matchId));
       if (!leg || leg.status !== 'pending') return false;
-      legs.set(legKey(accountId, betId, matchId), { ...leg, status, score, settledAt: now, realKickoff });
+      legs.set(legKey(accountId, betId, matchId), {
+        ...leg,
+        status,
+        score,
+        settledAt: now,
+        realKickoff,
+        reason: reason ?? null,
+      });
       return true;
     },
     // Bets with a leg placed once its match had started, judged by the clocks
@@ -1288,11 +1296,11 @@ export function memoryStore() {
     },
     // Annuls every leg of one ticket, so the whole bet is refunded instead of
     // paying with the selections that had not started yet.
-    async voidBet(accountId, betId, now) {
+    async voidBet(accountId, betId, now, reason) {
       let changed = 0;
       for (const [key, leg] of legs) {
         if (leg.accountId !== accountId || leg.betId !== betId || leg.status !== 'pending') continue;
-        legs.set(key, { ...leg, status: 'void', score: null, settledAt: now, realKickoff: null });
+        legs.set(key, { ...leg, status: 'void', score: null, settledAt: now, realKickoff: null, reason: reason ?? null });
         changed += 1;
       }
       return changed;
@@ -1301,7 +1309,7 @@ export function memoryStore() {
       const expired = [];
       for (const [key, leg] of legs) {
         if (leg.status !== 'pending' || leg.kickoff > cutoff) continue;
-        legs.set(key, { ...leg, status: 'void', score: null, settledAt: now, realKickoff: null });
+        legs.set(key, { ...leg, status: 'void', score: null, settledAt: now, realKickoff: null, reason: 'expired' });
         expired.push({ accountId: leg.accountId, betId: leg.betId });
       }
       return expired;
@@ -1349,6 +1357,7 @@ export function memoryStore() {
           status: leg.status,
           score: leg.score,
           settledAt: leg.settledAt,
+          reason: leg.reason ?? null,
         }));
     },
     async pruneLegs(cutoff) {
@@ -1363,7 +1372,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, created_at INTEGER)',
   'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, PRIMARY KEY (account_id, bet_id, match_id))',
+  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, reason TEXT, PRIMARY KEY (account_id, bet_id, match_id))',
   'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
@@ -1389,7 +1398,12 @@ const COLUMNS = [
 ];
 
 /** Columns the leg table gained after it existed, for the same reason. */
-const LEG_COLUMNS = ['indexed_at INTEGER NOT NULL DEFAULT 0', 'placed_at INTEGER NOT NULL DEFAULT 0', 'real_kickoff INTEGER'];
+const LEG_COLUMNS = [
+  'indexed_at INTEGER NOT NULL DEFAULT 0',
+  'placed_at INTEGER NOT NULL DEFAULT 0',
+  'real_kickoff INTEGER',
+  'reason TEXT',
+];
 
 const SCORE_COLUMNS = ['xp INTEGER NOT NULL DEFAULT 0'];
 
@@ -1674,13 +1688,13 @@ export function d1Store(db) {
         .all();
       return rows?.results ?? [];
     },
-    async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff }) {
+    async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff, reason }) {
       await ensure();
       const result = await db
         .prepare(
-          "UPDATE bet_legs SET status = ?, score = ?, settled_at = ?, real_kickoff = ? WHERE account_id = ? AND bet_id = ? AND match_id = ? AND status = 'pending'",
+          "UPDATE bet_legs SET status = ?, score = ?, settled_at = ?, real_kickoff = ?, reason = ? WHERE account_id = ? AND bet_id = ? AND match_id = ? AND status = 'pending'",
         )
-        .bind(status, score, now, realKickoff, accountId, betId, matchId)
+        .bind(status, score, now, realKickoff, reason ?? null, accountId, betId, matchId)
         .run();
       return (result?.meta?.changes ?? 0) > 0;
     },
@@ -1714,13 +1728,13 @@ export function d1Store(db) {
     },
     // Annuls every leg of one ticket, so the whole bet is refunded instead of
     // paying with the selections that had not started yet.
-    async voidBet(accountId, betId, now) {
+    async voidBet(accountId, betId, now, reason) {
       await ensure();
       const result = await db
         .prepare(
-          "UPDATE bet_legs SET status = 'void', score = NULL, settled_at = ?, real_kickoff = NULL WHERE account_id = ? AND bet_id = ? AND status = 'pending'",
+          "UPDATE bet_legs SET status = 'void', score = NULL, settled_at = ?, real_kickoff = NULL, reason = ? WHERE account_id = ? AND bet_id = ? AND status = 'pending'",
         )
-        .bind(now, accountId, betId)
+        .bind(now, reason ?? null, accountId, betId)
         .run();
       return result?.meta?.changes ?? 0;
     },
@@ -1779,7 +1793,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          "SELECT bet_id AS betId, match_id AS matchId, status, score, settled_at AS settledAt FROM bet_legs WHERE account_id = ? AND status <> 'pending' AND settled_at > ? ORDER BY settled_at ASC LIMIT ?",
+          "SELECT bet_id AS betId, match_id AS matchId, status, score, settled_at AS settledAt, reason FROM bet_legs WHERE account_id = ? AND status <> 'pending' AND settled_at > ? ORDER BY settled_at ASC LIMIT ?",
         )
         .bind(accountId, after, limit)
         .all();
@@ -1789,7 +1803,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          "UPDATE bet_legs SET status = 'void', settled_at = ?, real_kickoff = NULL WHERE status = 'pending' AND kickoff <= ? RETURNING account_id AS accountId, bet_id AS betId",
+          "UPDATE bet_legs SET status = 'void', settled_at = ?, real_kickoff = NULL, reason = 'expired' WHERE status = 'pending' AND kickoff <= ? RETURNING account_id AS accountId, bet_id AS betId",
         )
         .bind(now, cutoff)
         .all();
@@ -1966,7 +1980,7 @@ export async function sweep(store, options = {}) {
   // itself closed betting on, so this asks no scoreboard — and it runs first, so
   // the loop below never decides one of these legs.
   for (const late of await store.lateTickets(LATE_BET_GRACE_MS, SWEEP.late)) {
-    voided += await store.voidBet(late.accountId, late.betId, now);
+    voided += await store.voidBet(late.accountId, late.betId, now, 'placed');
     await close(late);
   }
 
@@ -2073,6 +2087,7 @@ export async function sweep(store, options = {}) {
         score: null,
         now,
         realKickoff: sheet.starts.get(leg.matchId) ?? null,
+        reason: sheet.voids.has(leg.matchId) ? 'postponed' : 'missing',
       });
       if (changed) {
         voided += 1;

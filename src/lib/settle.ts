@@ -17,7 +17,7 @@
 
 import { account, settlements } from './account';
 import type { Match } from './types';
-import { applyVoidCorrections, settleMatches, type Bet } from './wallet';
+import { applyVoidCorrections, isVoidReason, settleMatches, type Bet, type VoidReason } from './wallet';
 
 const CURSOR_KEY = 'betbet.settled.v1';
 
@@ -39,6 +39,8 @@ interface Verdict {
   status: string;
   score?: string | number | null;
   settledAt: number;
+  /** Why an annulled leg was annulled, so the refund can be explained. */
+  reason?: string | null;
 }
 
 /**
@@ -132,11 +134,13 @@ export async function applyServerSettlements(timeoutMs = SETTLE_TIMEOUT_MS): Pro
 function applyVerdicts(legs: Verdict[]): Bet[] {
   const byId = new Map<string, Match>();
   const voidIds = new Set<string>();
+  const reasons = new Map<string, VoidReason>();
   for (const leg of legs) {
     // A postponed or cancelled match carries no score, only a verdict: annul it
     // so the bet closes instead of waiting for a result that will never come.
     if (leg.status === 'void') {
       voidIds.add(leg.matchId);
+      if (isVoidReason(leg.reason)) reasons.set(leg.matchId, leg.reason);
       continue;
     }
     if (byId.has(leg.matchId)) continue;
@@ -144,10 +148,10 @@ function applyVerdicts(legs: Verdict[]): Bet[] {
     if (match) byId.set(leg.matchId, match);
   }
 
-  const settled = settleMatches([...byId.values()], voidIds);
+  const settled = settleMatches([...byId.values()], voidIds, reasons);
   // Verdicts for bets the phone had already closed: annul them and take back
   // whatever this phone paid for them.
-  const corrected = applyVoidCorrections(voidIds);
+  const corrected = applyVoidCorrections(voidIds, reasons);
   return [...settled, ...corrected];
 }
 

@@ -14,6 +14,7 @@ import {
   type SyncOutcome,
 } from '../lib/sync';
 import { divisionOf, nextDivision } from '../lib/ranking';
+import { refundDetail } from '../lib/refund';
 import {
   ACHIEVEMENTS,
   MISSIONS,
@@ -29,7 +30,7 @@ function statusLabel(status: 'pending' | 'won' | 'lost' | 'cashed' | 'void') {
   if (status === 'won') return { cls: 'badge won', txt: 'Ganha' };
   if (status === 'lost') return { cls: 'badge lost', txt: 'Perdida' };
   if (status === 'cashed') return { cls: 'badge cashed', txt: 'Fechada' };
-  if (status === 'void') return { cls: 'badge cashed', txt: 'Anulada' };
+  if (status === 'void') return { cls: 'badge cashed', txt: 'Devolvida' };
   return { cls: 'badge pend', txt: 'Aberta' };
 }
 
@@ -395,7 +396,7 @@ export function Account({
                 ? { cls: 'badge pend', txt: 'A confirmar' }
                 : statusLabel(bet.status);
             const detail = bet.legs
-              .map((leg) => `${leg.label} @ ${oddText(leg.odds)}`)
+              .map((leg) => `${leg.label} @ ${oddText(leg.odds)}${leg.status === 'void' ? ' · devolvida' : ''}`)
               .join(' · ');
             return (
               <div className="hist" key={bet.id}>
@@ -409,6 +410,7 @@ export function Account({
                         ? ` · ${timeOfDay(bet.legs[0].kickoff)}`
                         : ''}
                   </div>
+                  {bet.status === 'void' && <div className="hist__s">{refundDetail(bet)}</div>}
                 </div>
                 <div className="hist__r">
                   <b

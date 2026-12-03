@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import { correctionToast, refundDetail, refundToast, voidReasonOf } from './refund';
+import type { Bet, Leg, VoidReason } from './wallet';
+
+function leg(overrides: Partial<Leg> = {}): Leg {
+  return {
+    matchId: '401',
+    market: 'home',
+    label: 'Casa',
+    odds: 2,
+    homeName: 'A',
+    awayName: 'B',
+    league: 'POR',
+    kickoff: '2026-12-03T20:00:00.000Z',
+    day: '2026-12-03',
+    status: 'void',
+    ...overrides,
+  };
+}
+
+function bet(status: Bet['status'], payout: number, legs: Leg[] = [leg({ voidReason: 'late' })]): Bet {
+  return {
+    id: `b-${payout}`,
+    type: 'single',
+    legs,
+    odds: 2,
+    stake: 10,
+    potential: 20,
+    placedAt: 1,
+    status,
+    payout,
+    settledAt: 2,
+    finalScore: null,
+  };
+}
+
+describe('refund wording', () => {
+  it('names the ten-minute rule and the points that came back', () => {
+    const late = bet('void', 10);
+    expect(voidReasonOf(late)).toBe('late');
+    expect(refundDetail(late)).toBe('chegou depois do apito · 10 pts devolvidos');
+    expect(refundToast([late])).toBe('Devolvida: chegou depois do apito · +10 pts');
+  });
+
+  it('gives every cause its own words', () => {
+    const causes: VoidReason[] = ['late', 'placed', 'postponed', 'missing', 'expired'];
+    for (const cause of causes) {
+      const ticket = bet('void', 10, [leg({ voidReason: cause })]);
+      expect(refundToast([ticket])).toMatch(/^Devolvida: .+ · \+10 pts$/);
+      expect(refundDetail(ticket)).toContain('10 pts devolvidos');
+    }
+    expect(refundToast([bet('void', 10, [leg({ voidReason: 'postponed' })])])).toBe(
+      'Devolvida: o jogo foi adiado · +10 pts',
+    );
+    expect(refundToast([bet('void', 10, [leg({ voidReason: 'placed' })])])).toBe(
+      'Devolvida: foi feita com o jogo a começar · +10 pts',
+    );
+  });
+
+  it('only names a cause for a batch when every ticket shares it', () => {
+    const late = bet('void', 10);
+    const postponed = { ...bet('void', 5, [leg({ voidReason: 'postponed' })]), id: 'b-2' };
+    expect(refundToast([late, late])).toBe('Devolvidas: chegou depois do apito · +20 pts');
+    expect(refundToast([late, postponed])).toBe('2 apostas devolvidas · +15 pts');
+  });
+
+  it('keeps the cause when the server took a payout back', () => {
+    const paid = bet('won', 18);
+    expect(correctionToast(paid, -8)).toBe('Chegou depois do apito · −8 pts');
+    expect(correctionToast(paid, 2)).toBe('Devolvida: chegou depois do apito · +2 pts');
+    expect(correctionToast(paid, 0)).toBe('Devolvida: chegou depois do apito');
+  });
+
+  it('does not invent a cause the server never sent', () => {
+    const unknown = bet('void', 10, [leg({ voidReason: undefined })]);
+    expect(voidReasonOf(unknown)).toBeNull();
+    expect(refundToast([unknown])).toBe('Devolvida: a perna não contou · +10 pts');
+    expect(refundDetail(bet('won', 18))).toBeNull();
+  });
+});

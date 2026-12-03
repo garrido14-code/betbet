@@ -385,8 +385,12 @@ describe('settlement referee', () => {
     expect(result.closed).toEqual([expect.objectContaining({ status: 'void' })]);
     expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
 
+    // The reason reaches the phone with the verdict: it is the whole message of
+    // the refund, and without it the app could only say "annulled".
     const verdicts = await (await send(store, 'GET', '/settlements?after=0', { token: account.token })).json();
-    expect(verdicts.legs).toEqual([{ betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: NOW }]);
+    expect(verdicts.legs).toEqual([
+      { betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: NOW, reason: 'placed' },
+    ]);
   });
 
   it('annuls only the ticket placed after the whistle, on a match both tickets share', async () => {
@@ -412,8 +416,8 @@ describe('settlement referee', () => {
     expect(verdicts.legs).toHaveLength(2);
     expect(verdicts.legs).toEqual(
       expect.arrayContaining([
-        { betId: 'b-early', matchId: '401', status: 'won', score: '2-0', settledAt: NOW },
-        { betId: 'b-late', matchId: '401', status: 'void', score: null, settledAt: NOW },
+        { betId: 'b-early', matchId: '401', status: 'won', score: '2-0', settledAt: NOW, reason: null },
+        { betId: 'b-late', matchId: '401', status: 'void', score: null, settledAt: NOW, reason: 'placed' },
       ]),
     );
 
@@ -531,7 +535,9 @@ describe('settlement referee', () => {
     expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
 
     const verdicts = await (await send(store, 'GET', '/settlements?after=0', { token: account.token })).json();
-    expect(verdicts.legs).toEqual([{ betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: now }]);
+    expect(verdicts.legs).toEqual([
+      { betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: now, reason: 'late' },
+    ]);
   });
 
   it('annuls a leg that reaches the server twenty minutes into the match', async () => {
@@ -733,7 +739,9 @@ describe('settlement referee', () => {
     expect(first.settled).toBe(0);
 
     const legs = await (await send(store, 'GET', '/settlements?after=0', { token: account.token })).json();
-    expect(legs.legs).toEqual([{ betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: NOW }]);
+    expect(legs.legs).toEqual([
+      { betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: NOW, reason: 'postponed' },
+    ]);
 
     const again = await sweep(store, { now: NOW + 60_000, fetch: fakeEspn(annulledBoard('401')) });
     expect(again.voided).toBe(0);

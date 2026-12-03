@@ -76,6 +76,8 @@ export interface SettledLeg {
   status: 'won' | 'lost' | 'void';
   score: string | null;
   settledAt: number;
+  /** Why an annulled leg was annulled: `late`, `placed`, `postponed`, `missing`, `expired`. */
+  reason: string | null;
 }
 
 export interface IndexedLeg {
@@ -193,6 +195,8 @@ export interface SyncStore {
     now: number;
     /** The real start of the match, or null when the scoreboard never showed it. */
     realKickoff: number | null;
+    /** Why the leg is annulled, kept so the app can explain the refund. */
+    reason?: string | null;
   }): Promise<boolean>;
   /**
    * Tickets with a pending leg placed after its match had started, so they can
@@ -200,7 +204,7 @@ export interface SyncStore {
    */
   lateTickets(grace: number, limit: number): Promise<{ accountId: string; betId: string }[]>;
   /** Annuls every pending leg of one ticket, returning how many it voided. */
-  voidBet(accountId: string, betId: string, now: number): Promise<number>;
+  voidBet(accountId: string, betId: string, now: number, reason?: string): Promise<number>;
   settledLegs(accountId: string, after: number, limit: number): Promise<SettledLeg[]>;
   /** Annuls the pending legs whose kick-off is older than the cutoff, returning them. */
   expireLegs(cutoff: number, now: number): Promise<{ accountId: string; betId: string }[]>;

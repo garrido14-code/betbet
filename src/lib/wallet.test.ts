@@ -211,6 +211,16 @@ describe('settleMatches', () => {
     expect(getWallet().balance).toBe(START_BALANCE - 10);
   });
 
+  it('keeps the reason the server gave for an annulled leg', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    const settled = settleMatches([], ['m1'], new Map([['m1', 'late' as const]]));
+    expect(settled[0].status).toBe('void');
+    expect(settled[0].payout).toBe(10);
+    expect(settled[0].legs[0].voidReason).toBe('late');
+    // Without a reason nothing is invented: the leg is annulled all the same.
+    expect(settleMatches([], ['m1'])).toHaveLength(0);
+  });
+
   it('leaves bets alone while the match is still playing', () => {
     placeBets('single', [pick(makeMatch('m1'), 10)]);
     const live = makeMatch('m1', { state: 'in', minute: 60 });

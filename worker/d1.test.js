@@ -346,6 +346,49 @@ describe('D1 syncLegs', () => {
   });
 });
 
+describe('D1 reasons', () => {
+  it('keeps why a leg was annulled and hands it to the phone', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-2', '402')], NOW);
+    expect(
+      await store.settleLeg({
+        accountId: ACCOUNT,
+        betId: 'b-1',
+        matchId: '401',
+        status: 'void',
+        score: null,
+        now: NOW,
+        realKickoff: null,
+        reason: 'late',
+      }),
+    ).toBe(true);
+    expect(await store.voidBet(ACCOUNT, 'b-2', NOW + 1000, 'placed')).toBe(1);
+
+    expect(await store.settledLegs(ACCOUNT, 0, 10)).toEqual([
+      { betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: NOW, reason: 'late' },
+      { betId: 'b-2', matchId: '402', status: 'void', score: null, settledAt: NOW + 1000, reason: 'placed' },
+    ]);
+    // A decided win carries no reason: the column is only for annulments.
+    await store.syncLegs(ACCOUNT, [indexed('b-3', '403')], NOW);
+    await store.settleLeg({
+      accountId: ACCOUNT,
+      betId: 'b-3',
+      matchId: '403',
+      status: 'won',
+      score: '2-0',
+      now: NOW + 2000,
+      realKickoff: KICKOFF,
+    });
+    expect((await store.settledLegs(ACCOUNT, 0, 10)).at(-1)).toMatchObject({ betId: 'b-3', reason: null });
+  });
+
+  it('marks a leg it had to expire', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-1', '401', STALE)], NOW - 4 * DAY_MS);
+
+    expect(await store.expireLegs(STALE, NOW)).toEqual([{ accountId: ACCOUNT, betId: 'b-1' }]);
+    expect((await store.settledLegs(ACCOUNT, 0, 10))[0]).toMatchObject({ status: 'void', reason: 'expired' });
+  });
+});
+
 describe('D1 lateArrivals', () => {
   it('finds only the pending legs that arrived after their kick-off', async () => {
     const grace = 10 * 60 * 1000;
@@ -581,7 +624,7 @@ describe('D1 settledLegs', () => {
 
   it('delivers what was decided after the cursor, for this account only', async () => {
     expect(await store.settledLegs(ACCOUNT, at(2), 10)).toEqual([
-      { betId: 'b-3', matchId: '403', status: 'void', score: null, settledAt: at(1) },
+      { betId: 'b-3', matchId: '403', status: 'void', score: null, settledAt: at(1), reason: null },
     ]);
   });
 
