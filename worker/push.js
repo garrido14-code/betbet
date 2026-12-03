@@ -194,14 +194,107 @@ export function messageFor(counts, now) {
   if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
   if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
   if (voided) parts.push(refundLine(counts));
+  // One ticket in the message is one ticket to open: the tap lands on it. With
+  // several, one tap cannot choose, so the app itself is the destination.
+  const bets = Array.isArray(counts.bets) ? counts.bets.filter(Boolean) : [];
+  const bet = total === 1 && bets.length === 1 ? bets[0] : null;
   return {
     title,
     // The minute follows the verdict, so the sentences a player already knows
     // keep their place and their words.
     body: `${parts.join(' · ')}. Confirmado às ${confirmedClock(now)}. Toca para ver o resultado.`,
-    url: '/',
-    tag: `betbet-${Math.floor(now / 60000)}`,
+    url: bet === null ? '/' : `/?bet=${encodeURIComponent(String(bet))}`,
+    tag: bet === null ? `betbet-${Math.floor(now / 60000)}` : `betbet-bet-${bet}`,
   };
+}
+
+/**
+ * A multiple that is still waiting on other legs but has just lost one of them:
+ * the ticket did not close, but what it can pay changed, and the number the
+ * player last saw is no longer the one that applies.
+ *
+ * One ticket gives the odds it now pays and a link straight to it; several give
+ * the list of new odds and the app's own page, since one tap cannot open all.
+ */
+export function messageForOpenVoid(tickets, now) {
+  const list = (Array.isArray(tickets) ? tickets : []).filter((ticket) => Number(ticket?.odds) > 0);
+  const odd = (value) => Number(value).toFixed(2);
+  if (list.length === 1) {
+    const cause = VOID_CAUSE_TEXT[list[0].cause] ?? null;
+    return {
+      title: 'Seleção anulada',
+      body: `Perna anulada${cause ? `: ${cause}` : ''}. A tua múltipla fica com odd ${odd(
+        list[0].odds,
+      )}. Toca para ver o bilhete.`,
+      url: `/?bet=${encodeURIComponent(String(list[0].betId ?? ''))}`,
+      tag: `betbet-bet-${list[0].betId}`,
+    };
+  }
+  return {
+    title: `${list.length} seleções anuladas`,
+    body: `Múltiplas abertas com odd nova: ${list.map((ticket) => odd(ticket.odds)).join(', ')}. Toca para ver os bilhetes.`,
+    url: '/',
+    tag: `betbet-open-void-${Math.floor(Number(now) / 60000)}`,
+  };
+}
+
+/** Sends one message to every device of one player; forgets the dead endpoints. */
+async function deliver(store, accountId, message, config, options, now) {
+  let subs;
+  try {
+    subs = await store.pushSubsFor(accountId);
+  } catch {
+    return { sent: 0, failed: 0, gone: 0 };
+  }
+  const out = { sent: 0, failed: 0, gone: 0 };
+  if (!subs || subs.length === 0) return out;
+  for (const subscription of subs) {
+    try {
+      const status = await sendPush(subscription, message, config, options.fetch ?? fetch, now);
+      if (status >= 200 && status < 300) out.sent += 1;
+      else if (status === 404 || status === 410) {
+        // The browser dropped the subscription: forget it instead of retrying.
+        out.gone += 1;
+        await store.deletePushSub(subscription.endpoint, accountId).catch(() => undefined);
+      } else out.failed += 1;
+    } catch {
+      out.failed += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Tells every device of one player that an open multiple changed price, once per
+ * player per run: two legs annulled in the same ticket are one piece of news.
+ */
+export async function notifyOpenVoids(store, tickets, config, options = {}) {
+  if (!config?.publicKey || !config?.privateJwk || !config?.subject) {
+    return { sent: 0, failed: 0, gone: 0 };
+  }
+  if (!Array.isArray(tickets) || tickets.length === 0) return { sent: 0, failed: 0, gone: 0 };
+
+  const now = Number(options.now) || Date.now();
+  const perAccount = new Map();
+  for (const ticket of tickets) {
+    if (!ticket || !ticket.accountId) continue;
+    // Without a price there is nothing this message could promise.
+    if (!(Number(ticket.odds) > 0)) continue;
+    // A ticket announced twice keeps only its latest price.
+    const byBet = perAccount.get(ticket.accountId) ?? new Map();
+    byBet.set(ticket.betId, ticket);
+    perAccount.set(ticket.accountId, byBet);
+  }
+
+  const total = { sent: 0, failed: 0, gone: 0 };
+  for (const [accountId, byBet] of perAccount) {
+    const message = messageForOpenVoid([...byBet.values()], now);
+    const result = await deliver(store, accountId, message, config, options, now);
+    total.sent += result.sent;
+    total.failed += result.failed;
+    total.gone += result.gone;
+  }
+  return total;
 }
 
 /**
@@ -224,7 +317,9 @@ export async function notifySettled(store, closed, config, options = {}) {
       refund: 0,
       payout: 0,
       causes: [],
+      bets: [],
     };
+    if (ticket.betId) counts.bets.push(ticket.betId);
     if (ticket.status === 'won') {
       counts.won += 1;
       counts.payout += Number(ticket.payout) || 0;
@@ -236,33 +331,14 @@ export async function notifySettled(store, closed, config, options = {}) {
     perAccount.set(ticket.accountId, counts);
   }
 
-  let sent = 0;
-  let failed = 0;
-  let gone = 0;
+  const total = { sent: 0, failed: 0, gone: 0 };
   for (const [accountId, counts] of perAccount) {
-    let subs;
-    try {
-      subs = await store.pushSubsFor(accountId);
-    } catch {
-      continue;
-    }
-    if (!subs || subs.length === 0) continue;
-    const message = messageFor(counts, now);
-    for (const subscription of subs) {
-      try {
-        const status = await sendPush(subscription, message, config, options.fetch ?? fetch, now);
-        if (status >= 200 && status < 300) sent += 1;
-        else if (status === 404 || status === 410) {
-          // The browser dropped the subscription: forget it instead of retrying.
-          gone += 1;
-          await store.deletePushSub(subscription.endpoint, accountId).catch(() => undefined);
-        } else failed += 1;
-      } catch {
-        failed += 1;
-      }
-    }
+    const result = await deliver(store, accountId, messageFor(counts, now), config, options, now);
+    total.sent += result.sent;
+    total.failed += result.failed;
+    total.gone += result.gone;
   }
-  return { sent, failed, gone };
+  return total;
 }
 
 /** The VAPID material from the environment, or null when it is not configured. */

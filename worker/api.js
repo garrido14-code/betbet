@@ -9,7 +9,7 @@
  */
 
 import { FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
-import { notifySettled } from './push.js';
+import { notifyOpenVoids, notifySettled } from './push.js';
 
 /** Ceiling for the synced backup and, with a little slack for the wrapper, for
  *  the whole request body. A backup of ~1000 bets fits; anything larger is
@@ -663,6 +663,9 @@ async function annulLateLeg(store, leg, now) {
  */
 async function settleArrivedLate(store, accountId, legs, now, fetchImpl) {
   const groups = new Map(legs.map((leg) => [`${leg.league}|${leg.day}`, { league: leg.league, day: leg.day }]));
+  // Multiples that stayed open and now pay something else, so the phone hears
+  // about it on the sync that annulled the leg, not on a later sweep.
+  const notices = new Map();
 
   for (const group of groups.values()) {
     let sheet;
@@ -679,9 +682,12 @@ async function settleArrivedLate(store, accountId, legs, now, fetchImpl) {
       if (!arrivedLate(now, sheet.starts.get(leg.matchId) ?? leg.kickoff)) continue;
       if (await annulLateLeg(store, { accountId, ...leg }, now)) {
         await closeTicket(store, { accountId, betId: leg.betId }, now);
+        const notice = await openVoidNotice(store, { accountId, betId: leg.betId });
+        if (notice) notices.set(notice.betId, notice);
       }
     }
   }
+  return [...notices.values()];
 }
 
 async function push(request, store, origin, options) {
@@ -737,7 +743,14 @@ async function push(request, store, origin, options) {
       // here, instead of waiting for the group sweep that may never come round
       // to it: the phone would keep a ticket open for a match it has seen.
       const late = added.filter((leg) => now > leg.kickoff + LATE_LEG_GRACE_MS);
-      if (late.length > 0) await settleArrivedLate(store, account.id, late, now, options.fetch ?? fetch);
+      if (late.length > 0) {
+        const notices = await settleArrivedLate(store, account.id, late, now, options.fetch ?? fetch);
+        if (notices.length > 0 && options.push) {
+          await notifyOpenVoids(store, notices, options.push, { fetch: options.fetch ?? fetch, now }).catch(
+            () => undefined,
+          );
+        }
+      }
       options.afterPush?.();
     } catch {
       /* ignore */
@@ -1318,6 +1331,7 @@ export function memoryStore() {
       return [...legs.values()]
         .filter((leg) => leg.accountId === accountId && leg.betId === betId)
         .map((leg) => ({
+          matchId: leg.matchId,
           status: leg.status,
           realKickoff: leg.realKickoff ?? null,
           indexedAt: leg.indexedAt ?? 0,
@@ -1747,14 +1761,16 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          'SELECT status, real_kickoff AS realKickoff, indexed_at AS indexedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
+          'SELECT match_id AS matchId, status, real_kickoff AS realKickoff, indexed_at AS indexedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
         )
         .bind(accountId, betId)
         .all();
       return (rows?.results ?? []).map((row) => ({
+        matchId: String(row.matchId ?? ''),
         status: row.status,
         realKickoff: row.realKickoff === null || row.realKickoff === undefined ? null : Number(row.realKickoff),
         indexedAt: Number(row.indexedAt) || 0,
+        reason: row.reason ?? null,
       }));
     },
     async claimTicket(accountId, betId, now) {
@@ -1945,8 +1961,27 @@ function stakeOfBet(payload, betId) {
 }
 
 /**
- * What a won ticket paid, in the arithmetic of payment() in src/lib/wallet.ts:
- * an annulled leg is worth odds 1, so a multiple pays on the legs that survived.
+ * The odds a ticket would pay with now, in the arithmetic of payment() in
+ * src/lib/wallet.ts: an annulled leg is worth odds 1, so a multiple pays on the
+ * legs that survived, rounded to the same two decimals. With every leg standing
+ * it is the ticket's own odds, which is already that product.
+ *
+ * The leg rows are matched by `matchId`, which is why legsOfBet() returns it: a
+ * row without one would look like a leg still waiting and pay the old price.
+ */
+export function destinationOdds(bet, legs) {
+  const done = new Map(legs.map((leg) => [leg.matchId, leg.status]));
+  const list = Array.isArray(bet?.legs) ? bet.legs : [];
+  const live = list.filter((leg) => done.get(leg.matchId) !== 'void');
+  const odds =
+    live.length === list.length
+      ? Number(bet?.odds)
+      : Math.round(live.reduce((acc, leg) => acc * (Number(leg.odds) || 0), 1) * 100) / 100;
+  return Number.isFinite(odds) && odds > 0 ? odds : null;
+}
+
+/**
+ * What a won ticket paid, in the arithmetic of payment() in src/lib/wallet.ts.
  * Null when the bank no longer holds the ticket or never said what was staked —
  * the notification then simply leaves the amount out. Exported so a test can
  * compare it with payment() itself across stakes, odds and annulled legs.
@@ -1954,15 +1989,34 @@ function stakeOfBet(payload, betId) {
 export function payoutOfBet(bet, legs) {
   const stake = Number(bet?.stake);
   if (!Number.isFinite(stake) || stake <= 0) return null;
-  const done = new Map(legs.map((leg) => [leg.matchId, leg.status]));
-  const list = Array.isArray(bet.legs) ? bet.legs : [];
-  const live = list.filter((leg) => done.get(leg.matchId) !== 'void');
-  const odds =
-    live.length === list.length
-      ? Number(bet.odds)
-      : Math.round(live.reduce((acc, leg) => acc * (Number(leg.odds) || 0), 1) * 100) / 100;
-  if (!Number.isFinite(odds) || odds <= 0) return null;
+  const odds = destinationOdds(bet, legs);
+  if (odds === null) return null;
   return Math.round(stake * odds);
+}
+
+/**
+ * The notice a multiple still waiting on other legs deserves when one of its
+ * selections is annulled: the ticket stays open, but what it can pay changed,
+ * and the player is looking at a number that no longer applies.
+ *
+ * Only an open ticket is worth telling: once the last leg is decided the normal
+ * result notification takes over, and an all-void ticket closes as a refund.
+ * Null when this is a single, the ticket already closed, or the bank no longer
+ * explains it.
+ */
+export async function openVoidNotice(store, { accountId, betId }) {
+  const rows = await store.legsOfBet(accountId, betId);
+  if (rows.length < 2) return null;
+  if (!rows.some((row) => row.status === 'pending')) return null;
+  const payload = (await store.accountById(accountId))?.payload;
+  const odds = destinationOdds(ticketOf(payload, betId), rows);
+  if (odds === null) return null;
+  return {
+    accountId,
+    betId,
+    odds,
+    cause: rows.find((row) => row.status === 'void' && row.reason)?.reason ?? null,
+  };
 }
 
 /**
@@ -2024,12 +2078,27 @@ export async function sweep(store, options = {}) {
   let failed = 0;
   // Tickets closed by this run, so the phones of their owners can be told.
   const closed = [];
+  // Multiples that lost a leg but are still waiting on the others: their target
+  // odds changed while the ticket stays open, which is its own notification.
+  const openVoids = new Map();
   /** Closes a ticket whose legs are all decided, keeping it for the push. */
   const close = async (ticket) => {
     const done = await closeTicket(store, ticket, now);
     if (!done) return;
     scored += 1;
     closed.push(done);
+  };
+  /**
+   * Records what an annulled leg did to a ticket that is still open. Best
+   * effort on purpose: a push never costs a settlement.
+   */
+  const noteOpenVoid = async (leg) => {
+    try {
+      const notice = await openVoidNotice(store, leg);
+      if (notice) openVoids.set(`${notice.accountId}|${notice.betId}`, notice);
+    } catch {
+      /* ignore */
+    }
   };
 
   // A ticket placed after its match had started is annulled and refunded
@@ -2089,6 +2158,7 @@ export async function sweep(store, options = {}) {
       if (await annulLateLeg(store, leg, now)) {
         voided += 1;
         await close(leg);
+        await noteOpenVoid(leg);
       }
     }
   }
@@ -2110,6 +2180,7 @@ export async function sweep(store, options = {}) {
         if (await annulLateLeg(store, leg, now)) {
           voided += 1;
           await close(leg);
+          await noteOpenVoid(leg);
         }
         continue;
       }
@@ -2151,6 +2222,7 @@ export async function sweep(store, options = {}) {
       if (changed) {
         voided += 1;
         await close(leg);
+        await noteOpenVoid(leg);
       }
     }
   }
@@ -2161,6 +2233,7 @@ export async function sweep(store, options = {}) {
   for (const leg of stale) {
     voided += 1;
     await close(leg);
+    await noteOpenVoid(leg);
   }
 
   await store.pruneLegs(now - SWEEP.keepSettledMs);
@@ -2170,6 +2243,15 @@ export async function sweep(store, options = {}) {
   if (closed.length > 0 && options.push) {
     try {
       await notifySettled(store, closed, options.push, { fetch: fetchImpl, now });
+    } catch {
+      /* ignore */
+    }
+  }
+  // A still-open multiple is told separately, and only after the ones that
+  // closed: a ticket cannot be both open and settled in the same run.
+  if (openVoids.size > 0 && options.push) {
+    try {
+      await notifyOpenVoids(store, [...openVoids.values()], options.push, { fetch: fetchImpl, now });
     } catch {
       /* ignore */
     }

@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchFinalScores, handleApi, indexedLegs, memoryStore, sweep } from './api.js';
+import {
+  fetchFinalScores,
+  handleApi,
+  indexedLegs,
+  memoryStore,
+  openVoidNotice,
+  sweep,
+} from './api.js';
 
 // The clock is real: a leg pushed now is still ahead of its kick-off, and the
 // referee is asked for a score hours later.
@@ -723,9 +730,10 @@ describe('settlement referee', () => {
     await store.syncLegs(account.accountId, [seen], 1000);
     await store.syncLegs(account.accountId, [seen, { ...seen, matchId: '402' }], 2000);
     await store.syncLegs(account.accountId, [seen], 3000);
+    // The matchId comes back with the row: a ticket's price is read per match.
     expect(await store.legsOfBet(account.accountId, 'b-1')).toEqual([
-      { status: 'pending', realKickoff: null, indexedAt: 1000, reason: null },
-      { status: 'pending', realKickoff: null, indexedAt: 2000, reason: null },
+      { matchId: '401', status: 'pending', realKickoff: null, indexedAt: 1000, reason: null },
+      { matchId: '402', status: 'pending', realKickoff: null, indexedAt: 2000, reason: null },
     ]);
   });
 
@@ -1070,5 +1078,103 @@ describe('heartbeat freshness', () => {
     expect(beat.lastSweepAt).toBe(NOW + 60_000);
     expect(beat.lastConfirmedAt).toBe(NOW);
     expect(beat.lastSweep).toMatchObject({ groups: 1, fetched: 0, failed: 1 });
+  });
+});
+
+/**
+ * A multiple that loses a leg but is still waiting on the others is not a
+ * closed ticket: it is a ticket whose price just changed, and the phone is
+ * showing the old one.
+ */
+describe('open multiple re-priced by an annulled leg', () => {
+  let store;
+  let account;
+
+  const multiple = (legs) => ({
+    ...pendingBet(legs),
+    id: 'b-multi',
+    type: 'multiple',
+    odds: 3,
+  });
+
+  beforeEach(async () => {
+    store = memoryStore();
+    account = await openAccount(store);
+  });
+
+  async function sync(bets) {
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank(bets), baseRevision: 1 },
+      token: account.token,
+    });
+  }
+
+  it('names the new odds and the cause of the annulled leg', async () => {
+    await sync([
+      multiple([leg({ matchId: '401', odds: 2 }), leg({ matchId: '402', odds: 1.5, market: 'over25' })]),
+    ]);
+    await store.settleLeg({
+      accountId: account.accountId,
+      betId: 'b-multi',
+      matchId: '402',
+      status: 'void',
+      score: null,
+      now: Date.now(),
+      realKickoff: null,
+      reason: 'postponed',
+    });
+
+    expect(await openVoidNotice(store, { accountId: account.accountId, betId: 'b-multi' })).toEqual({
+      accountId: account.accountId,
+      betId: 'b-multi',
+      odds: 2,
+      cause: 'postponed',
+    });
+  });
+
+  it('tells the player on the sweep, through the push config it was given', async () => {
+    await sync([
+      multiple([leg({ matchId: '401', odds: 2 }), leg({ matchId: '402', odds: 1.5, market: 'over25' })]),
+    ]);
+    // No device registered: what matters is that the notice was built and that
+    // delivery was attempted, not the bytes (messageForOpenVoid covers those).
+    store.pushSubsFor = vi.fn(async () => []);
+    const board = {
+      events: [scoreboard('401', 1, 0, false).events[0], annulledBoard('402').events[0]],
+    };
+
+    const result = await sweep(store, {
+      now: NOW,
+      fetch: fakeEspn(board),
+      push: { publicKey: 'k', subject: 'https://betbet.example', privateJwk: { d: '1', x: '2', y: '3' } },
+    });
+
+    expect(result).toMatchObject({ voided: 1, settled: 0 });
+    expect(store.pushSubsFor).toHaveBeenCalledWith(account.accountId);
+  });
+
+  it('stays quiet for a single, and for a ticket with nothing left to wait for', async () => {
+    await sync([pendingBet()]);
+    expect(await openVoidNotice(store, { accountId: account.accountId, betId: 'b-1' })).toBeNull();
+
+    // Both legs decided: the normal result notification covers it instead.
+    await sync([
+      multiple([leg({ matchId: '401', odds: 2 }), leg({ matchId: '402', odds: 1.5, market: 'over25' })]),
+    ]);
+    for (const [matchId, status] of [
+      ['401', 'won'],
+      ['402', 'void'],
+    ]) {
+      await store.settleLeg({
+        accountId: account.accountId,
+        betId: 'b-multi',
+        matchId,
+        status,
+        score: null,
+        now: Date.now(),
+        realKickoff: null,
+      });
+    }
+    expect(await openVoidNotice(store, { accountId: account.accountId, betId: 'b-multi' })).toBeNull();
   });
 });

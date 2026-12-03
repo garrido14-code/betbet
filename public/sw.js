@@ -78,11 +78,19 @@ self.addEventListener('notificationclick', (event) => {
   const target = event.notification.data?.url || '/';
   event.waitUntil(
     (async () => {
-      // An app already open is focused instead of opening a second copy.
+      // An app already open is focused instead of opening a second copy — and
+      // taken to the ticket the notification names, not left on whatever the
+      // player was reading.
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windows) {
         if (new URL(client.url).origin === self.location.origin) {
           await client.focus();
+          try {
+            if (await client.navigate(target)) return;
+          } catch {
+            /* an uncontrolled page cannot be steered; open it instead */
+          }
+          await self.clients.openWindow(target);
           return;
         }
       }

@@ -154,10 +154,15 @@ export interface SyncStore {
   addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;
   /** The legs this push actually added: a row already there keeps its first arrival. */
   syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<IndexedLeg[]>;
-  legsOfBet(
-    accountId: string,
-    betId: string,
-  ): Promise<{ status: string; realKickoff: number | null; indexedAt: number; reason: string | null }[]>;
+  legsOfBet(accountId: string, betId: string): Promise<
+    {
+      matchId: string;
+      status: string;
+      realKickoff: number | null;
+      indexedAt: number;
+      reason: string | null;
+    }[]
+  >;
   /** True only for the caller that claims the ticket: no open leg and not claimed before. */
   claimTicket(accountId: string, betId: string, now: number): Promise<boolean>;
   /** Records what a claimed ticket actually paid, so the card can show it. */
@@ -247,6 +252,16 @@ export function memoryStore(): SyncStore;
 export function d1Store(db: unknown): SyncStore;
 export function wins(market: string, gh: number, ga: number): boolean;
 export function ticketScore(statuses: string[]): { xp: number; wins: number; settled: number };
+/** The odds a ticket pays with now: an annulled leg is worth odds 1. */
+export function destinationOdds(
+  bet: { odds?: unknown; legs?: Array<{ matchId?: string; odds?: unknown }> } | null,
+  legs: Array<{ matchId: string; status: string }>,
+): number | null;
+/** A still-open multiple whose odds just changed, as the push tells it. */
+export function openVoidNotice(
+  store: SyncStore,
+  ticket: { accountId: string; betId: string },
+): Promise<{ accountId: string; betId: string; odds: number; cause: string | null } | null>;
 /**
  * What a won ticket paid, in the arithmetic of payment() in src/lib/wallet.ts.
  * Only asked for a win: a refund is named by its stake and a loss by nothing.

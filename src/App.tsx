@@ -26,6 +26,7 @@ import {
   type MatchMap,
 } from './lib/feed';
 import { buzz, copyText, shareText, systemNotify } from './lib/native';
+import { betIdFrom } from './lib/deeplink';
 import { createIdleSweep, sweepSize } from './lib/poll';
 import {
   RESCUE_POINTS,
@@ -136,7 +137,18 @@ export default function App() {
   /** The odds on screen come from a feed the server has not confirmed. */
   const oddsUnconfirmed = feedState(resultsAt, heartbeatFailed, clock) === 'unconfirmed' || feedStale();
   const [pull, setPull] = useState(0);
+  /** The ticket a result notification points at, until it is on screen. */
+  const [focusBet] = useState<string | null>(() => betIdFrom(window.location.search));
   const toastTimer = useRef<number | undefined>(undefined);
+
+  // A tap on a result notification opens the app at `/?bet=<id>`: that ticket is
+  // what the player came to see, so the account tab is where they land.
+  useEffect(() => {
+    if (!focusBet) return;
+    setTab('conta');
+    // The address bar loses the id, so a reload does not jump here again.
+    window.history.replaceState(null, '', '/');
+  }, [focusBet]);
   const pullStart = useRef<number | null>(null);
   const scores = useRef<Map<string, string>>(new Map());
   const resolving = useRef<Set<string>>(new Set());
@@ -1183,6 +1195,7 @@ export default function App() {
             resultsLabel={resultsLabel}
             resultsStale={oddsUnconfirmed}
             lastSweep={lastSweep}
+            focusBetId={focusBet}
             onCheck={checkResults}
             onCashOut={closeBet}
             onClaim={claim}

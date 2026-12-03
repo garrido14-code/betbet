@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { b64u, encryptPayload, messageFor, notifySettled, vapidToken } from './push.js';
+import {
+  b64u,
+  encryptPayload,
+  messageFor,
+  messageForOpenVoid,
+  notifyOpenVoids,
+  notifySettled,
+  vapidToken,
+} from './push.js';
 
 const enc = new TextEncoder();
 
@@ -176,11 +184,89 @@ describe('messageFor', () => {
     );
   });
 
+  it('opens the ticket it names when the message is about one', () => {
+    const message = messageFor({ won: 1, payout: 45, bets: ['m-7'] }, at);
+    expect(message.url).toBe('/?bet=m-7');
+    expect(message.tag).toBe('betbet-bet-m-7');
+  });
+
+  it('sends a summary to the app itself, since one tap cannot open several', () => {
+    const message = messageFor({ won: 2, bets: ['a', 'b'] }, at);
+    expect(message.url).toBe('/');
+    expect(message.tag).toBe(`betbet-${Math.floor(at / 60000)}`);
+  });
+
   it('summarises a busy night in one line', () => {
     const message = messageFor({ won: 2, lost: 1, voided: 0 }, at);
     expect(message.title).toBe('3 bilhetes resolvidos');
     expect(message.body).toContain('2 ganhos');
     expect(message.body).toContain('1 perdido');
+  });
+});
+
+describe('messageForOpenVoid', () => {
+  it('names the annulled leg and the odds the multiple now pays', () => {
+    const message = messageForOpenVoid([{ betId: 'm-1', odds: 3.4, cause: 'postponed' }], 1);
+    expect(message).toEqual({
+      title: 'Seleção anulada',
+      body: 'Perna anulada: o jogo foi adiado. A tua múltipla fica com odd 3.40. Toca para ver o bilhete.',
+      url: '/?bet=m-1',
+      tag: 'betbet-bet-m-1',
+    });
+  });
+
+  it('still gives the odds when the server named no cause', () => {
+    const message = messageForOpenVoid([{ betId: 'm-2', odds: 2 }], 1);
+    expect(message.body).toBe('Perna anulada. A tua múltipla fica com odd 2.00. Toca para ver o bilhete.');
+  });
+
+  it('lists the new odds when several tickets changed, and links the app instead of one', () => {
+    const message = messageForOpenVoid(
+      [
+        { betId: 'a', odds: 2.5 },
+        { betId: 'b', odds: 1.85 },
+      ],
+      60_000,
+    );
+    expect(message.title).toBe('2 seleções anuladas');
+    expect(message.body).toContain('2.50, 1.85');
+    expect(message.url).toBe('/');
+  });
+});
+
+describe('notifyOpenVoids', () => {
+  it('opens the ticket it names when the multiple loses a leg', async () => {
+    const side = await receiver();
+    const { config } = await vapidConfig();
+    const store = {
+      async pushSubsFor() {
+        return [{ endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth }];
+      },
+      async deletePushSub() {},
+    };
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, body: init.body });
+      return new Response(null, { status: 201 });
+    };
+
+    const result = await notifyOpenVoids(
+      store,
+      [
+        { accountId: 'a', betId: 'm-9', odds: 3.4, cause: 'postponed' },
+        // The same ticket told twice is one notification, with the last price.
+        { accountId: 'a', betId: 'm-9', odds: 2.1, cause: 'postponed' },
+      ],
+      config,
+      { fetch: fetchImpl, now: 1_700_000_000_000 },
+    );
+
+    expect(result).toEqual({ sent: 1, failed: 0, gone: 0 });
+    const opened = await decrypt(sent[0].body, side);
+    const message = JSON.parse(new TextDecoder().decode(opened.payload));
+    expect(message.title).toBe('Seleção anulada');
+    expect(message.url).toBe('/?bet=m-9');
+    expect(message.body).toContain('odd 2.10');
   });
 });
 

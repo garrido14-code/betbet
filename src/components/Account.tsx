@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { oddText, pts, signed, timeOfDay } from '../lib/format';
 import { STALE_WARNING } from '../lib/freshness';
 import { useAccount, type SweepHeartbeat } from '../lib/account';
@@ -94,6 +94,7 @@ export function Account({
   resultsLabel,
   resultsStale,
   lastSweep,
+  focusBetId,
   onCheck,
   onCashOut,
   onClaim,
@@ -113,6 +114,8 @@ export function Account({
   resultsStale: boolean;
   /** What the last sweep found: how many groups answered and how many failed. */
   lastSweep: SweepHeartbeat['lastSweep'];
+  /** The ticket a notification opened the app for, highlighted once. */
+  focusBetId?: string | null;
   onCheck: () => void;
   onCashOut: (id: string) => void;
   onClaim: (mission: Mission) => void;
@@ -151,6 +154,11 @@ export function Account({
     .reduce((sum, b) => sum + b.stake, 0);
   const settledCount = stats.won + stats.lost;
   const open = wallet.bets.filter((b) => b.status === 'pending');
+  /** The ticket the notification named, so a long list cannot hide it. */
+  const focusRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (focusBetId) focusRef.current?.scrollIntoView({ block: 'center' });
+  }, [focusBetId]);
 
   return (
     <div>
@@ -195,7 +203,11 @@ export function Account({
           {open.slice(0, 6).map((bet) => {
             const offer = offers[bet.id];
             return (
-              <div className="open-bet" key={bet.id}>
+              <div
+                className={`open-bet${bet.id === focusBetId ? ' is-focus' : ''}`}
+                key={bet.id}
+                ref={bet.id === focusBetId ? focusRef : undefined}
+              >
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="hist__t">{betTitle(bet)}</div>
                   <div className="hist__s">
@@ -402,7 +414,11 @@ export function Account({
             // because one of its selections was annulled.
             const note = bet.status === 'void' ? refundDetail(bet) : partialVoidDetail(bet);
             return (
-              <div className="hist" key={bet.id}>
+              <div
+                className={`hist${bet.id === focusBetId ? ' is-focus' : ''}`}
+                key={bet.id}
+                ref={bet.id === focusBetId ? focusRef : undefined}
+              >
                 <div className="hist__main">
                   <div className="hist__t">{betTitle(bet)}</div>
                   <div className="hist__s">

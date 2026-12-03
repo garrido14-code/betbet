@@ -1386,6 +1386,15 @@ img {
   border-bottom: 0;
 }
 
+/* The ticket a notification opened the app for: the list is long and the one
+   the player came to see must not need hunting. */
+.hist.is-focus,
+.open-bet.is-focus {
+  box-shadow: inset 2px 0 0 var(--lime);
+  background: rgba(201, 251, 75, 0.06);
+  padding-left: 8px;
+}
+
 .hist__main {
   min-width: 0;
   flex: 1;
