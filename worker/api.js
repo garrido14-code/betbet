@@ -49,11 +49,12 @@ const TICKET_XP = { closed: 10, won: 25 };
 const SETTLED_INDEX_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * How long after the real kick-off a leg may still reach the server and count: a
- * match lasts over 90 minutes, so an hour of slack keeps a real offline bet
- * alive without letting a final score be copied in.
+ * How long after the real kick-off a leg may still reach the server and count.
+ * The app pushes a few seconds after the bet and closes betting at kick-off, so
+ * only a short outage explains an arrival past the whistle: ten minutes cover a
+ * reconnection, and anything later was written with the match already running.
  */
-const LATE_LEG_GRACE_MS = 60 * 60 * 1000;
+const LATE_LEG_GRACE_MS = 10 * 60 * 1000;
 
 /**
  * How late a bet may be placed for its match and still be a bet on that match.
@@ -628,10 +629,10 @@ async function pull(request, store, origin) {
 }
 
 /**
- * The arrival rule: a leg that only reached the server more than an hour after
- * its match began was written with the result already on screen, whatever the
- * backup's `placedAt` says. `start` is the kick-off the scoreboard reported, or
- * the leg's own date when it has none.
+ * The arrival rule: a leg that only reached the server well after its match began
+ * was written with the game already running, whatever the backup's `placedAt`
+ * says. `start` is the kick-off the scoreboard reported, or the leg's own date
+ * when it has none.
  */
 function arrivedLate(indexedAt, start) {
   return indexedAt > start + LATE_LEG_GRACE_MS;

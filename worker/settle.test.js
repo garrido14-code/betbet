@@ -521,6 +521,23 @@ describe('settlement referee', () => {
     expect(verdicts.legs).toEqual([{ betId: 'b-1', matchId: '401', status: 'void', score: null, settledAt: now }]);
   });
 
+  it('annuls a leg that reaches the server twenty minutes into the match', async () => {
+    // A few minutes late is a reconnection; twenty minutes in is a ticket written
+    // with the game already running, however early the backup says it was placed.
+    const kickoff = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const forged = { ...pendingBet([leg({ kickoff })]), placedAt: Date.parse(kickoff) - 30 * 60 * 1000 };
+    const original = globalThis.fetch;
+    globalThis.fetch = fakeEspn(scoreboard('401', 2, 0, true, kickoff));
+    try {
+      await send(store, 'PUT', '/sync', { body: { payload: bank([forged]), baseRevision: 1 }, token: account.token });
+    } finally {
+      globalThis.fetch = original;
+    }
+
+    expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['void']);
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
+  });
+
   it('annuls a late leg in the sync itself, before any sweep runs', async () => {
     // The match ended hours ago and the backup only arrives now: the push asks
     // the scoreboard and voids the leg, so the phone is not left waiting for a
@@ -606,9 +623,9 @@ describe('settlement referee', () => {
   });
 
   it('still pays a bet that arrives inside the offline grace', async () => {
-    // The phone was offline when the whistle went: twenty minutes later it still
-    // pays, because the hour that governs the verdict has not run out.
-    const justOffline = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    // The phone lost the network right after the whistle: a few minutes later it
+    // still pays, because the grace that governs the verdict has not run out.
+    const justOffline = new Date(Date.now() - 4 * 60 * 1000).toISOString();
     const bet = pendingBet([leg({ kickoff: justOffline })]);
     await send(store, 'PUT', '/sync', { body: { payload: bank([bet]), baseRevision: 1 }, token: account.token });
 

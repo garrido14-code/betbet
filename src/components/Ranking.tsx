@@ -207,7 +207,7 @@ export function Ranking() {
       <p className="muted" style={{ marginTop: 10 }}>
         O XP só conta os bilhetes que o servidor fecha com o resultado oficial, por isso não se
         escreve à mão: editar a banca no dispositivo não mexe no ranking. O horário é confirmado no
-        calendário da ESPN: um bilhete que chega mais de uma hora depois do apito inicial real, ou
+        calendário da ESPN: um bilhete que chega mais de dez minutos depois do apito inicial real, ou
         que o calendário não mostra, não conta. Uma perna anulada fecha o bilhete mas não dá os 25 XP
         de vitória.
       </p>

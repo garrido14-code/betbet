@@ -11,9 +11,9 @@ import { handleApi, memoryStore, sweep } from './api.js';
  */
 
 const NOW = Date.now();
-// The leg reaches the server minutes after the whistle, well inside the hour
-// that decides whether a result can be graded at all.
-const KICKOFF = new Date(NOW - 30 * 60 * 1000).toISOString();
+// The leg reaches the server just after the whistle, inside the grace that
+// decides whether a result can be graded at all.
+const KICKOFF = new Date(NOW - 2 * 60 * 1000).toISOString();
 const DAY = KICKOFF.slice(0, 10);
 
 const flaggedBet = () => ({
