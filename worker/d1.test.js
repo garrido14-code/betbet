@@ -346,6 +346,36 @@ describe('D1 syncLegs', () => {
   });
 });
 
+describe('D1 lateArrivals', () => {
+  it('finds only the pending legs that arrived after their kick-off', async () => {
+    const grace = 10 * 60 * 1000;
+    // On time: indexed a minute before the whistle.
+    await store.syncLegs(ACCOUNT, [indexed('b-on-time', '401')], KICKOFF - 60_000);
+    // Late, and still open: the leg whose scoreboard the sweep has to ask for.
+    await store.syncLegs('acc-2', [indexed('b-late', '402')], KICKOFF + 20 * 60 * 1000);
+    // Late as well, but the referee already decided it, so it is not fetched again.
+    await store.syncLegs(ACCOUNT, [indexed('b-decided', '403')], KICKOFF + 30 * 60 * 1000);
+    expect(await decide('403', 'b-decided')).toBe(true);
+
+    expect(await store.lateArrivals(grace, 10)).toEqual([
+      {
+        accountId: 'acc-2',
+        betId: 'b-late',
+        matchId: '402',
+        league: 'por.1',
+        day: DAY,
+        kickoff: KICKOFF,
+        indexedAt: KICKOFF + 20 * 60 * 1000,
+      },
+    ]);
+
+    // A later arrival comes first, so a sweep with a smaller budget still looks
+    // at the matches that are being played now.
+    await store.syncLegs(ACCOUNT, [indexed('b-later', '404')], KICKOFF + 40 * 60 * 1000);
+    expect((await store.lateArrivals(grace, 1)).map((row) => row.betId)).toEqual(['b-later']);
+  });
+});
+
 describe('D1 lateTickets', () => {
   it('finds the tickets placed after their kick-off, the old rows included', async () => {
     await store.syncLegs(
