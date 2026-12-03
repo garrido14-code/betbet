@@ -122,43 +122,62 @@ describe('vapidToken', () => {
 });
 
 describe('messageFor', () => {
+  // A winter evening in Lisbon, so the clock below reads the same as UTC.
+  const at = Date.UTC(2026, 10, 14, 22, 13);
+
   it('says what one ticket did', () => {
-    expect(messageFor({ won: 1, lost: 0, voided: 0 }, 0).title).toBe('Bilhete ganho');
-    expect(messageFor({ won: 0, lost: 1, voided: 0 }, 0).title).toBe('Bilhete perdido');
-    expect(messageFor({ won: 0, lost: 0, voided: 1 }, 0).title).toBe('Bilhete devolvido');
+    expect(messageFor({ won: 1, lost: 0, voided: 0 }, at).title).toBe('Bilhete ganho');
+    expect(messageFor({ won: 0, lost: 1, voided: 0 }, at).title).toBe('Bilhete perdido');
+    expect(messageFor({ won: 0, lost: 0, voided: 1 }, at).title).toBe('Bilhete devolvido');
+  });
+
+  it('says what a win paid, and the minute it was confirmed', () => {
+    expect(messageFor({ won: 1, payout: 45 }, at).body).toBe(
+      '1 ganho · +45 pts. Confirmado às 22:13. Toca para ver o resultado.',
+    );
+    // A ticket the bank no longer explains still says it won, without a value.
+    expect(messageFor({ won: 1 }, at).body).toBe(
+      '1 ganho. Confirmado às 22:13. Toca para ver o resultado.',
+    );
+  });
+
+  it('reads the clock in Lisbon, summer hour included', () => {
+    expect(messageFor({ won: 1 }, Date.UTC(2026, 6, 1, 12, 0)).body).toContain('Confirmado às 13:00.');
   });
 
   it('says why a ticket came back, with the points it gave back', () => {
     // The same sentence the app shows in its toast and its history: a refunded
     // ticket is never just "annulled" here.
-    const message = messageFor({ won: 0, lost: 0, voided: 1, refund: 10, causes: ['late'] }, 0);
+    const message = messageFor({ won: 0, lost: 0, voided: 1, refund: 10, causes: ['late'] }, at);
     expect(message.title).toBe('Bilhete devolvido');
     expect(message.body).toContain('Devolvida: chegou depois do apito · +10 pts');
   });
 
   it('names the refund beside the wins it shares the notification with', () => {
-    const message = messageFor({ won: 2, lost: 0, voided: 1, refund: 5, causes: ['postponed'] }, 0);
+    const message = messageFor({ won: 2, lost: 0, voided: 1, refund: 5, causes: ['postponed'] }, at);
     expect(message.title).toBe('3 bilhetes resolvidos');
     expect(message.body).toContain('2 ganhos');
     expect(message.body).toContain('Devolvida: o jogo foi adiado · +5 pts');
   });
 
   it('groups refunds by cause, and falls back when they differ', () => {
-    expect(messageFor({ won: 0, lost: 0, voided: 2, refund: 20, causes: ['late', 'late'] }, 0)).toMatchObject({
+    expect(
+      messageFor({ won: 0, lost: 0, voided: 2, refund: 20, causes: ['late', 'late'] }, at),
+    ).toMatchObject({
       title: '2 bilhetes devolvidos',
-      body: 'Devolvidas: chegou depois do apito · +20 pts. Toca para ver o resultado.',
+      body: 'Devolvidas: chegou depois do apito · +20 pts. Confirmado às 22:13. Toca para ver o resultado.',
     });
     expect(
-      messageFor({ won: 0, lost: 0, voided: 2, refund: 20, causes: ['late', 'missing'] }, 0).body,
+      messageFor({ won: 0, lost: 0, voided: 2, refund: 20, causes: ['late', 'missing'] }, at).body,
     ).toContain('2 apostas devolvidas · +20 pts');
     // A ticket indexed before the stake was known still says why, without points.
-    expect(messageFor({ won: 0, lost: 0, voided: 1, causes: [] }, 0).body).toBe(
-      'Devolvida: a perna não contou. Toca para ver o resultado.',
+    expect(messageFor({ won: 0, lost: 0, voided: 1, causes: [] }, at).body).toBe(
+      'Devolvida: a perna não contou. Confirmado às 22:13. Toca para ver o resultado.',
     );
   });
 
   it('summarises a busy night in one line', () => {
-    const message = messageFor({ won: 2, lost: 1, voided: 0 }, 0);
+    const message = messageFor({ won: 2, lost: 1, voided: 0 }, at);
     expect(message.title).toBe('3 bilhetes resolvidos');
     expect(message.body).toContain('2 ganhos');
     expect(message.body).toContain('1 perdido');

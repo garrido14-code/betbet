@@ -1922,21 +1922,46 @@ export async function fetchFinalScores(fetchImpl, league, day) {
   return { scores, voids, starts, live };
 }
 
+/** One ticket of the account's backup, or null when it is no longer there. */
+function ticketOf(payload, betId) {
+  if (typeof payload !== 'string' || payload.length === 0) return null;
+  try {
+    const bets = JSON.parse(payload)?.wallet?.bets;
+    const bet = Array.isArray(bets) ? bets.find((row) => row?.id === betId) : null;
+    return bet && typeof bet === 'object' ? bet : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The stake of one ticket in the account's backup, or null when the bet is no
  * longer there. The callback of a refunded ticket is that stake, so this is how
  * the notification can name the points that came back.
  */
 function stakeOfBet(payload, betId) {
-  if (typeof payload !== 'string' || payload.length === 0) return null;
-  try {
-    const bets = JSON.parse(payload)?.wallet?.bets;
-    const bet = Array.isArray(bets) ? bets.find((row) => row?.id === betId) : null;
-    const stake = Number(bet?.stake);
-    return Number.isFinite(stake) && stake > 0 ? stake : null;
-  } catch {
-    return null;
-  }
+  const stake = Number(ticketOf(payload, betId)?.stake);
+  return Number.isFinite(stake) && stake > 0 ? stake : null;
+}
+
+/**
+ * What a won ticket paid, in the arithmetic of payment() in src/lib/wallet.ts:
+ * an annulled leg is worth odds 1, so a multiple pays on the legs that survived.
+ * Null when the bank no longer holds the ticket or never said what was staked —
+ * the notification then simply leaves the amount out.
+ */
+function payoutOfBet(bet, legs) {
+  const stake = Number(bet?.stake);
+  if (!Number.isFinite(stake) || stake <= 0) return null;
+  const done = new Map(legs.map((leg) => [leg.matchId, leg.status]));
+  const list = Array.isArray(bet.legs) ? bet.legs : [];
+  const live = list.filter((leg) => done.get(leg.matchId) !== 'void');
+  const odds =
+    live.length === list.length
+      ? Number(bet.odds)
+      : Math.round(live.reduce((acc, leg) => acc * (Number(leg.odds) || 0), 1) * 100) / 100;
+  if (!Number.isFinite(odds) || odds <= 0) return null;
+  return Math.round(stake * odds);
 }
 
 /**
@@ -1966,13 +1991,18 @@ async function closeTicket(store, { accountId, betId }, now) {
   // The verdict is the whole message of the notification: won, lost or refunded.
   const status =
     decided.length === 0 ? 'void' : decided.every((leg) => leg.status === 'won') ? 'won' : 'lost';
-  if (status !== 'void') return { accountId, betId, status, reason: null, refund: null };
+  if (status === 'lost') return { accountId, betId, status, reason: null, refund: null, payout: null };
+  // Both messages are read from the bank the phone synced: the stake that came
+  // back on a refund, the payout on a win.
+  const payload = (await store.accountById(accountId))?.payload;
+  if (status === 'won') {
+    return { accountId, betId, status, reason: null, refund: null, payout: payoutOfBet(ticketOf(payload, betId), legs) };
+  }
   // A refunded ticket is told with its cause and the points that came back, the
-  // same words the app puts in its toast and its history. Both are already here:
-  // the reason on the annulled leg, the stake in the bank the phone synced.
+  // same words the app puts in its toast and its history: the reason is on the
+  // annulled leg, the stake in the backup.
   const reason = legs.find((leg) => leg.reason)?.reason ?? null;
-  const refund = stakeOfBet((await store.accountById(accountId))?.payload, betId);
-  return { accountId, betId, status, reason, refund };
+  return { accountId, betId, status, reason, refund: stakeOfBet(payload, betId), payout: null };
 }
 
 /**

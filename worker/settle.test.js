@@ -351,7 +351,9 @@ describe('settlement referee', () => {
     expect(result.settled).toBe(1);
     expect(result.voided).toBe(1);
     expect(result.scored).toBe(1);
-    expect(result.closed).toEqual([expect.objectContaining({ status: 'won' })]);
+    // The payment follows the surviving leg, so the notification can say what
+    // the ticket paid instead of only that it won.
+    expect(result.closed).toEqual([expect.objectContaining({ status: 'won', payout: 18 })]);
     expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
   });
 

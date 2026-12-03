@@ -144,8 +144,37 @@ function refundLine(counts) {
   return `${counts.voided} apostas devolvidas${points}`;
 }
 
+/**
+ * The moment the referee closed the ticket, on the clock a Portuguese player
+ * reads. Lisbon and London share the offset, so the summer hour comes out right
+ * too; a runtime without the timezone database falls back to UTC.
+ */
+const LISBON_CLOCK = (() => {
+  try {
+    return new Intl.DateTimeFormat('pt-PT', {
+      timeZone: 'Europe/Lisbon',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return null;
+  }
+})();
+
+function confirmedClock(now) {
+  const at = new Date(Number(now) || 0);
+  try {
+    if (LISBON_CLOCK) return LISBON_CLOCK.format(at);
+  } catch {
+    /* the fallback below still names a minute */
+  }
+  return at.toISOString().slice(11, 16);
+}
+
 /** How the message reads: one ticket or a handful, and how they went. */
 export function messageFor(counts, now) {
+  const payout = Number(counts.payout) || 0;
   const won = Number(counts.won) || 0;
   const lost = Number(counts.lost) || 0;
   const voided = Number(counts.voided) || 0;
@@ -161,12 +190,15 @@ export function messageFor(counts, now) {
         ? `${total} bilhetes devolvidos`
         : `${total} bilhetes resolvidos`;
   const parts = [];
-  if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}`);
+  // A win now says what it paid too; a refund already names its points.
+  if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
   if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
   if (voided) parts.push(refundLine(counts));
   return {
     title,
-    body: `${parts.join(' · ')}. Toca para ver o resultado.`,
+    // The minute follows the verdict, so the sentences a player already knows
+    // keep their place and their words.
+    body: `${parts.join(' · ')}. Confirmado às ${confirmedClock(now)}. Toca para ver o resultado.`,
     url: '/',
     tag: `betbet-${Math.floor(now / 60000)}`,
   };
@@ -185,9 +217,18 @@ export async function notifySettled(store, closed, config, options = {}) {
   const now = Number(options.now) || Date.now();
   const perAccount = new Map();
   for (const ticket of closed) {
-    const counts = perAccount.get(ticket.accountId) ?? { won: 0, lost: 0, voided: 0, refund: 0, causes: [] };
-    if (ticket.status === 'won') counts.won += 1;
-    else if (ticket.status === 'void') {
+    const counts = perAccount.get(ticket.accountId) ?? {
+      won: 0,
+      lost: 0,
+      voided: 0,
+      refund: 0,
+      payout: 0,
+      causes: [],
+    };
+    if (ticket.status === 'won') {
+      counts.won += 1;
+      counts.payout += Number(ticket.payout) || 0;
+    } else if (ticket.status === 'void') {
       counts.voided += 1;
       counts.refund += Number(ticket.refund) || 0;
       if (ticket.reason) counts.causes.push(ticket.reason);
