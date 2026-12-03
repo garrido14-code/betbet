@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   b64u,
   encryptPayload,
+  flushMorning,
   messageFor,
+  messageForMorning,
   messageForOpenVoid,
   notifyOpenVoids,
   notifySettled,
+  queueForMorning,
+  quietHours,
   vapidToken,
 } from './push.js';
 
@@ -201,6 +205,160 @@ describe('messageFor', () => {
     expect(message.title).toBe('3 bilhetes resolvidos');
     expect(message.body).toContain('2 ganhos');
     expect(message.body).toContain('1 perdido');
+  });
+});
+
+describe('quiet hours', () => {
+  it('is silent from 23:30 to 08:00, Lisbon time', () => {
+    // Winter: Lisbon runs on UTC.
+    expect(quietHours(Date.UTC(2026, 10, 14, 23, 29))).toBe(false);
+    expect(quietHours(Date.UTC(2026, 10, 14, 23, 30))).toBe(true);
+    expect(quietHours(Date.UTC(2026, 10, 15, 2, 0))).toBe(true);
+    expect(quietHours(Date.UTC(2026, 10, 15, 7, 59))).toBe(true);
+    expect(quietHours(Date.UTC(2026, 10, 15, 8, 0))).toBe(false);
+    expect(quietHours(Date.UTC(2026, 10, 15, 22, 0))).toBe(false);
+  });
+
+  it('keeps the same wall clock in summer, when Lisbon is an hour ahead', () => {
+    expect(quietHours(Date.UTC(2026, 6, 1, 22, 29))).toBe(false); // 23:29 in Lisbon
+    expect(quietHours(Date.UTC(2026, 6, 1, 22, 30))).toBe(true); // 23:30
+    expect(quietHours(Date.UTC(2026, 6, 2, 6, 59))).toBe(true); // 07:59
+    expect(quietHours(Date.UTC(2026, 6, 2, 7, 0))).toBe(false); // 08:00
+  });
+});
+
+describe('messageForMorning', () => {
+  it('tells a whole night in one line', () => {
+    const message = messageForMorning(
+      {
+        counts: { won: 2, payout: 64, lost: 0, voided: 1, refund: 10, causes: ['late'] },
+        tickets: [{ odds: 2.1 }],
+      },
+      1,
+    );
+    expect(message).toEqual({
+      title: 'Resumo da noite',
+      body: 'Durante a noite: 2 ganhos · +64 pts · Devolvida: chegou depois do apito · +10 pts · 1 múltipla ficou com odd 2.10. Toca para ver o resultado.',
+      url: '/',
+      tag: 'betbet-morning',
+    });
+  });
+
+  it('counts several re-priced multiples without listing every odd', () => {
+    const message = messageForMorning(
+      { counts: { won: 1, payout: 20 }, tickets: [{ odds: 2.1 }, { odds: 1.4 }] },
+      1,
+    );
+    expect(message.body).toContain('1 ganho · +20 pts');
+    expect(message.body).toContain('2 múltiplas ficaram com odd nova');
+  });
+});
+
+describe('queueForMorning', () => {
+  it('keeps one row per ticket, tagged with what it is', async () => {
+    const rows = [];
+    const store = {
+      async queuePush(accountId, kind, data, at) {
+        rows.push({ accountId, kind, data: JSON.parse(data), at });
+      },
+    };
+
+    await queueForMorning(
+      store,
+      {
+        closed: [{ accountId: 'a', betId: 'b1', status: 'won', payout: 45 }],
+        openVoids: [{ accountId: 'a', betId: 'm-1', odds: 3.4, cause: 'postponed' }],
+      },
+      1_700_000_000_000,
+    );
+
+    expect(rows).toEqual([
+      { accountId: 'a', kind: 'settled', data: { accountId: 'a', betId: 'b1', status: 'won', payout: 45 }, at: 1_700_000_000_000 },
+      {
+        accountId: 'a',
+        kind: 'open-void',
+        data: { accountId: 'a', betId: 'm-1', odds: 3.4, cause: 'postponed' },
+        at: 1_700_000_000_000,
+      },
+    ]);
+  });
+});
+
+describe('flushMorning', () => {
+  it('sends one summary per player and drops what it read', async () => {
+    const side = await receiver();
+    const { config } = await vapidConfig();
+    const cleared = [];
+    const store = {
+      async queuedPushes() {
+        return [
+          { id: 1, accountId: 'a', kind: 'settled', data: JSON.stringify({ status: 'won', payout: 45, betId: 'b1' }), at: 1 },
+          { id: 2, accountId: 'a', kind: 'settled', data: JSON.stringify({ status: 'lost', betId: 'b2' }), at: 2 },
+          { id: 3, accountId: 'a', kind: 'open-void', data: JSON.stringify({ betId: 'm-1', odds: 2.1 }), at: 3 },
+        ];
+      },
+      async clearQueuedPushes(ids) {
+        cleared.push(ids);
+      },
+      async pushSubsFor() {
+        return [{ endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth }];
+      },
+      async deletePushSub() {},
+    };
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, body: init.body });
+      return new Response(null, { status: 201 });
+    };
+
+    const result = await flushMorning(store, config, { fetch: fetchImpl, now: 1_700_000_000_000 });
+
+    expect(result).toEqual({ sent: 1, failed: 0, gone: 0, accounts: 1 });
+    expect(cleared).toEqual([[1, 2, 3]]);
+    const opened = await decrypt(sent[0].body, side);
+    const message = JSON.parse(new TextDecoder().decode(opened.payload));
+    expect(message.title).toBe('Resumo da noite');
+    expect(message.body).toContain('1 ganho · +45 pts');
+    expect(message.body).toContain('1 perdido');
+    expect(message.body).toContain('1 múltipla ficou com odd 2.10');
+  });
+
+  it('tells a ticket once when its night ended with it closed', async () => {
+    const side = await receiver();
+    const { config } = await vapidConfig();
+    const store = {
+      async queuedPushes() {
+        return [
+          // The leg was annulled early in the night, then the ticket died.
+          { id: 1, accountId: 'a', kind: 'open-void', data: JSON.stringify({ betId: 'm-1', odds: 2.4 }), at: 1 },
+          { id: 2, accountId: 'a', kind: 'settled', data: JSON.stringify({ betId: 'm-1', status: 'lost' }), at: 2 },
+        ];
+      },
+      async clearQueuedPushes() {},
+      async pushSubsFor() {
+        return [{ endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth }];
+      },
+      async deletePushSub() {},
+    };
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, body: init.body });
+      return new Response(null, { status: 201 });
+    };
+
+    await flushMorning(store, config, { fetch: fetchImpl, now: 1_700_000_000_000 });
+
+    const message = JSON.parse(new TextDecoder().decode((await decrypt(sent[0].body, side)).payload));
+    expect(message.body).toContain('1 perdido');
+    expect(message.body).not.toContain('odd');
+  });
+
+  it('does nothing without keys or without anything kept', async () => {
+    const silent = { sent: 0, failed: 0, gone: 0, accounts: 0 };
+    expect(await flushMorning({}, null)).toEqual(silent);
+    const store = { async queuedPushes() { return []; } };
+    const { config } = await vapidConfig();
+    expect(await flushMorning(store, config)).toEqual(silent);
   });
 });
 

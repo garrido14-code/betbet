@@ -9,7 +9,7 @@
  */
 
 import { FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
-import { notifyOpenVoids, notifySettled } from './push.js';
+import { flushMorning, notifyOpenVoids, notifySettled, queueForMorning, quietHours } from './push.js';
 
 /** Ceiling for the synced backup and, with a little slack for the wrapper, for
  *  the whole request body. A backup of ~1000 bets fits; anything larger is
@@ -746,9 +746,11 @@ async function push(request, store, origin, options) {
       if (late.length > 0) {
         const notices = await settleArrivedLate(store, account.id, late, now, options.fetch ?? fetch);
         if (notices.length > 0 && options.push) {
-          await notifyOpenVoids(store, notices, options.push, { fetch: options.fetch ?? fetch, now }).catch(
-            () => undefined,
-          );
+          // A sync can land in the small hours as well: it is kept for the morning.
+          const sent = quietHours(now)
+            ? queueForMorning(store, { openVoids: notices }, now)
+            : notifyOpenVoids(store, notices, options.push, { fetch: options.fetch ?? fetch, now });
+          await sent.catch(() => undefined);
         }
       }
       options.afterPush?.();
@@ -1100,6 +1102,8 @@ export function memoryStore() {
     const legs = new Map();
     const scored = new Map();
     const pushSubs = new Map();
+    const pushQueue = new Map();
+    let pushSeq = 0;
     const chat = new Map();
     let sweepState = null;
   let confirmedAt = null;
@@ -1177,6 +1181,7 @@ export function memoryStore() {
       for (const [key, leg] of legs) if (leg.accountId === id) legs.delete(key);
       for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
       for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
+      for (const [seq, row] of pushQueue) if (row.accountId === id) pushQueue.delete(seq);
       for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
     },
     async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
@@ -1210,6 +1215,18 @@ export function memoryStore() {
     async deletePushSub(endpoint, accountId) {
       const row = pushSubs.get(endpoint);
       if (row && row.accountId === accountId) pushSubs.delete(endpoint);
+    },
+    async queuePush(accountId, kind, data, at) {
+      pushSeq += 1;
+      pushQueue.set(pushSeq, { id: pushSeq, accountId, kind, data, at });
+    },
+    async queuedPushes(limit) {
+      return [...pushQueue.values()]
+        .sort((a, b) => a.at - b.at || a.id - b.id)
+        .slice(0, Math.max(1, Number(limit) || 300));
+    },
+    async clearQueuedPushes(ids) {
+      for (const id of ids ?? []) pushQueue.delete(id);
     },
     async markSweep(at, detail) {
       sweepState = { at, detail };
@@ -1398,6 +1415,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
+  'CREATE TABLE IF NOT EXISTS push_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS push_queue_at ON push_queue (at)',
   'CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, nickname TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (at)',
 ];
@@ -1605,6 +1624,7 @@ export function d1Store(db) {
         db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM push_queue WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM chat_messages WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
       ]);
@@ -1665,6 +1685,28 @@ export function d1Store(db) {
         .prepare('DELETE FROM push_subs WHERE endpoint = ? AND account_id = ?')
         .bind(endpoint, accountId)
         .run();
+    },
+    /** News kept for the morning: nothing is sent between 23:30 and 08:00. */
+    async queuePush(accountId, kind, data, at) {
+      await ensure();
+      await db
+        .prepare('INSERT INTO push_queue (account_id, kind, data, at) VALUES (?, ?, ?, ?)')
+        .bind(accountId, kind, data, at)
+        .run();
+    },
+    async queuedPushes(limit) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT id, account_id AS accountId, kind, data, at FROM push_queue ORDER BY at ASC, id ASC LIMIT ?')
+        .bind(Math.max(1, Number(limit) || 300))
+        .all();
+      return rows?.results ?? [];
+    },
+    async clearQueuedPushes(ids) {
+      const list = (ids ?? []).filter((id) => Number.isFinite(Number(id)));
+      if (list.length === 0) return;
+      await ensure();
+      await db.batch(list.map((id) => db.prepare('DELETE FROM push_queue WHERE id = ?').bind(Number(id))));
     },
     /**
      * Legs are only ever added: a row keeps the moment it first arrived, which
@@ -2240,18 +2282,27 @@ export async function sweep(store, options = {}) {
 
   // Best effort, after everything is written: a phone that cannot be reached
   // never costs a settlement, and the next run does not retry it.
-  if (closed.length > 0 && options.push) {
+  // Between 23:30 and 08:00 (Lisbon) nothing wakes a phone: the night's news is
+  // kept row by row and told once, on the first sweep after the window ends.
+  if (options.push) {
+    // `quiet` is the same decision the clock makes, and exists so a run can be
+    // told which side of the window to act on without moving the clock.
+    const quiet = typeof options.quiet === 'boolean' ? options.quiet : quietHours(now);
     try {
-      await notifySettled(store, closed, options.push, { fetch: fetchImpl, now });
-    } catch {
-      /* ignore */
-    }
-  }
-  // A still-open multiple is told separately, and only after the ones that
-  // closed: a ticket cannot be both open and settled in the same run.
-  if (openVoids.size > 0 && options.push) {
-    try {
-      await notifyOpenVoids(store, [...openVoids.values()], options.push, { fetch: fetchImpl, now });
+      if (quiet) {
+        await queueForMorning(store, { closed, openVoids: [...openVoids.values()] }, now);
+      } else {
+        // Yesterday's night first, so a fresh result arrives after the summary.
+        await flushMorning(store, options.push, { fetch: fetchImpl, now });
+        if (closed.length > 0) {
+          await notifySettled(store, closed, options.push, { fetch: fetchImpl, now });
+        }
+        // A still-open multiple is told separately, and only after the ones that
+        // closed: a ticket cannot be both open and settled in the same run.
+        if (openVoids.size > 0) {
+          await notifyOpenVoids(store, [...openVoids.values()], options.push, { fetch: fetchImpl, now });
+        }
+      }
     } catch {
       /* ignore */
     }

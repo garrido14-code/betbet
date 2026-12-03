@@ -298,6 +298,146 @@ export async function notifyOpenVoids(store, tickets, config, options = {}) {
 }
 
 /**
+ * The hour a Portuguese player reads right now, as minutes after midnight. A
+ * runtime without the timezone database falls back to UTC, which in Portugal is
+ * never more than an hour off — the quiet window is not a legal deadline.
+ */
+function clockMinutes(now) {
+  const at = new Date(Number(now) || 0);
+  try {
+    if (LISBON_CLOCK) {
+      const parts = LISBON_CLOCK.formatToParts(at);
+      const hour = Number(parts.find((part) => part.type === 'hour')?.value);
+      const minute = Number(parts.find((part) => part.type === 'minute')?.value);
+      if (Number.isFinite(hour) && Number.isFinite(minute)) return hour * 60 + minute;
+    }
+  } catch {
+    /* the fallback below still names a time */
+  }
+  return at.getUTCHours() * 60 + at.getUTCMinutes();
+}
+
+/** Nothing is pushed between these hours, Lisbon time: a phone may be asleep. */
+const QUIET_FROM = 23 * 60 + 30;
+const QUIET_UNTIL = 8 * 60;
+
+/** Whether this instant falls in the quiet window (23:30 to 08:00, Lisbon). */
+export function quietHours(now = Date.now()) {
+  const minutes = clockMinutes(now);
+  return minutes >= QUIET_FROM || minutes < QUIET_UNTIL;
+}
+
+/**
+ * The news of a whole night, told once when the quiet window ends: how many
+ * tickets were settled, what they paid or gave back, and which multiples are
+ * still open with a new price. One notification, not a night's worth.
+ */
+export function messageForMorning({ counts = {}, tickets = [] } = {}, now) {
+  const won = Number(counts.won) || 0;
+  const lost = Number(counts.lost) || 0;
+  const voided = Number(counts.voided) || 0;
+  const payout = Number(counts.payout) || 0;
+  const parts = [];
+  if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
+  if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
+  if (voided) parts.push(refundLine(counts));
+  const changed = (Array.isArray(tickets) ? tickets : []).filter((ticket) => Number(ticket?.odds) > 0);
+  if (changed.length === 1) parts.push(`1 múltipla ficou com odd ${Number(changed[0].odds).toFixed(2)}`);
+  else if (changed.length > 1) parts.push(`${changed.length} múltiplas ficaram com odd nova`);
+  return {
+    title: 'Resumo da noite',
+    body: `Durante a noite: ${parts.join(' · ')}. Toca para ver o resultado.`,
+    // Several tickets, one tap: the app itself is the only destination that
+    // makes sense for a summary.
+    url: '/',
+    tag: 'betbet-morning',
+  };
+}
+
+/**
+ * Keeps tonight's news until morning instead of waking a phone at 03:00. One row
+ * per ticket, so the flush can count a whole night into a single message.
+ */
+export async function queueForMorning(store, { closed = [], openVoids = [] } = {}, now) {
+  const at = Number(now) || Date.now();
+  for (const ticket of closed) {
+    if (!ticket?.accountId) continue;
+    await store.queuePush?.(ticket.accountId, 'settled', JSON.stringify(ticket), at).catch(() => undefined);
+  }
+  for (const ticket of openVoids) {
+    if (!ticket?.accountId) continue;
+    await store.queuePush?.(ticket.accountId, 'open-void', JSON.stringify(ticket), at).catch(() => undefined);
+  }
+}
+
+/**
+ * Sends every player one summary of what happened while they slept, then drops
+ * the rows. Called on the first sweep after the quiet window ends; a failed send
+ * is still dropped, exactly as a settlement push is never retried.
+ */
+export async function flushMorning(store, config, options = {}) {
+  const started = { sent: 0, failed: 0, gone: 0, accounts: 0 };
+  if (!config?.publicKey || !config?.privateJwk || !config?.subject) return started;
+  let rows = [];
+  try {
+    rows = (await store.queuedPushes?.(300)) ?? [];
+  } catch {
+    return started;
+  }
+  if (rows.length === 0) return started;
+
+  const now = Number(options.now) || Date.now();
+  const perAccount = new Map();
+  for (const row of rows) {
+    let data;
+    try {
+      data = JSON.parse(row.data);
+    } catch {
+      continue;
+    }
+    if (!data || !row.accountId) continue;
+    const batch = perAccount.get(row.accountId) ?? {
+      counts: { won: 0, lost: 0, voided: 0, refund: 0, payout: 0, causes: [] },
+      tickets: new Map(),
+      closed: new Set(),
+    };
+    if (row.kind === 'open-void') {
+      batch.tickets.set(data.betId, data);
+    } else {
+      // A ticket that then closed during the same night is no longer "a multiple
+      // with a new odd": the settled line already tells it, so the price kept
+      // for it is dropped below and not counted twice.
+      if (data.betId) batch.closed.add(String(data.betId));
+      if (data.status === 'won') {
+        batch.counts.won += 1;
+        batch.counts.payout += Number(data.payout) || 0;
+      } else if (data.status === 'void') {
+        batch.counts.voided += 1;
+        batch.counts.refund += Number(data.refund) || 0;
+        if (data.reason) batch.counts.causes.push(data.reason);
+      } else {
+        batch.counts.lost += 1;
+      }
+    }
+    perAccount.set(row.accountId, batch);
+  }
+
+  for (const [accountId, batch] of perAccount) {
+    const tickets = [...batch.tickets.values()].filter(
+      (ticket) => !batch.closed.has(String(ticket.betId ?? '')),
+    );
+    const message = messageForMorning({ counts: batch.counts, tickets }, now);
+    const result = await deliver(store, accountId, message, config, options, now);
+    started.sent += result.sent;
+    started.failed += result.failed;
+    started.gone += result.gone;
+    started.accounts += 1;
+  }
+  await store.clearQueuedPushes?.(rows.map((row) => row.id)).catch(() => undefined);
+  return started;
+}
+
+/**
  * Tells every device of the players whose tickets just closed. One notification
  * per player per run, not one per ticket, so a busy night cannot spam a phone.
  */

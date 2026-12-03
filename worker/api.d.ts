@@ -234,6 +234,10 @@ export interface SyncStore {
   savePushSub(accountId: string, sub: PushSubscriptionRow, now: number): Promise<void>;
   pushSubsFor(accountId: string): Promise<PushSubscriptionRow[]>;
   deletePushSub(endpoint: string, accountId: string): Promise<void>;
+  /** News kept for the morning: nothing is pushed between 23:30 and 08:00. */
+  queuePush(accountId: string, kind: string, data: string, at: number): Promise<void>;
+  queuedPushes(limit: number): Promise<{ id: number; accountId: string; kind: string; data: string; at: number }[]>;
+  clearQueuedPushes(ids: number[]): Promise<void>;
 }
 
 export interface ApiOptions {
@@ -285,5 +289,12 @@ export function fetchFinalScores(
 }>;
 export function sweep(
   store: SyncStore,
-  options?: { now?: number; fetch?: typeof fetch; maxGroups?: number; push?: PushConfig | null },
+  options?: {
+    now?: number;
+    fetch?: typeof fetch;
+    maxGroups?: number;
+    push?: PushConfig | null;
+    /** Act as if inside (true) or outside (false) the quiet window. */
+    quiet?: boolean;
+  },
 ): Promise<SweepResult>;

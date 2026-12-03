@@ -1146,11 +1146,42 @@ describe('open multiple re-priced by an annulled leg', () => {
     const result = await sweep(store, {
       now: NOW,
       fetch: fakeEspn(board),
+      // Outside the quiet window, whatever hour this suite runs at.
+      quiet: false,
       push: { publicKey: 'k', subject: 'https://betbet.example', privateJwk: { d: '1', x: '2', y: '3' } },
     });
 
     expect(result).toMatchObject({ voided: 1, settled: 0 });
     expect(store.pushSubsFor).toHaveBeenCalledWith(account.accountId);
+  });
+
+  it('keeps the news until the morning instead of waking a phone at night', async () => {
+    await sync([
+      multiple([leg({ matchId: '401', odds: 2 }), leg({ matchId: '402', odds: 1.5, market: 'over25' })]),
+    ]);
+    store.pushSubsFor = vi.fn(async () => []);
+    const push = { publicKey: 'k', subject: 'https://betbet.example', privateJwk: { d: '1', x: '2', y: '3' } };
+    const board = {
+      events: [scoreboard('401', 1, 0, false).events[0], annulledBoard('402').events[0]],
+    };
+
+    const night = await sweep(store, { now: NOW, fetch: fakeEspn(board), quiet: true, push });
+    expect(night).toMatchObject({ voided: 1 });
+    expect(store.pushSubsFor).not.toHaveBeenCalled();
+    expect(await store.queuedPushes(10)).toMatchObject([
+      { accountId: account.accountId, kind: 'open-void' },
+    ]);
+
+    // The first sweep of the morning tells it, once, and empties the queue.
+    const morning = await sweep(store, {
+      now: NOW + 60_000,
+      fetch: fakeEspn({ events: [] }),
+      quiet: false,
+      push,
+    });
+    expect(morning.voided).toBe(0);
+    expect(store.pushSubsFor).toHaveBeenCalledWith(account.accountId);
+    expect(await store.queuedPushes(10)).toEqual([]);
   });
 
   it('stays quiet for a single, and for a ticket with nothing left to wait for', async () => {

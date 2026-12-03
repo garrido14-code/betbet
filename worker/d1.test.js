@@ -704,6 +704,38 @@ describe('D1 deleteAccount', () => {
   });
 });
 
+/**
+ * The news a quiet night keeps: rows in a real table, so a restart or a second
+ * isolate still finds them in the morning.
+ */
+describe('push queue', () => {
+  it('keeps the night oldest first and forgets only what was sent', async () => {
+    await store.queuePush(ACCOUNT, 'settled', JSON.stringify({ betId: 'b1', status: 'won' }), NOW);
+    await store.queuePush('acc-2', 'open-void', JSON.stringify({ betId: 'm-1', odds: 3.4 }), NOW + 1000);
+    await store.queuePush(ACCOUNT, 'settled', JSON.stringify({ betId: 'b2', status: 'lost' }), NOW + 2000);
+
+    const rows = await store.queuedPushes(10);
+    expect(rows.map((row) => [row.accountId, row.kind, row.at])).toEqual([
+      [ACCOUNT, 'settled', NOW],
+      ['acc-2', 'open-void', NOW + 1000],
+      [ACCOUNT, 'settled', NOW + 2000],
+    ]);
+    expect(JSON.parse(rows[1].data)).toEqual({ betId: 'm-1', odds: 3.4 });
+
+    await store.clearQueuedPushes([rows[0].id, rows[2].id]);
+    expect((await store.queuedPushes(10)).map((row) => row.accountId)).toEqual(['acc-2']);
+  });
+
+  it('drops the kept news with the account that was deleted', async () => {
+    await store.queuePush(ACCOUNT, 'settled', JSON.stringify({ betId: 'b1', status: 'won' }), NOW);
+    await store.queuePush('acc-2', 'settled', JSON.stringify({ betId: 'b2', status: 'lost' }), NOW);
+
+    await store.deleteAccount(ACCOUNT);
+
+    expect((await store.queuedPushes(10)).map((row) => row.accountId)).toEqual(['acc-2']);
+  });
+});
+
 describe('sweep state', () => {
   it('keeps the feed confirmation when a later sweep records a failure', async () => {
     await store.markConfirmed(NOW);
