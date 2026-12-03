@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { correctionToast, refundDetail, refundToast, voidReasonOf } from './refund';
+import { correctionToast, partialVoidDetail, refundDetail, refundToast, voidReasonOf } from './refund';
 import type { Bet, Leg, VoidReason } from './wallet';
 
 function leg(overrides: Partial<Leg> = {}): Leg {
@@ -76,5 +76,45 @@ describe('refund wording', () => {
     expect(voidReasonOf(unknown)).toBeNull();
     expect(refundToast([unknown])).toBe('Devolvida: a perna não contou · +10 pts');
     expect(refundDetail(bet('won', 18))).toBeNull();
+  });
+
+  it('says which selection annulled a multiple and the odd it fell to', () => {
+    const multiple: Bet = {
+      ...bet('won', 30, [
+        leg({ status: 'won', odds: 3 }),
+        leg({ matchId: '402', status: 'void', voidReason: 'late', odds: 2 }),
+      ]),
+      type: 'multiple',
+      odds: 6,
+    };
+    expect(partialVoidDetail(multiple)).toBe(
+      '1 perna anulada · chegou depois do apito · odd 6,00 → 3,00',
+    );
+
+    // Two annulled selections keep their own wording, and both causes are named.
+    const twoGone: Bet = {
+      ...multiple,
+      odds: 12,
+      legs: [
+        leg({ status: 'won', odds: 3 }),
+        leg({ matchId: '402', status: 'void', voidReason: 'late', odds: 2 }),
+        leg({ matchId: '403', status: 'void', voidReason: 'postponed', odds: 2 }),
+      ],
+    };
+    expect(partialVoidDetail(twoGone)).toBe(
+      '2 pernas anuladas · chegou depois do apito, o jogo foi adiado · odd 12,00 → 3,00',
+    );
+  });
+
+  it('has nothing to explain when the whole ticket was refunded or is still open', () => {
+    expect(partialVoidDetail({ ...bet('void', 10), type: 'multiple' })).toBeNull();
+    expect(
+      partialVoidDetail({
+        ...bet('pending', 0, [leg({ status: 'pending', odds: 2 }), leg({ status: 'void' })]),
+        type: 'multiple',
+      }),
+    ).toBeNull();
+    // A single has no combined odd to restate.
+    expect(partialVoidDetail(bet('won', 18))).toBeNull();
   });
 });

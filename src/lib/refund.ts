@@ -9,6 +9,7 @@
  */
 
 import { VOID_CAUSE_FALLBACK, VOID_CAUSE_TEXT } from '../../shared/void-reasons.js';
+import { oddText } from './format';
 import type { Bet, VoidReason } from './wallet';
 
 /** The causes in the player's words, shared with the push (worker/push.js). */
@@ -31,6 +32,28 @@ function causeOf(bet: Bet): string {
 export function refundDetail(bet: Bet): string | null {
   if (bet.status !== 'void') return null;
   return `${causeOf(bet)} · ${bet.payout} pts devolvidos`;
+}
+
+/**
+ * A multiple whose annulment left it alive: one selection came back, so the
+ * ticket pays at the odd of the selections that survived. Says which selection
+ * was annulled, why, and the odd it fell from and to — otherwise the player only
+ * sees a payout smaller than the combined odd promised, with no explanation. A
+ * ticket that lost pays nothing, so restating its odd would explain nothing.
+ */
+export function partialVoidDetail(bet: Bet): string | null {
+  if (bet.type !== 'multiple' || bet.status !== 'won') return null;
+  const voided = bet.legs.filter((leg) => leg.status === 'void');
+  const live = bet.legs.filter((leg) => leg.status !== 'void');
+  if (voided.length === 0 || live.length === 0) return null;
+  const odds = Math.round(live.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
+  const causes = [
+    ...new Set(
+      voided.map((leg) => (leg.voidReason ? VOID_REASON_TEXT[leg.voidReason] : VOID_CAUSE_FALLBACK)),
+    ),
+  ];
+  const label = voided.length === 1 ? '1 perna anulada' : `${voided.length} pernas anuladas`;
+  return `${label} · ${causes.join(', ')} · odd ${oddText(bet.odds)} → ${oddText(odds)}`;
 }
 
 /**

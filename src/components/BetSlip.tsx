@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react';
+import { serverNow } from '../lib/clock';
+import { bettingOpen } from '../lib/espn';
 import { oddText, pts } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
 import { UNCONFIRMED_ODDS_WARNING } from '../lib/freshness';
@@ -46,6 +49,14 @@ export function BetSlip({
   onBrowse,
   unconfirmed,
 }: Props) {
+  // A slip left open across a kick-off has to close by itself: the clock is
+  // watched while it is on screen, not only when the feed refreshes.
+  const [now, setNow] = useState(() => serverNow());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(serverNow()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
+
   if (items.length === 0) {
     return (
       <div className="empty" style={{ marginTop: 24 }}>
@@ -62,7 +73,13 @@ export function BetSlip({
     );
   }
 
-  const valid = items.filter((i) => !i.closed && i.odds !== null);
+  // The feed can be a poll behind and this phone's clock may be off: a selection
+  // whose kick-off has passed is out of the ticket now, so it is never confirmed
+  // and then annulled by the referee.
+  const began = (item: SlipItem) =>
+    !item.match.postponed && item.match.state !== 'post' && !bettingOpen(item.match, now);
+  const started = items.filter(began);
+  const valid = items.filter((i) => !i.closed && i.odds !== null && !began(i));
   const singleStake = valid.reduce((sum, i) => sum + num(stakes[i.key] ?? ''), 0);
   const singlesPotential = valid.reduce((sum, i) => sum + num(stakes[i.key] ?? '') * (i.odds ?? 0), 0);
   const combined = valid.reduce((acc, i) => acc * (i.odds ?? 1), 1);
@@ -72,9 +89,14 @@ export function BetSlip({
   const duplicates = new Set(valid.map((i) => i.match.id)).size !== valid.length;
   const totalStake = multi ? stake : singleStake;
   const overBalance = totalStake > balance;
-  const canPlace = multi
-    ? valid.length >= 2 && !duplicates && stake > 0 && !overBalance
-    : valid.length > 0 && singleStake > 0 && !overBalance;
+  // Nothing is confirmed while a selection has already kicked off: placing it
+  // would only earn a refund a few minutes later.
+  const blocked = started.length > 0;
+  const canPlace = blocked
+    ? false
+    : multi
+      ? valid.length >= 2 && !duplicates && stake > 0 && !overBalance
+      : valid.length > 0 && singleStake > 0 && !overBalance;
 
   return (
     <div style={{ marginTop: 8 }}>
@@ -148,7 +170,17 @@ export function BetSlip({
             </div>
           )}
 
-          {item.closed && <p className="muted" style={{ marginTop: 8 }}>Mercado fechado — remove esta seleção.</p>}
+          {began(item) ? (
+            <p className="slip-warn" style={{ marginTop: 8 }} role="status">
+              Jogo já começou — remove esta seleção.
+            </p>
+          ) : (
+            item.closed && (
+              <p className="muted" style={{ marginTop: 8 }}>
+                Mercado fechado — remove esta seleção.
+              </p>
+            )
+          )}
         </div>
       ))}
 
@@ -192,6 +224,14 @@ export function BetSlip({
       {unconfirmed && (
         <p className="slip-warn" role="status">
           {UNCONFIRMED_ODDS_WARNING}
+        </p>
+      )}
+
+      {blocked && (
+        <p className="slip-warn" role="alert">
+          {started.length === 1 ? 'Um jogo já começou' : `${started.length} jogos já começaram`} — remove{' '}
+          {started.length === 1 ? 'essa seleção' : 'essas seleções'} para confirmar. Nenhum bilhete é aceite
+          depois do apito.
         </p>
       )}
 

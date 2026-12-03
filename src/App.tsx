@@ -13,7 +13,7 @@ import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
+import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -639,6 +639,12 @@ export default function App() {
   );
 
   const submitBets = useCallback((unconfirmed: boolean) => {
+    // The slip already refuses to confirm these; this is the second lock, so a
+    // ticket can never be taken for a match that has started.
+    if (slipItems.some((item) => !bettingOpen(item.match))) {
+      notify('Jogo já começou — remove essa seleção do bilhete', 'err');
+      return;
+    }
     const valid = slipItems.filter((item) => !item.closed && item.odds !== null);
     if (valid.length === 0) {
       notify('Define um valor para apostar', 'err');

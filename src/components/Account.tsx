@@ -14,7 +14,7 @@ import {
   type SyncOutcome,
 } from '../lib/sync';
 import { divisionOf, nextDivision } from '../lib/ranking';
-import { refundDetail } from '../lib/refund';
+import { partialVoidDetail, refundDetail } from '../lib/refund';
 import {
   ACHIEVEMENTS,
   MISSIONS,
@@ -398,6 +398,8 @@ export function Account({
             const detail = bet.legs
               .map((leg) => `${leg.label} @ ${oddText(leg.odds)}${leg.status === 'void' ? ' · devolvida' : ''}`)
               .join(' · ');
+            // A multiple that lost a selection but still paid: the odd it fell to.
+            const repriced = bet.status === 'void' ? null : partialVoidDetail(bet);
             return (
               <div className="hist" key={bet.id}>
                 <div className="hist__main">
@@ -410,7 +412,11 @@ export function Account({
                         ? ` · ${timeOfDay(bet.legs[0].kickoff)}`
                         : ''}
                   </div>
-                  {bet.status === 'void' && <div className="hist__s">{refundDetail(bet)}</div>}
+                  {bet.status === 'void' ? (
+                    <div className="hist__s">{refundDetail(bet)}</div>
+                  ) : (
+                    repriced && <div className="hist__s">{repriced}</div>
+                  )}
                 </div>
                 <div className="hist__r">
                   <b
