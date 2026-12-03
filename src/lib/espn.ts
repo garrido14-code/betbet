@@ -586,10 +586,13 @@ export const BETTING_CLOSED_AT_KICKOFF = 'Jogo já começou';
  * Whether the app still takes new bets on a match. The window closes at
  * kick-off: after that the prices describe a game already under way, and a
  * result the feed has not caught up with would be a free guess. Kick-off is
- * read on the server's clock, so a phone running late cannot keep betting.
+ * read on the server's clock, so a phone running late cannot keep betting, and
+ * a feed that already calls the match in play closes it whatever its date says.
  */
 export function bettingOpen(match: Match, now = serverNow()): boolean {
-  if (match.state === 'post' || match.postponed) return false;
+  // The feed saying the match is on outranks its kick-off date: a fixture that
+  // moved earlier, or a phone whose clock is behind, must not reopen it.
+  if (match.state === 'in' || match.state === 'post' || match.postponed) return false;
   const kickoff = Date.parse(match.kickoff);
   // Without a start time there is no way to know the fixture has not begun.
   return Number.isFinite(kickoff) ? now < kickoff : false;

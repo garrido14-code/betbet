@@ -375,12 +375,14 @@ describe('cash out', () => {
   });
 
   it('has no offer once the outcome is decided on the pitch', () => {
+    // The ticket is placed before the whistle; the offer is asked for with the
+    // match's in-play version, which is when the outcome is already settled.
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
     const decided: Match = {
       ...makeMatch('m1', { state: 'in', minute: 70 }),
       home: { ...makeMatch('m1').home, score: 3 },
       away: { ...makeMatch('m1').away, score: 0 },
     };
-    placeBets('single', [pick(decided, 10)]);
     expect(cashOutOffer(getWallet().bets[0], offers(decided))).toBeNull();
   });
 });

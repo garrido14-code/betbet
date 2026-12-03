@@ -90,6 +90,14 @@ describe('the betting window', () => {
     expect(mk.closedReason).toBe('Jogo já começou');
     expect(mk.home).not.toBeNull();
   });
+
+  it('shuts a match the feed calls in play even while its kick-off is still ahead', () => {
+    const inPlay: Match = { ...fixture(), state: 'in' };
+    const beforeKickoff = KICKOFF - 60_000;
+    expect(bettingOpen(inPlay, beforeKickoff)).toBe(false);
+    expect(buildMarkets(inPlay, beforeKickoff).accepting).toBe(false);
+    expect(buildMarkets(inPlay, beforeKickoff).closedReason).toBe('Jogo já começou');
+  });
 });
 
 describe('the clock the window follows', () => {
