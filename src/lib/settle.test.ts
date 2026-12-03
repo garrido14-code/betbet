@@ -110,6 +110,141 @@ describe('server verdicts applied on the client', () => {
     expect(finishedMatch('401', 'sem resultado')).toBeNull();
   });
 
+  it('re-reads the whole history and corrects a ticket paid under an old build', async () => {
+    localStorage.setItem(
+      'betbet.account.v2',
+      JSON.stringify({
+        accountId: 'acc',
+        token: 'tok',
+        player: { name: 'Teste', nickname: 'teste', xp: 0, wins: 0, settled: 0 },
+        revision: 1,
+        synced: null,
+      }),
+    );
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({ legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7 }], cursor: 7 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      vi.resetModules();
+      const wallet = await import('./wallet');
+      const settle = await import('./settle');
+      wallet.resetWallet();
+      const start = wallet.walletSnapshot().balance;
+      wallet.placeBets('single', [{ match: match('401'), market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
+      wallet.settleMatches([finishedMatch('401', '2-1')!]);
+      expect(wallet.walletSnapshot().balance).toBe(start + 10);
+      // The device had already consumed this verdict on an older bundle.
+      localStorage.setItem('betbet.settled.v1', '99');
+
+      const fixed = await settle.recheckVerdicts();
+      expect(fixed).toHaveLength(1);
+      expect(fixed[0]).toMatchObject({ status: 'void', payout: 10, adjustment: -10 });
+      expect(wallet.walletSnapshot().balance).toBe(start);
+      // The re-check never pulls the cursor back, and marks the device as done.
+      expect(localStorage.getItem('betbet.settled.v1')).toBe('99');
+      expect(localStorage.getItem('betbet.verdicts.review')).toBe('2');
+
+      expect(await settle.recheckVerdicts()).toEqual([]);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem('betbet.account.v2');
+      localStorage.removeItem('betbet.settled.v1');
+      localStorage.removeItem('betbet.verdicts.review');
+    }
+  });
+
+  it('walks every page of the history and stops at the first short one', async () => {
+    localStorage.setItem(
+      'betbet.account.v2',
+      JSON.stringify({
+        accountId: 'acc',
+        token: 'tok',
+        player: { name: 'Teste', nickname: 'teste', xp: 0, wins: 0, settled: 0 },
+        revision: 1,
+        synced: null,
+      }),
+    );
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      const legs =
+        calls === 1
+          ? Array.from({ length: 300 }, () => ({ betId: 'b-x', matchId: '402', status: 'won', score: '1-0', settledAt: 100 }))
+          : [{ betId: 'b-x', matchId: '402', status: 'won', score: '1-0', settledAt: 200 }];
+      return new Response(JSON.stringify({ legs, cursor: calls === 1 ? 100 : 200 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      vi.resetModules();
+      const settle = await import('./settle');
+      const fixed = await settle.recheckVerdicts();
+      expect(fixed).toEqual([]);
+      expect(calls).toBe(2);
+      expect(localStorage.getItem('betbet.settled.v1')).toBe('200');
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem('betbet.account.v2');
+      localStorage.removeItem('betbet.settled.v1');
+      localStorage.removeItem('betbet.verdicts.review');
+    }
+  });
+
+  it('gives the re-check a deadline instead of a slow network', async () => {
+    localStorage.setItem(
+      'betbet.account.v2',
+      JSON.stringify({
+        accountId: 'acc',
+        token: 'tok',
+        player: { name: 'Teste', nickname: 'teste', xp: 0, wins: 0, settled: 0 },
+        revision: 1,
+        synced: null,
+      }),
+    );
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    let aborted = false;
+    globalThis.fetch = ((_url: string, init?: RequestInit) => {
+      calls += 1;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('tempo esgotado'));
+        });
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      vi.resetModules();
+      const settle = await import('./settle');
+      const started = Date.now();
+      // It gives up quietly: the caller is never left waiting for the history.
+      expect(await settle.recheckVerdicts(120)).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(1500);
+      expect(aborted).toBe(true);
+      // Interrupted is not done: the next open reads it again.
+      expect(localStorage.getItem('betbet.verdicts.review')).toBeNull();
+      await settle.recheckVerdicts(120);
+      expect(calls).toBe(2);
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem('betbet.account.v2');
+      localStorage.removeItem('betbet.settled.v1');
+      localStorage.removeItem('betbet.verdicts.review');
+    }
+  });
+
   it('does nothing without an account on this device', async () => {
     expect(await applyServerSettlements()).toEqual([]);
   });
@@ -182,6 +317,52 @@ describe('server verdicts applied on the client', () => {
       const bet = wallet.walletSnapshot().bets[0];
       expect(bet.status).toBe('void');
       expect(bet.payout).toBe(10);
+      expect(wallet.walletSnapshot().balance).toBe(start);
+      expect(localStorage.getItem('betbet.settled.v1')).toBe('7');
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem('betbet.account.v2');
+      localStorage.removeItem('betbet.settled.v1');
+    }
+  });
+
+  it('takes back the payout of a ticket the phone had already paid', async () => {
+    localStorage.setItem(
+      'betbet.account.v2',
+      JSON.stringify({
+        accountId: 'acc',
+        token: 'tok',
+        player: { name: 'Teste', nickname: 'teste', xp: 0, wins: 0, settled: 0 },
+        revision: 1,
+        synced: null,
+      }),
+    );
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ legs: [{ betId: 'b', matchId: '401', status: 'void', score: null, settledAt: 7 }], cursor: 7 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch;
+
+    try {
+      vi.resetModules();
+      const wallet = await import('./wallet');
+      const settle = await import('./settle');
+      wallet.resetWallet();
+      const start = wallet.walletSnapshot().balance;
+      wallet.placeBets('single', [{ match: match('401'), market: 'home', odds: 2, label: 'Casa', stake: 10 }]);
+      wallet.settleMatches([finishedMatch('401', '2-1')!]);
+      // 10 staked, 20 paid: the phone is 10 up on the ticket.
+      expect(wallet.walletSnapshot().balance).toBe(start + 10);
+
+      const corrected = await settle.applyServerSettlements();
+      expect(corrected).toHaveLength(1);
+      expect(corrected[0].status).toBe('void');
+      expect(corrected[0].payout).toBe(10);
+
+      const bet = wallet.walletSnapshot().bets[0];
+      expect(bet.status).toBe('void');
+      expect(bet.adjustment).toBe(-10);
       expect(wallet.walletSnapshot().balance).toBe(start);
       expect(localStorage.getItem('betbet.settled.v1')).toBe('7');
     } finally {

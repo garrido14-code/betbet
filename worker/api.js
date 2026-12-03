@@ -40,7 +40,7 @@ const FEED_SLUGS = new Set(FEED_LEAGUES);
 const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
 /** Ceilings for one sweep, so a single run cannot hammer ESPN or D1. */
-const SWEEP = { groups: 8, legs: 400, delivered: 300, keepSettledMs: 30 * 24 * 60 * 60 * 1000 };
+const SWEEP = { groups: 8, legs: 400, late: 50, delivered: 300, keepSettledMs: 30 * 24 * 60 * 60 * 1000 };
 
 /** XP a ticket carries once the referee closes it: 10 for the ticket, 25 more if every leg won. */
 const TICKET_XP = { closed: 10, won: 25 };
@@ -54,6 +54,14 @@ const SETTLED_INDEX_MS = 7 * 24 * 60 * 60 * 1000;
  * alive without letting a final score be copied in.
  */
 const LATE_LEG_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * How late a bet may be placed for its match and still be a bet on that match.
+ * This is clock tolerance, not a betting window: the app closes betting at
+ * kick-off, so a ticket written after the ball had rolled is annulled and its
+ * stake returned instead of paying a result already on screen.
+ */
+const LATE_BET_GRACE_MS = 5 * 60 * 1000;
 
 /**
  * Whether a market won with this final score.
@@ -295,6 +303,8 @@ export function indexedLegs(payload, now = Date.now()) {
         market: leg.market,
         kickoff,
         day: new Date(kickoff).toISOString().slice(0, 10),
+        // When the app recorded the bet; 0 when the backup is too old to say.
+        placedAt: Number(bet.placedAt) || 0,
       });
       if (out.length >= MAX_BETS) return out;
     }
@@ -617,6 +627,60 @@ async function pull(request, store, origin) {
   );
 }
 
+/**
+ * The arrival rule: a leg that only reached the server more than an hour after
+ * its match began was written with the result already on screen, whatever the
+ * backup's `placedAt` says. `start` is the kick-off the scoreboard reported, or
+ * the leg's own date when it has none.
+ */
+function arrivedLate(indexedAt, start) {
+  return indexedAt > start + LATE_LEG_GRACE_MS;
+}
+
+/** Annuls such a leg, so its ticket closes as a refund. Says whether it did. */
+async function annulLateLeg(store, leg, now) {
+  return store.settleLeg({
+    accountId: leg.accountId,
+    betId: leg.betId,
+    matchId: leg.matchId,
+    status: 'void',
+    score: null,
+    now,
+    realKickoff: null,
+  });
+}
+
+/**
+ * Decides, on the push itself, the legs that only arrived after their match.
+ *
+ * It asks the scoreboard for the real kick-off before annulling anything: the
+ * date the backup carries can be stale, and a fixture that moved later must not
+ * cost a player a ticket. Only a match already finished is decided here; the
+ * rest stays for the sweep.
+ */
+async function settleArrivedLate(store, accountId, legs, now, fetchImpl) {
+  const groups = new Map(legs.map((leg) => [`${leg.league}|${leg.day}`, { league: leg.league, day: leg.day }]));
+
+  for (const group of groups.values()) {
+    let sheet;
+    try {
+      sheet = await fetchFinalScores(fetchImpl, group.league, group.day);
+    } catch {
+      continue;
+    }
+
+    for (const leg of legs) {
+      if (leg.league !== group.league || leg.day !== group.day) continue;
+      if (!sheet.scores.has(leg.matchId)) continue;
+      // This leg was just indexed, so this push is its arrival.
+      if (!arrivedLate(now, sheet.starts.get(leg.matchId) ?? leg.kickoff)) continue;
+      if (await annulLateLeg(store, { accountId, ...leg }, now)) {
+        await closeTicket(store, { accountId, betId: leg.betId }, now);
+      }
+    }
+  }
+}
+
 async function push(request, store, origin, options) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
@@ -664,8 +728,13 @@ async function push(request, store, origin, options) {
   // the client keeps settling on its own and the next push tries again.
   if (changed) {
     try {
-      await store.syncLegs(account.id, legs, now);
+      const added = await store.syncLegs(account.id, legs, now);
       await store.setLegFingerprint(account.id, fingerprint);
+      // A leg that reaches the server long after its own kick-off is decided
+      // here, instead of waiting for the group sweep that may never come round
+      // to it: the phone would keep a ticket open for a match it has seen.
+      const late = added.filter((leg) => now > leg.kickoff + LATE_LEG_GRACE_MS);
+      if (late.length > 0) await settleArrivedLate(store, account.id, late, now, options.fetch ?? fetch);
       options.afterPush?.();
     } catch {
       /* ignore */
@@ -725,11 +794,90 @@ function adminAuthorised(request, options) {
   return expected.length > 0 && given.length > 0 && sameSecret(given, expected);
 }
 
-/** One-off repair, run by hand with the sweep's token. */
-async function adminRepair(request, store, origin, options) {
+/** Read-only listing of the paid tickets the late rule would have annulled. */
+/**
+ * Read-only: the tickets the referee annulled but a phone still shows as paid.
+ *
+ * The phone settles from the feed too, so a ticket voided here can sit in a
+ * backup as won, with its payout spent — the verdict arrived while the device
+ * ran an older build and was consumed without being applied. This lists them so
+ * the correction on the device can be measured; it writes nothing.
+ */
+export async function arrivalPaid(store, options = {}) {
+  const limit = Number(options.maxPlayers) || 500;
+  const players = await store.accountsWithPayload(limit);
+  const list = [];
+  let scanned = 0;
+
+  for (const player of players) {
+    const claims = await store.claimScores(player.id);
+    for (const bet of betsOf(player.payload)) {
+      if (!bet || typeof bet.id !== 'string' || !Array.isArray(bet.legs) || bet.legs.length === 0) continue;
+      if (bet.status === 'pending') continue;
+      scanned += 1;
+      const payout = Number(bet.payout) || 0;
+      // Only a ticket the phone paid can keep money the referee refused.
+      if (payout <= 0) continue;
+      const rows = await store.legsOfBet(player.id, bet.id);
+      if (rows.length === 0 || !rows.every((row) => row.status === 'void')) continue;
+
+      const stake = Number(bet.stake) || 0;
+      const kickoffs = bet.legs.map((leg) => Date.parse(leg?.kickoff)).filter((at) => Number.isFinite(at));
+      const first = kickoffs.length > 0 ? Math.min(...kickoffs) : null;
+      const arrivedAt = Math.max(...rows.map((row) => Number(row.indexedAt) || 0));
+      list.push({
+        nickname: player.nickname,
+        betId: bet.id,
+        status: String(bet.status ?? ''),
+        stake,
+        payout,
+        // What the re-check on the phone will do: take back, or refund.
+        takeBack: Math.max(0, payout - stake),
+        refund: Math.max(0, stake - payout),
+        firstKickoff: first === null ? null : new Date(first).toISOString(),
+        arrivedAt: arrivedAt > 0 ? new Date(arrivedAt).toISOString() : null,
+        lateByMin: first === null || arrivedAt === 0 ? null : Math.round((arrivedAt - first) / 60000),
+        legs: bet.legs.length,
+        ledger: rows.map((row) => row.status),
+        // What the ranking paid for the ticket; it is not touched by a correction.
+        xp: claims.get(bet.id) ?? null,
+      });
+    }
+  }
+
+  list.sort((a, b) => b.payout - a.payout);
+  const scored = list.filter((ticket) => typeof ticket.xp === 'number');
+  const total = (key) => list.reduce((sum, ticket) => sum + ticket[key], 0);
+
+  return {
+    players: players.length,
+    capped: players.length >= limit,
+    // Closed bets read, of which `tickets` are paid and fully annulled.
+    scanned,
+    tickets: list.length,
+    accounts: new Set(list.map((ticket) => ticket.nickname)).size,
+    stake: total('stake'),
+    payout: total('payout'),
+    takeBack: total('takeBack'),
+    refund: total('refund'),
+    xp: scored.reduce((sum, ticket) => sum + ticket.xp, 0),
+    xpKnown: scored.length,
+    list,
+  };
+}
+
+/**
+ * Read-only report of the tickets a phone paid after the referee annulled them.
+ * Same ADMIN_TOKEN as the rest of the admin routes.
+ */
+async function adminArrivalPaid(request, store, origin, options) {
   if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-  const result = await repairScores(store, { now: Date.now() });
-  return respond(200, { ok: true, ...result }, origin);
+  return respond(200, { ok: true, ...(await arrivalPaid(store)) }, origin);
+}
+
+async function adminLateSettled(request, store, origin, options) {
+  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  return respond(200, { ok: true, ...(await lateSettled(store)) }, origin);
 }
 
 /**
@@ -918,8 +1066,11 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'POST' && path === '/admin/player/delete') {
     return adminDeletePlayer(request, store, origin, options);
   }
-  if (method === 'POST' && path === '/admin/scores/repair') {
-    return adminRepair(request, store, origin, options);
+  if (method === 'GET' && path === '/admin/late-settled') {
+    return adminLateSettled(request, store, origin, options);
+  }
+  if (method === 'GET' && path === '/admin/arrival-paid') {
+    return adminArrivalPaid(request, store, origin, options);
   }
   if (method === 'DELETE' && path === '/account') return deleteAccount(request, store, origin);
   return respond(404, { error: 'Rota desconhecida' }, origin);
@@ -936,7 +1087,6 @@ export function memoryStore() {
     const chat = new Map();
     let sweepState = null;
   let confirmedAt = null;
-  let repairAt = null;
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
   const betKey = (accountId, betId) => `${accountId}|${betId}`;
 
@@ -1051,12 +1201,6 @@ export function memoryStore() {
     async lastSweep() {
       return sweepState;
     },
-    async markRepair(at) {
-      repairAt = at;
-    },
-    async lastRepair() {
-      return repairAt;
-    },
     async markConfirmed(at) {
       confirmedAt = at;
     },
@@ -1066,12 +1210,14 @@ export function memoryStore() {
     // Legs are only ever added: the row keeps the moment it first arrived, which
     // is what the ranking later compares with the real kick-off.
     async syncLegs(accountId, indexed, now) {
+      const added = [];
       for (const leg of indexed.slice(0, SWEEP.legs)) {
         const key = legKey(accountId, leg.betId, leg.matchId);
-        if (!legs.has(key)) {
-          legs.set(key, { accountId, ...leg, status: 'pending', score: null, settledAt: null, indexedAt: now });
-        }
+        if (legs.has(key)) continue;
+        legs.set(key, { accountId, ...leg, status: 'pending', score: null, settledAt: null, indexedAt: now });
+        added.push(leg);
       }
+      return added;
     },
     async dueLegGroups(cutoff, limit) {
       const groups = new Map();
@@ -1105,6 +1251,31 @@ export function memoryStore() {
       if (!leg || leg.status !== 'pending') return false;
       legs.set(legKey(accountId, betId, matchId), { ...leg, status, score, settledAt: now, realKickoff });
       return true;
+    },
+    // Bets with a leg placed once its match had started, judged by the clocks
+    // the rows carry: the app's record of the bet, or the arrival for the rows
+    // indexed before that record was kept.
+    async lateTickets(grace, limit) {
+      const out = new Map();
+      for (const leg of legs.values()) {
+        if (leg.status !== 'pending') continue;
+        const placed = leg.placedAt || leg.indexedAt;
+        if (!(placed > leg.kickoff + grace)) continue;
+        out.set(betKey(leg.accountId, leg.betId), { accountId: leg.accountId, betId: leg.betId });
+        if (out.size >= limit) break;
+      }
+      return [...out.values()];
+    },
+    // Annuls every leg of one ticket, so the whole bet is refunded instead of
+    // paying with the selections that had not started yet.
+    async voidBet(accountId, betId, now) {
+      let changed = 0;
+      for (const [key, leg] of legs) {
+        if (leg.accountId !== accountId || leg.betId !== betId || leg.status !== 'pending') continue;
+        legs.set(key, { ...leg, status: 'void', score: null, settledAt: now, realKickoff: null });
+        changed += 1;
+      }
+      return changed;
     },
     async expireLegs(cutoff, now) {
       const expired = [];
@@ -1172,7 +1343,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, created_at INTEGER)',
   'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, PRIMARY KEY (account_id, bet_id, match_id))',
+  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, PRIMARY KEY (account_id, bet_id, match_id))',
   'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
@@ -1198,7 +1369,7 @@ const COLUMNS = [
 ];
 
 /** Columns the leg table gained after it existed, for the same reason. */
-const LEG_COLUMNS = ['indexed_at INTEGER NOT NULL DEFAULT 0', 'real_kickoff INTEGER'];
+const LEG_COLUMNS = ['indexed_at INTEGER NOT NULL DEFAULT 0', 'placed_at INTEGER NOT NULL DEFAULT 0', 'real_kickoff INTEGER'];
 
 const SCORE_COLUMNS = ['xp INTEGER NOT NULL DEFAULT 0'];
 
@@ -1251,7 +1422,7 @@ export function d1Store(db) {
               'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled FROM accounts LIMIT 1',
             )
             .all();
-          await db.prepare('SELECT indexed_at, real_kickoff FROM bet_legs LIMIT 1').all();
+          await db.prepare('SELECT indexed_at, placed_at, real_kickoff FROM bet_legs LIMIT 1').all();
           await db.prepare('SELECT xp FROM scored_bets LIMIT 1').all();
         })
         .catch((error) => {
@@ -1449,14 +1620,19 @@ export function d1Store(db) {
      */
     async syncLegs(accountId, indexed, now) {
       await ensure();
-      const statements = indexed.slice(0, SWEEP.legs).map((leg) =>
+      const taking = indexed.slice(0, SWEEP.legs);
+      const statements = taking.map((leg) =>
         db
           .prepare(
-            "INSERT OR IGNORE INTO bet_legs (account_id, bet_id, match_id, league, day, market, kickoff, indexed_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+            "INSERT OR IGNORE INTO bet_legs (account_id, bet_id, match_id, league, day, market, kickoff, indexed_at, placed_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
           )
-          .bind(accountId, leg.betId, leg.matchId, leg.league, leg.day, leg.market, leg.kickoff, now),
+          .bind(accountId, leg.betId, leg.matchId, leg.league, leg.day, leg.market, leg.kickoff, now, Number(leg.placedAt) || 0),
       );
-      if (statements.length > 0) await db.batch(statements);
+      if (statements.length === 0) return [];
+      const results = await db.batch(statements);
+      // `INSERT OR IGNORE` leaves an old row alone: only a fresh row means this
+      // push is the one that brought the leg in, at this very moment.
+      return taking.filter((leg, i) => (results?.[i]?.meta?.changes ?? 0) > 0);
     },
     async dueLegGroups(cutoff, limit) {
       await ensure();
@@ -1487,6 +1663,33 @@ export function d1Store(db) {
         .bind(status, score, now, realKickoff, accountId, betId, matchId)
         .run();
       return (result?.meta?.changes ?? 0) > 0;
+    },
+    /**
+     * Bets with a leg placed once its match had started. `COALESCE` makes a row
+     * indexed before the bet's own record was kept fall back to its arrival,
+     * which is the only other clock there is.
+     */
+    async lateTickets(grace, limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          "SELECT DISTINCT account_id AS accountId, bet_id AS betId FROM bet_legs WHERE status = 'pending' AND COALESCE(NULLIF(placed_at, 0), indexed_at) > kickoff + ? LIMIT ?",
+        )
+        .bind(grace, limit)
+        .all();
+      return rows?.results ?? [];
+    },
+    // Annuls every leg of one ticket, so the whole bet is refunded instead of
+    // paying with the selections that had not started yet.
+    async voidBet(accountId, betId, now) {
+      await ensure();
+      const result = await db
+        .prepare(
+          "UPDATE bet_legs SET status = 'void', score = NULL, settled_at = ?, real_kickoff = NULL WHERE account_id = ? AND bet_id = ? AND status = 'pending'",
+        )
+        .bind(now, accountId, betId)
+        .run();
+      return result?.meta?.changes ?? 0;
     },
     async legsOfBet(accountId, betId) {
       await ensure();
@@ -1567,20 +1770,6 @@ export function d1Store(db) {
         )
         .bind('last', at, JSON.stringify(detail ?? null))
         .run();
-    },
-    async markRepair(at) {
-      await ensure();
-      await db
-        .prepare(
-          'INSERT INTO sweep_state (id, at, detail) VALUES (?, ?, ?)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at, detail = excluded.detail',
-        )
-        .bind('repair-v1', at, null)
-        .run();
-    },
-    async lastRepair() {
-      await ensure();
-      const row = await db.prepare('SELECT at FROM sweep_state WHERE id = ?').bind('repair-v1').first();
-      return row?.at ?? null;
     },
     async lastSweep() {
       await ensure();
@@ -1697,8 +1886,7 @@ async function closeTicket(store, { accountId, betId }, now) {
   if (countable) {
     const score = ticketScore(statuses);
     await store.addScore(accountId, score);
-    // What the ticket actually paid, so a profile can show it and a repair run
-    // can tell a ticket that counted from one that never did.
+    // What the ticket actually paid, so a profile can show it.
     await store.setClaimScore(accountId, betId, score.xp);
   }
   // The verdict is the whole message of the notification: won, lost or annulled.
@@ -1717,7 +1905,6 @@ async function closeTicket(store, { accountId, betId }, now) {
 export async function sweep(store, options = {}) {
   const now = Number(options.now) || Date.now();
   const fetchImpl = options.fetch ?? fetch;
-  const groups = await store.dueLegGroups(now - MATCH_ENDED_AFTER_MS, options.maxGroups ?? SWEEP.groups);
 
   let settled = 0;
   let voided = 0;
@@ -1726,6 +1913,28 @@ export async function sweep(store, options = {}) {
   let failed = 0;
   // Tickets closed by this run, so the phones of their owners can be told.
   const closed = [];
+  /** Closes a ticket whose legs are all decided, keeping it for the push. */
+  const close = async (ticket) => {
+    const done = await closeTicket(store, ticket, now);
+    if (!done) return;
+    scored += 1;
+    closed.push(done);
+  };
+
+  // A ticket placed after its match had started is annulled and refunded
+  // wherever its competition is: a league the feed never answers, a day already
+  // forgotten or a fixture moved elsewhere must not leave a multiple to be paid
+  // with the legs that stayed on. The scheduled kick-off is the clock the app
+  // itself closed betting on, so this asks no scoreboard — and it runs first, so
+  // the loop below never decides one of these legs.
+  for (const late of await store.lateTickets(LATE_BET_GRACE_MS, SWEEP.late)) {
+    voided += await store.voidBet(late.accountId, late.betId, now);
+    await close(late);
+  }
+
+  // Read after that pass, so a group whose only legs were just annulled is not
+  // fetched for nothing.
+  const groups = await store.dueLegGroups(now - MATCH_ENDED_AFTER_MS, options.maxGroups ?? SWEEP.groups);
 
   for (const group of groups) {
     let sheet;
@@ -1740,6 +1949,16 @@ export async function sweep(store, options = {}) {
     const legs = await store.pendingLegsFor(group.league, group.day, now - MATCH_ENDED_AFTER_MS, SWEEP.legs);
     for (const leg of legs) {
       const final = sheet.scores.get(leg.matchId);
+      // The ranking refuses XP past the same hour, so the payout cannot outlive
+      // it either: a late leg is annulled before its score is even read.
+      if (final && arrivedLate(leg.indexedAt, sheet.starts.get(leg.matchId) ?? leg.kickoff)) {
+        if (await annulLateLeg(store, leg, now)) {
+          voided += 1;
+          await close(leg);
+        }
+        continue;
+      }
+
       if (final) {
         const status = wins(leg.market, final.gh, final.ga) ? 'won' : 'lost';
         const changed = await store.settleLeg({
@@ -1753,11 +1972,7 @@ export async function sweep(store, options = {}) {
         });
         if (changed) {
           settled += 1;
-          const ticket = await closeTicket(store, leg, now);
-          if (ticket) {
-            scored += 1;
-            closed.push(ticket);
-          }
+          await close(leg);
         }
         continue;
       }
@@ -1779,7 +1994,7 @@ export async function sweep(store, options = {}) {
       });
       if (changed) {
         voided += 1;
-        scored += await closeTicket(store, leg, now);
+        await close(leg);
       }
     }
   }
@@ -1789,23 +2004,7 @@ export async function sweep(store, options = {}) {
   const stale = await store.expireLegs(now - MATCH_EXPIRE_AFTER_MS, now);
   for (const leg of stale) {
     voided += 1;
-    const ticket = await closeTicket(store, leg, now);
-    if (ticket) {
-      scored += 1;
-      closed.push(ticket);
-    }
-  }
-
-  // Tickets that reached the referee after their match never scored. The first
-  // run after a deploy indexes every bank once; every run after that just looks
-  // for closed tickets still to be paid, which is a handful of reads.
-  if (!(await store.lastRepair())) {
-    const repaired = await repairScores(store, { now });
-    scored += repaired.scored;
-    await store.markRepair(now);
-  } else {
-    const repaired = await repairScores(store, { now, index: false });
-    scored += repaired.scored;
+    await close(leg);
   }
 
   await store.pruneLegs(now - SWEEP.keepSettledMs);
@@ -1829,58 +2028,73 @@ export async function sweep(store, options = {}) {
 }
 
 /**
- * Pays the tickets the referee closed without XP because the competition was
- * missing from its own code table: those legs were never indexed, so the ticket
- * was never decided at all. Every bank is indexed again from its backup, and a
- * ticket is paid only when the bet itself was placed inside the same window the
- * referee allows any leg — up to an hour after kick-off — because the app
- * records `placedAt`, and a bet written after the result was known is exactly
- * what the referee must not reward.
+ * Read-only: the closed tickets the referee already paid that the rule of this
+ * round would have annulled — a bet placed once one of its matches had started.
+ * Nothing is written on purpose: the payout lives in the phone's own wallet, so
+ * undoing it is a decision for whoever reads this list.
  *
- * Idempotent: a ticket with XP already recorded is left alone, and the claim
- * stays the lock. Meant to be run by hand, after a deploy, with the sweep token.
+ * The bet comes from the account backup, the only place its payout and the
+ * moment it was placed survive; the leg table is read only for the tickets that
+ * match, to say whether the server had indexed them. The clock compared is the
+ * scheduled kick-off, as in the live pass. One read per account, one per
+ * matching ticket, and no writes.
  */
-export async function repairScores(store, options = {}) {
-  const now = Number(options.now) || Date.now();
-  const players = await store.accountsWithPayload(Number(options.maxPlayers) || 500);
-  let indexed = 0;
-  let scored = 0;
-  let xp = 0;
-  const tickets = [];
+export async function lateSettled(store, options = {}) {
+  const limit = Number(options.maxPlayers) || 500;
+  const players = await store.accountsWithPayload(limit);
+  const list = [];
+  let scanned = 0;
 
   for (const player of players) {
-    if (options.index !== false) {
-      const legs = indexedLegs(player.payload, now);
-      await store.syncLegs(player.id, legs, now);
-      indexed += legs.length;
-    }
-
     const claims = await store.claimScores(player.id);
     for (const bet of betsOf(player.payload)) {
-      if (!bet || typeof bet.id !== 'string' || bet.status === 'pending') continue;
-      const paid = claims.get(bet.id);
-      if (typeof paid === 'number' && paid > 0) continue;
-      if (!(Number(bet.settledAt) >= now - SWEEP.keepSettledMs)) continue;
+      if (!bet || typeof bet.id !== 'string' || !Array.isArray(bet.legs) || bet.legs.length === 0) continue;
+      if (bet.status === 'pending') continue;
+      scanned += 1;
       const placedAt = Number(bet.placedAt);
       if (!Number.isFinite(placedAt) || placedAt <= 0) continue;
+      const started = bet.legs
+        .map((leg) => Date.parse(leg?.kickoff))
+        .filter((kickoff) => Number.isFinite(kickoff) && placedAt > kickoff + LATE_BET_GRACE_MS);
+      if (started.length === 0) continue;
 
       const rows = await store.legsOfBet(player.id, bet.id);
-      if (rows.length === 0 || rows.some((leg) => leg.status === 'pending')) continue;
-      const decided = rows.filter((leg) => leg.status !== 'void');
-      if (decided.length === 0) continue;
-      if (!decided.every((leg) => leg.realKickoff !== null && placedAt <= leg.realKickoff + LATE_LEG_GRACE_MS)) {
-        continue;
-      }
-
-      await store.claimTicket(player.id, bet.id, now);
-      const score = ticketScore(rows.map((leg) => leg.status));
-      await store.addScore(player.id, score);
-      await store.setClaimScore(player.id, bet.id, score.xp);
-      scored += 1;
-      xp += score.xp;
-      tickets.push({ nickname: player.nickname, betId: bet.id, xp: score.xp });
+      const first = Math.min(...started);
+      list.push({
+        nickname: player.nickname,
+        betId: bet.id,
+        status: String(bet.status ?? ''),
+        placedAt: new Date(placedAt).toISOString(),
+        firstKickoff: new Date(first).toISOString(),
+        lateByMin: Math.round((placedAt - first) / 60000),
+        lateLegs: started.length,
+        legs: bet.legs.length,
+        stake: Number(bet.stake) || 0,
+        payout: Number(bet.payout) || 0,
+        settledAt: Number(bet.settledAt) ? new Date(Number(bet.settledAt)).toISOString() : null,
+        // What the ranking paid for it; null when the ticket never scored.
+        xp: claims.get(bet.id) ?? null,
+        // The server's own copy of the legs, null when it never indexed them.
+        ledger: rows.length === 0 ? null : rows.map((row) => row.status),
+      });
     }
   }
 
-  return { players: players.length, indexed, scored, xp, tickets };
+  list.sort((a, b) => Date.parse(b.placedAt) - Date.parse(a.placedAt));
+  const scored = list.filter((ticket) => typeof ticket.xp === 'number');
+  const byStatus = {};
+  for (const ticket of list) byStatus[ticket.status || 'desconhecido'] = (byStatus[ticket.status || 'desconhecido'] ?? 0) + 1;
+
+  return {
+    players: players.length,
+    capped: players.length >= limit,
+    // Closed bets read, of which `tickets` were placed after the whistle.
+    scanned,
+    tickets: list.length,
+    byStatus,
+    xp: scored.reduce((sum, ticket) => sum + ticket.xp, 0),
+    xpKnown: scored.length,
+    paid: list.reduce((sum, ticket) => sum + ticket.payout, 0),
+    list,
+  };
 }

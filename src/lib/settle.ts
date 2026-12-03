@@ -6,13 +6,43 @@
  * achievements and the away summary behave exactly as when the client settles
  * by itself. Applying the same verdict twice is a no-op because settlement only
  * touches pending legs and pays a bet once.
+ *
+ * A verdict can also land on a ticket this phone closed by itself, when the
+ * feed graded it before the referee knew the leg had arrived too late: that one
+ * is corrected back to a refund instead of being ignored.
+ *
+ * A device that updates after a verdict was consumed reads the whole history once
+ * (see recheckVerdicts), so a ticket corrected on the server is corrected here too.
  */
 
 import { account, settlements } from './account';
 import type { Match } from './types';
-import { settleMatches, type Bet } from './wallet';
+import { applyVoidCorrections, settleMatches, type Bet } from './wallet';
 
 const CURSOR_KEY = 'betbet.settled.v1';
+
+/** Once per device and build: the verdicts kept by the server are read again. */
+const REVIEW_KEY = 'betbet.verdicts.review';
+const REVIEW_VERSION = '2';
+
+/** The server answers with at most this many verdicts per page. */
+const REVIEW_PAGE = 300;
+
+/**
+ * How long the whole re-read may take. It runs beside the ordinary pull, and a
+ * slow network must not keep the app waiting on it: whatever is left unread is
+ * picked up on the next open.
+ */
+export const RECHECK_TIMEOUT_MS = 15000;
+
+/** One verdict, as the server hands it over. */
+interface Verdict {
+  betId: string;
+  matchId: string;
+  status: string;
+  score?: string | number | null;
+  settledAt: number;
+}
 
 /**
  * How long a verdict poll waits. The server sweeps before answering and holds
@@ -96,6 +126,13 @@ export async function applyServerSettlements(timeoutMs = SETTLE_TIMEOUT_MS): Pro
     return [];
   }
 
+  const settled = applyVerdicts(legs);
+  writeCursor(Math.max(cursor, after));
+  return settled;
+}
+
+/** Settles a batch of verdicts, on pending tickets and on ones already paid. */
+function applyVerdicts(legs: Verdict[]): Bet[] {
   const byId = new Map<string, Match>();
   const voidIds = new Set<string>();
   for (const leg of legs) {
@@ -111,6 +148,69 @@ export async function applyServerSettlements(timeoutMs = SETTLE_TIMEOUT_MS): Pro
   }
 
   const settled = settleMatches([...byId.values()], voidIds);
-  writeCursor(Math.max(cursor, after));
-  return settled;
+  // Verdicts for bets the phone had already closed: annul them and take back
+  // whatever this phone paid for them.
+  const corrected = applyVoidCorrections(voidIds);
+  return [...settled, ...corrected];
+}
+
+/**
+ * Re-reads every verdict the server still keeps for this account, once per
+ * device and build.
+ *
+ * A verdict can arrive while the phone still runs an older bundle: it is
+ * consumed, the ticket stays paid, and the cursor means it is never asked for
+ * again. This pass walks the whole history once so those tickets are corrected.
+ * It pays no XP: the ranking is only ever written by the server, and a ticket it
+ * already claimed cannot be claimed twice.
+ */
+export async function recheckVerdicts(timeoutMs = RECHECK_TIMEOUT_MS): Promise<Bet[]> {
+  if (!account()) return [];
+  try {
+    if (localStorage.getItem(REVIEW_KEY) === REVIEW_VERSION) return [];
+  } catch {
+    return [];
+  }
+
+  const corrected: Bet[] = [];
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let after = 0;
+  let done = false;
+
+  for (let page = 0; page < 50 && !done; page += 1) {
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), left);
+    try {
+      const { legs, cursor } = await settlements(after, controller.signal);
+      if (!Array.isArray(legs) || legs.length === 0) {
+        done = true;
+        break;
+      }
+      corrected.push(...applyVerdicts(legs as Verdict[]));
+      const next = Math.max(after, Number(cursor) || 0);
+      // A short page is the last one; a cursor that will not move stops the walk.
+      done = legs.length < REVIEW_PAGE || next <= after;
+      after = next;
+    } catch {
+      // Slow or missing network: the pages already applied stay applied, and the
+      // next open picks the history up again.
+      break;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // The re-check only ever moves the cursor forward, and only marks itself done
+  // when it read the whole history.
+  writeCursor(Math.max(readCursor(), after));
+  if (done) {
+    try {
+      localStorage.setItem(REVIEW_KEY, REVIEW_VERSION);
+    } catch {
+      /* storage may be full; the next open tries again */
+    }
+  }
+  return corrected;
 }

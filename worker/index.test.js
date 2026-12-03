@@ -19,16 +19,13 @@ function fakeStore() {
     async dueLegGroups() {
       return [];
     },
+    async lateTickets() {
+      return [];
+    },
     async expireLegs() {
       return [];
     },
     async pruneLegs() {},
-    async lastRepair() {
-      return state.repair;
-    },
-    async markRepair(at) {
-      state.repair = at;
-    },
     async accountsWithPayload() {
       return [];
     },

@@ -40,7 +40,7 @@ import {
   type Mission,
 } from './lib/progress';
 import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
-import { applyServerSettlements } from './lib/settle';
+import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
 import {
@@ -153,6 +153,15 @@ export default function App() {
   const announce = useCallback(
     (settled: Bet[]) => {
       if (settled.length === 0) return;
+      // A correction annuls a leg of a ticket this phone had already paid: its
+      // payout is restated, and the points follow it in either direction.
+      if (settled.some((b) => b.adjustment !== undefined)) {
+        const moved = settled.reduce((sum, b) => sum + (b.adjustment ?? 0), 0);
+        const amount = moved === 0 ? '' : moved > 0 ? ` · +${moved} pts devolvidos` : ` · −${-moved} pts`;
+        notify(`Bilhete anulado pelo servidor${amount}`, moved > 0 ? 'win' : 'err');
+        buzz(16);
+        return;
+      }
       const voided = settled.filter((b) => b.status === 'void');
       if (voided.length > 0) {
         const refund = voided.reduce((sum, b) => sum + b.payout, 0);
@@ -329,7 +338,16 @@ export default function App() {
         .then(announce)
         .catch(() => undefined);
     };
+    // The ordinary pull never waits for the review: a slow network on the
+    // history walk must not hold up today's verdicts.
     run();
+    // A device that consumed a verdict on an older bundle pays it back here,
+    // once per build, beside the pull.
+    void recheckVerdicts()
+      .then((fixed) => {
+        if (alive) announce(fixed);
+      })
+      .catch(() => undefined);
     const id = window.setInterval(run, SETTLE_POLL_MS);
     const onVisible = () => {
       if (!document.hidden) run();
@@ -492,9 +510,9 @@ export default function App() {
 
   // -------------------------------------------------------------- settlement
   useEffect(() => {
-    const list = Object.values(matches);
-    if (list.length === 0) return;
-    announce(settleMatches(list));
+    // Runs even with no match loaded: a ticket the old build took after its match
+    // had started is annulled — and its stake returned — without the feed.
+    announce(settleMatches(Object.values(matches)));
   }, [matches, announce]);
 
   useEffect(() => {

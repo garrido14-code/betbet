@@ -11,7 +11,9 @@ import { handleApi, memoryStore, sweep } from './api.js';
  */
 
 const NOW = Date.now();
-const KICKOFF = new Date(NOW - 4 * 60 * 60 * 1000).toISOString();
+// The leg reaches the server minutes after the whistle, well inside the hour
+// that decides whether a result can be graded at all.
+const KICKOFF = new Date(NOW - 30 * 60 * 1000).toISOString();
 const DAY = KICKOFF.slice(0, 10);
 
 const flaggedBet = () => ({
@@ -35,7 +37,7 @@ const flaggedBet = () => ({
   odds: 2,
   stake: 10,
   potential: 20,
-  placedAt: NOW - 5 * 60 * 60 * 1000,
+  placedAt: NOW - 2 * 60 * 60 * 1000,
   status: 'pending',
   payout: 0,
   settledAt: null,
@@ -111,7 +113,7 @@ describe('server settlement of a bet with unconfirmed odds', () => {
     const { revision } = await pushed.json();
 
     const espn = vi.fn(async () => new Response(JSON.stringify(scoreboard('401', 2, 1)), { status: 200 }));
-    const swept = await sweep(store, { now: NOW, fetch: espn });
+    const swept = await sweep(store, { now: NOW + 3 * 60 * 60 * 1000, fetch: espn });
     expect(swept.settled).toBe(1);
     expect(swept.closed).toEqual([expect.objectContaining({ status: 'won', betId: 'b-flag' })]);
 

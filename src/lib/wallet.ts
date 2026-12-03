@@ -8,6 +8,15 @@ export const START_BALANCE = 100;
 /** Share of the fair value paid when a bet is closed before the final whistle. */
 const CASH_OUT_RATE = 0.9;
 
+/**
+ * How late a bet may be placed for its match and still be a bet on that match.
+ * This is clock tolerance, not a betting window: betting now closes at
+ * kick-off, so a ticket written after the ball had rolled is annulled with the
+ * stake back instead of paying a result already on screen. The referee reads
+ * the same rule, so the ranking never disagrees with the phone.
+ */
+const LATE_BET_GRACE_MS = 5 * 60 * 1000;
+
 export type BetStatus = 'pending' | 'won' | 'lost' | 'cashed' | 'void';
 export type BetType = 'single' | 'multiple';
 export type LegStatus = 'pending' | 'won' | 'lost' | 'void';
@@ -41,6 +50,11 @@ export interface Bet {
   finalScore: string | null;
   /** Accepted through the confirmation step for odds the feed had not confirmed. */
   oddsUnconfirmed?: boolean;
+  /**
+   * What a server verdict moved on a ticket this phone had already paid: negative
+   * when it took a payout back, positive when it refunded one.
+   */
+  adjustment?: number;
 }
 
 export interface Wallet {
@@ -74,6 +88,7 @@ function normalizeBet(raw: any): Bet | null {
       type: raw.type === 'multiple' ? 'multiple' : 'single',
       status: statusOf(raw.status),
       oddsUnconfirmed: raw.oddsUnconfirmed === true || undefined,
+      adjustment: typeof raw.adjustment === 'number' ? raw.adjustment : undefined,
       legs: raw.legs.map((l: any) => ({
         ...l,
         leagueSlug: typeof l.leagueSlug === 'string' ? l.leagueSlug : undefined,
@@ -110,6 +125,7 @@ function normalizeBet(raw: any): Bet | null {
     settledAt: typeof raw.settledAt === 'number' ? raw.settledAt : null,
     finalScore: typeof raw.finalScore === 'string' ? raw.finalScore : null,
     oddsUnconfirmed: raw.oddsUnconfirmed === true || undefined,
+    adjustment: typeof raw.adjustment === 'number' ? raw.adjustment : undefined,
   };
 }
 
@@ -306,11 +322,32 @@ export function placeBets(
   return { ok: true, total, combined: 0 };
 }
 
+/** True when the ticket was placed once that leg's match was already on. */
+function placedAfterStart(bet: Bet, leg: Leg): boolean {
+  const start = Date.parse(leg.kickoff);
+  return Number.isFinite(start) && bet.placedAt > start + LATE_BET_GRACE_MS;
+}
+
 function settledLeg(leg: Leg, match: Match): Leg {
   const gh = match.home.score;
   const ga = match.away.score;
   if (gh === null || ga === null) return leg;
   return { ...leg, status: wins(leg.market, gh, ga) ? 'won' : 'lost' };
+}
+
+/**
+ * What a ticket pays once its legs are decided: a lost leg kills it and an
+ * annulled one is worth odds 1, so an all-void ticket refunds the stake.
+ */
+function payment(bet: Bet, legs: Leg[]): { status: BetStatus; payout: number } {
+  const anyLost = legs.some((l) => l.status === 'lost');
+  const live = legs.filter((l) => l.status !== 'void');
+  const odds =
+    live.length === legs.length ? bet.odds : Math.round(live.reduce((acc, l) => acc * l.odds, 1) * 100) / 100;
+  return {
+    status: anyLost ? 'lost' : live.length === 0 ? 'void' : 'won',
+    payout: anyLost ? 0 : Math.round(bet.stake * odds),
+  };
 }
 
 /**
@@ -327,7 +364,12 @@ export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet
 
   const bets = state.bets.map((bet) => {
     if (bet.status !== 'pending') return bet;
+    // A ticket placed after one of its matches had started was priced on a game
+    // in progress: every leg is annulled, so the ticket closes as a refund below
+    // (an empty product is 1) instead of paying a result the player already knew.
+    const late = bet.legs.some((leg) => placedAfterStart(bet, leg));
     const legs = bet.legs.map((leg) => {
+      if (late) return { ...leg, status: 'void' as const };
       if (leg.status !== 'pending') return leg;
       if (annulled.has(leg.matchId)) return { ...leg, status: 'void' as const };
       const match = byId.get(leg.matchId);
@@ -349,21 +391,14 @@ export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet
       return bet;
     }
 
-    // Only the legs that were played count: an annulled selection is worth odds
-    // 1, which lowers a multiple instead of voiding the whole ticket.
-    // An empty product is 1, so an all-void ticket pays the stake back.
-    const payOdds =
-      live.length === legs.length
-        ? bet.odds
-        : Math.round(live.reduce((acc, l) => acc * l.odds, 1) * 100) / 100;
-    const payout = anyLost ? 0 : Math.round(bet.stake * payOdds);
+    const { status, payout } = payment(bet, legs);
     balance += payout;
     changed = true;
     const score = bet.legs.length === 1 ? byId.get(bet.legs[0].matchId) : null;
     const next: Bet = {
       ...bet,
       legs,
-      status: anyLost ? 'lost' : live.length === 0 ? 'void' : 'won',
+      status,
       payout,
       settledAt: Date.now(),
       finalScore:
@@ -381,9 +416,56 @@ export function settleMatches(matches: Match[], voidIds?: Iterable<string>): Bet
   return settled;
 }
 
+/**
+ * Applies a verdict that annuls a leg of a ticket this phone had already closed.
+ *
+ * The phone grades what the feed shows it, and the referee can know something
+ * the feed cannot: a leg that only reached the server long after its match
+ * began. The ticket is then re-priced by the same rule as any other settlement,
+ * with the annulled leg worth odds 1, and the balance moves by the difference —
+ * down when the phone had paid more, up when it had paid less than the refund.
+ * The same verdict arriving twice changes nothing.
+ */
+export function applyVoidCorrections(voidIds: Iterable<string>): Bet[] {
+  const ids = new Set(voidIds);
+  if (ids.size === 0) return [];
+
+  const corrected: Bet[] = [];
+  let balance = state.balance;
+  let changed = false;
+
+  const bets = state.bets.map((bet) => {
+    // Pending tickets are settleMatches()'s business.
+    if (bet.status === 'pending' || !bet.legs.some((leg) => ids.has(leg.matchId))) return bet;
+
+    const legs = bet.legs.map((leg) =>
+      ids.has(leg.matchId) && leg.status !== 'void' ? { ...leg, status: 'void' as const } : leg,
+    );
+    const { status, payout } = payment(bet, legs);
+    const untouched = status === bet.status && payout === bet.payout && legs.every((l, i) => l === bet.legs[i]);
+    if (untouched) return bet;
+
+    // The balance always follows the payout, so the card and the wallet agree.
+    const adjustment = payout - bet.payout;
+    balance += adjustment;
+    changed = true;
+    const next: Bet = { ...bet, legs, status, payout, finalScore: null, adjustment };
+    corrected.push(next);
+    return next;
+  });
+
+  if (changed) {
+    commit({ ...state, balance, bets, peak: Math.max(state.peak, balance) });
+  }
+  return corrected;
+}
+
 /** What the house would pay right now to close a pending bet, or null if unavailable. */
 export function cashOutOffer(bet: Bet, byId: Map<string, Match>): number | null {
   if (bet.status !== 'pending' || bet.legs.length === 0) return null;
+  // Never quote a ticket that should not have been taken: it is on its way to
+  // being annulled and refunded.
+  if (bet.legs.some((leg) => placedAfterStart(bet, leg))) return null;
   let probability = 1;
 
   for (const leg of bet.legs) {

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Match } from './types';
 import {
   START_BALANCE,
+  adoptWallet,
+  applyVoidCorrections,
   awaitingResult,
   cashOut,
   cashOutOffer,
@@ -13,6 +15,7 @@ import {
   validateWallet,
   walletSnapshot,
   wins,
+  type Bet,
 } from './wallet';
 
 function team(abbr: string) {
@@ -222,6 +225,74 @@ describe('settleMatches', () => {
   });
 });
 
+describe('bets placed after kick-off', () => {
+  const started = '2020-02-01T20:00:00Z';
+  const startedAt = Date.parse(started);
+  const later = '2030-06-01T20:00:00Z';
+
+  /** A pending ticket the old build accepted while the match was on. */
+  function staleBet(legs: Array<[string, string]>, placedAt = startedAt + 10 * 60 * 1000): Bet {
+    const odds = 2 ** legs.length;
+    return {
+      id: 'b-late',
+      type: legs.length === 1 ? 'single' : 'multiple',
+      legs: legs.map(([matchId, kickoff]) => ({
+        matchId,
+        market: 'home',
+        label: 'Casa',
+        odds: 2,
+        homeName: 'ARS',
+        awayName: 'CHE',
+        league: 'ING',
+        kickoff,
+        day: '2026-11-24',
+        status: 'pending',
+      })),
+      odds,
+      stake: 10,
+      potential: 10 * odds,
+      placedAt,
+      status: 'pending',
+      payout: 0,
+      settledAt: null,
+      finalScore: null,
+    };
+  }
+
+  const hold = (bet: Bet) => adoptWallet({ ...walletSnapshot(), balance: START_BALANCE - 10, bets: [bet] });
+
+  it('refunds a single placed while its match was already on, and pays nothing', () => {
+    hold(staleBet([['m1', started]]));
+    const settled = settleMatches([finalMatch('m1', 2, 1)]);
+    expect(settled).toHaveLength(1);
+    expect(settled[0].status).toBe('void');
+    expect(settled[0].payout).toBe(10);
+    expect(getWallet().balance).toBe(START_BALANCE);
+  });
+
+  it('refunds the whole multiple when only one leg had started', () => {
+    hold(staleBet([['m1', started], ['m2', later]]));
+    const settled = settleMatches([finalMatch('m1', 2, 1)]);
+    expect(settled).toHaveLength(1);
+    expect(settled[0].status).toBe('void');
+    expect(settled[0].payout).toBe(10);
+    expect(settled[0].legs.map((leg) => leg.status)).toEqual(['void', 'void']);
+    expect(getWallet().balance).toBe(START_BALANCE);
+  });
+
+  it('still pays a bet placed minutes before kick-off', () => {
+    hold(staleBet([['m1', started]], startedAt - 60_000));
+    const settled = settleMatches([finalMatch('m1', 2, 1)]);
+    expect(settled[0].status).toBe('won');
+    expect(getWallet().balance).toBe(START_BALANCE + 10);
+  });
+
+  it('never quotes a cash-out for one of these tickets', () => {
+    const match = finalMatch('m1', 2, 1);
+    expect(cashOutOffer(staleBet([['m1', started]]), new Map([[match.id, match]]))).toBeNull();
+  });
+});
+
 describe('cash out', () => {
   const offers = (match: Match) => new Map([[match.id, match]]);
 
@@ -329,5 +400,65 @@ describe('validateWallet', () => {
     expect(validateWallet({ balance: 100, bets: 'nope' })).toBeNull();
     expect(validateWallet({ balance: 100, bets: [{}] })).toBeNull();
     expect(validateWallet(null)).toBeNull();
+  });
+});
+
+describe('server corrections', () => {
+  it('turns a ticket the phone had paid into a refund and takes the payout back', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    settleMatches([finalMatch('m1', 2, 1)]);
+    expect(getWallet().balance).toBe(START_BALANCE + 10);
+
+    const corrected = applyVoidCorrections(['m1']);
+    expect(corrected).toHaveLength(1);
+
+    const bet = getWallet().bets[0];
+    expect(bet.status).toBe('void');
+    expect(bet.payout).toBe(10);
+    expect(bet.legs.map((leg) => leg.status)).toEqual(['void']);
+    expect(bet.adjustment).toBe(-10);
+    expect(getWallet().balance).toBe(START_BALANCE);
+  });
+
+  it('changes nothing the second time the same verdict arrives', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    settleMatches([finalMatch('m1', 2, 1)]);
+    applyVoidCorrections(['m1']);
+
+    expect(applyVoidCorrections(['m1'])).toHaveLength(0);
+    expect(getWallet().balance).toBe(START_BALANCE);
+    expect(getWallet().bets[0].adjustment).toBe(-10);
+  });
+
+  it('credits the refund of a ticket that had lost, so card and balance agree', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    settleMatches([finalMatch('m1', 0, 1)]);
+    expect(getWallet().balance).toBe(START_BALANCE - 10);
+
+    const corrected = applyVoidCorrections(['m1']);
+    expect(corrected[0].status).toBe('void');
+    expect(corrected[0].payout).toBe(10);
+    expect(corrected[0].adjustment).toBe(10);
+    expect(getWallet().balance).toBe(START_BALANCE);
+  });
+
+  it('re-prices a multiple at the legs that survived the annulment', () => {
+    placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
+    settleMatches([finalMatch('m1', 2, 0), finalMatch('m2', 1, 0)]);
+    expect(getWallet().bets[0].payout).toBe(40);
+    expect(getWallet().balance).toBe(START_BALANCE + 30);
+
+    const corrected = applyVoidCorrections(['m2']);
+    expect(corrected[0].status).toBe('won');
+    expect(corrected[0].payout).toBe(20);
+    expect(corrected[0].adjustment).toBe(-20);
+    expect(getWallet().bets[0].legs.map((leg) => leg.status)).toEqual(['won', 'void']);
+    expect(getWallet().balance).toBe(START_BALANCE + 10);
+  });
+
+  it('leaves a pending ticket for the normal settlement', () => {
+    placeBets('single', [pick(makeMatch('m1'), 10)]);
+    expect(applyVoidCorrections(['m1'])).toHaveLength(0);
+    expect(getWallet().bets[0].status).toBe('pending');
   });
 });

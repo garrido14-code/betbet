@@ -313,6 +313,29 @@ describe('D1 syncLegs', () => {
     expect(rows).toEqual([{ market: 'home', kickoff: KICKOFF, indexed_at: NOW, status: 'pending' }]);
   });
 
+  it('keeps when the app recorded the bet, and annuls a whole ticket', async () => {
+    const placedAt = KICKOFF + 20 * 60 * 1000;
+    await store.syncLegs(
+      ACCOUNT,
+      [
+        { ...indexed('b-1', '401'), placedAt },
+        { ...indexed('b-1', '402', KICKOFF + DAY_MS), placedAt },
+      ],
+      NOW,
+    );
+    expect(
+      db.prepare('SELECT match_id, placed_at FROM bet_legs ORDER BY match_id').all(),
+    ).toEqual([
+      { match_id: '401', placed_at: placedAt },
+      { match_id: '402', placed_at: placedAt },
+    ]);
+
+    // One late leg takes the whole ticket with it, and only once.
+    expect(await store.voidBet(ACCOUNT, 'b-1', NOW)).toBe(2);
+    expect(await statuses()).toEqual(['void', 'void']);
+    expect(await store.voidBet(ACCOUNT, 'b-1', NOW + 60_000)).toBe(0);
+  });
+
   it('does not reopen a decided leg', async () => {
     await store.syncLegs(ACCOUNT, [indexed('b-1', '401')], NOW);
     expect(await decide('401')).toBe(true);
@@ -320,6 +343,28 @@ describe('D1 syncLegs', () => {
     await store.syncLegs(ACCOUNT, [indexed('b-1', '401')], NOW + 60_000);
     // Still decided: a re-upload cannot put the leg back in the sweep's queue.
     expect(await statuses()).toEqual(['won']);
+  });
+});
+
+describe('D1 lateTickets', () => {
+  it('finds the tickets placed after their kick-off, the old rows included', async () => {
+    await store.syncLegs(
+      ACCOUNT,
+      [
+        { ...indexed('b-late', '401'), placedAt: KICKOFF + 20 * 60 * 1000 },
+        { ...indexed('b-before', '402'), placedAt: KICKOFF - 10 * 60 * 1000 },
+      ],
+      NOW,
+    );
+    // Rows indexed before the bet's own record was kept: the arrival is the clock.
+    await store.syncLegs('acc-2', [{ ...indexed('b-old', '403'), placedAt: 0 }], KICKOFF + HOUR);
+    await store.syncLegs('acc-3', [{ ...indexed('b-early', '404'), placedAt: 0 }], KICKOFF - HOUR);
+
+    const found = await store.lateTickets(5 * 60 * 1000, 10);
+    expect(found.map((row) => `${row.accountId}:${row.betId}`).sort()).toEqual([
+      `${ACCOUNT}:b-late`,
+      'acc-2:b-old',
+    ]);
   });
 });
 

@@ -85,6 +85,8 @@ export interface IndexedLeg {
   market: string;
   kickoff: number;
   day: string;
+  /** When the app recorded the bet, or 0 when the backup cannot say. */
+  placedAt: number;
 }
 
 export interface SweepResult {
@@ -138,7 +140,8 @@ export interface SyncStore {
   deleteAccount(id: string): Promise<void>;
   setLegFingerprint(id: string, fingerprint: string): Promise<void>;
   addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;
-  syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<void>;
+  /** The legs this push actually added: a row already there keeps its first arrival. */
+  syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<IndexedLeg[]>;
   legsOfBet(
     accountId: string,
     betId: string,
@@ -148,9 +151,6 @@ export interface SyncStore {
   /** Records what a claimed ticket actually paid, so the card can show it. */
   setClaimScore(accountId: string, betId: string, xp: number): Promise<void>;
   claimScores(accountId: string): Promise<Map<string, number>>;
-  /** When the one-off score repair last ran, or null if it never did. */
-  markRepair(at: number): Promise<void>;
-  lastRepair(): Promise<number | null>;
   accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
   pendingLegsFor(
@@ -179,6 +179,13 @@ export interface SyncStore {
     /** The real start of the match, or null when the scoreboard never showed it. */
     realKickoff: number | null;
   }): Promise<boolean>;
+  /**
+   * Tickets with a pending leg placed after its match had started, so they can
+   * be annulled even when their competition never answers the feed.
+   */
+  lateTickets(grace: number, limit: number): Promise<{ accountId: string; betId: string }[]>;
+  /** Annuls every pending leg of one ticket, returning how many it voided. */
+  voidBet(accountId: string, betId: string, now: number): Promise<number>;
   settledLegs(accountId: string, after: number, limit: number): Promise<SettledLeg[]>;
   /** Annuls the pending legs whose kick-off is older than the cutoff, returning them. */
   expireLegs(cutoff: number, now: number): Promise<{ accountId: string; betId: string }[]>;
