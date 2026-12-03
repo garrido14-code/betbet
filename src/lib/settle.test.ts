@@ -183,7 +183,8 @@ describe('server verdicts applied on the client', () => {
         calls <= 2
           ? Array.from({ length: 300 }, () => ({ betId: 'b-x', matchId: '402', status: 'won', score: '1-0', settledAt: calls * 100 }))
           : [];
-      return new Response(JSON.stringify({ legs, cursor: calls * 100 }), {
+      // Like the server, an empty page repeats the cursor it was asked from.
+      return new Response(JSON.stringify({ legs, cursor: calls <= 2 ? calls * 100 : 200 }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });

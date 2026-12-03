@@ -170,44 +170,34 @@ export async function recheckVerdicts(timeoutMs = RECHECK_TIMEOUT_MS): Promise<B
   }
 
   const corrected: Bet[] = [];
-  const deadline = Date.now() + Math.max(0, timeoutMs);
+  // One deadline for the whole walk: whichever page it interrupts is the last
+  // one this open reads, and the next open asks for the rest.
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), timeoutMs);
   let after = 0;
-  let done = false;
+  let complete = false;
 
-  for (let page = 0; page < 50 && !done; page += 1) {
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), left);
-    try {
+  try {
+    while (!complete) {
       const { legs, cursor } = await settlements(after, controller.signal);
-      // An empty page is the end of the history, whatever the page size is.
-      if (!Array.isArray(legs) || legs.length === 0) {
-        done = true;
-        break;
-      }
-      corrected.push(...applyVerdicts(legs as Verdict[]));
+      corrected.push(...applyVerdicts(legs));
       const next = Math.max(after, Number(cursor) || 0);
-      // A full page is not the last one: only a cursor that stops moving ends
-      // the walk, so how many verdicts fit in a page stays the server's business.
-      if (next <= after) {
-        done = true;
-        break;
-      }
+      // An empty page is the end of the history, and so is a cursor that will
+      // not move. How many verdicts fit in a page is the server's business.
+      complete = legs.length === 0 || next <= after;
       after = next;
-    } catch {
-      // Slow or missing network: the pages already applied stay applied, and the
-      // next open picks the history up again.
-      break;
-    } finally {
-      clearTimeout(timer);
     }
+  } catch {
+    // Slow or missing network: the pages already applied stay applied, and the
+    // next open picks the history up again.
+  } finally {
+    clearTimeout(deadline);
   }
 
   // The re-check only ever moves the cursor forward, and only marks itself done
   // when it read the whole history.
   writeCursor(Math.max(readCursor(), after));
-  if (done) {
+  if (complete) {
     try {
       localStorage.setItem(REVIEW_KEY, REVIEW_VERSION);
     } catch {
