@@ -1,3 +1,4 @@
+import { serverNow } from './clock';
 import { LEAGUES } from './leagues';
 import type {
   League,
@@ -584,16 +585,17 @@ export const BETTING_CLOSED_AT_KICKOFF = 'Jogo já começou';
 /**
  * Whether the app still takes new bets on a match. The window closes at
  * kick-off: after that the prices describe a game already under way, and a
- * result the feed has not caught up with would be a free guess.
+ * result the feed has not caught up with would be a free guess. Kick-off is
+ * read on the server's clock, so a phone running late cannot keep betting.
  */
-export function bettingOpen(match: Match, now = Date.now()): boolean {
+export function bettingOpen(match: Match, now = serverNow()): boolean {
   if (match.state === 'post' || match.postponed) return false;
   const kickoff = Date.parse(match.kickoff);
   // Without a start time there is no way to know the fixture has not begun.
   return Number.isFinite(kickoff) ? now < kickoff : false;
 }
 
-export function buildMarkets(match: Match, now = Date.now()): MarketSet {
+export function buildMarkets(match: Match, now = serverNow()): MarketSet {
   const base: MarketSet = {
     ...emptyMarkets(),
     probs: null,

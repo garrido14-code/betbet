@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Match } from './types';
+import { observeServerNow, resetClock } from './clock';
 import {
   START_BALANCE,
   adoptWallet,
@@ -100,6 +101,11 @@ describe('wins', () => {
 });
 
 describe('placeBets', () => {
+  afterEach(() => {
+    resetClock();
+    vi.useRealTimers();
+  });
+
   it('rejects an empty slip', () => {
     expect(placeBets('single', []).ok).toBe(false);
   });
@@ -137,6 +143,19 @@ describe('placeBets', () => {
     ]);
     expect(result.ok).toBe(false);
     expect(getWallet().bets).toHaveLength(0);
+  });
+
+  it('refuses a pick by the referee clock when this phone is running behind', () => {
+    vi.useFakeTimers();
+    // The phone still has two minutes to go; the referee says the match is on.
+    vi.setSystemTime(new Date('2030-06-01T19:58:00Z'));
+    observeServerNow(Date.parse('2030-06-01T20:01:00Z'));
+
+    const result = placeBets('single', [pick(makeMatch('m1'), 10)]);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/já começou/);
+    expect(getWallet().bets).toHaveLength(0);
+    expect(getWallet().balance).toBe(START_BALANCE);
   });
 
   it('rejects a stake above the balance', () => {

@@ -40,6 +40,7 @@ import {
   type Mission,
 } from './lib/progress';
 import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
+import { observeServerNow } from './lib/clock';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
@@ -368,6 +369,8 @@ export default function App() {
     const load = async () => {
       try {
         const beat = await heartbeat();
+        // Betting closes by the referee's clock, not this phone's.
+        observeServerNow(beat.now);
         if (alive) {
           setResultsAt(beat.lastConfirmedAt ?? beat.lastSweepAt ?? null);
           setLastSweep(beat.lastSweep ?? null);

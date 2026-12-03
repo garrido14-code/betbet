@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Match } from './types';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay } from './espn';
+import { observeServerNow, resetClock } from './clock';
 
 /**
  * A Worker that answers with everything it has stored for the day, up to the
@@ -88,6 +89,32 @@ describe('the betting window', () => {
     expect(mk.accepting).toBe(false);
     expect(mk.closedReason).toBe('Jogo já começou');
     expect(mk.home).not.toBeNull();
+  });
+});
+
+describe('the clock the window follows', () => {
+  const KICKOFF = Date.parse('2030-06-01T20:00:00Z');
+
+  afterEach(() => {
+    resetClock();
+    vi.useRealTimers();
+  });
+
+  it('shuts when the referee is past kick-off, even if this phone is not', () => {
+    vi.useFakeTimers();
+    // The phone is two minutes behind; the referee says the match is on.
+    vi.setSystemTime(new Date(KICKOFF - 120_000));
+    observeServerNow(KICKOFF + 60_000);
+    expect(bettingOpen(fixture())).toBe(false);
+    expect(buildMarkets(fixture()).closedReason).toBe('Jogo já começou');
+  });
+
+  it('stays open while the referee is before kick-off, even if this phone is past it', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(KICKOFF + 120_000));
+    observeServerNow(KICKOFF - 60_000);
+    expect(bettingOpen(fixture())).toBe(true);
+    expect(buildMarkets(fixture()).accepting).toBe(true);
   });
 });
 
