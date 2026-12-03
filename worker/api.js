@@ -1003,6 +1003,50 @@ async function pushSubscribe(request, store, origin) {
   return respond(201, { ok: true }, origin);
 }
 
+/**
+ * A rehearsal of the quiet night, for the phone that asks for it: `queue` keeps
+ * a few sample notices exactly as a night would and sends nothing, `flush` sends
+ * the one summary they add up to. Only the caller's own account is touched, so
+ * this can never make another player's phone ring, and it waits for no clock:
+ * the summary is the same code the first sweep after 08:00 runs.
+ */
+async function pushTest(request, store, origin, options) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  if (!options.push) return respond(503, { error: 'Avisos não configurados' }, origin);
+
+  const body = await readJson(request);
+  const step = body.value?.step === 'flush' ? 'flush' : 'queue';
+  const now = Date.now();
+
+  if (step === 'queue') {
+    // A win, a loss and a multiple that lost a leg: the three lines the night's
+    // summary knows how to write, all of them this account's.
+    const sample = `teste-${now}`;
+    await queueForMorning(
+      store,
+      {
+        closed: [
+          { accountId: account.id, betId: `${sample}-ganho`, status: 'won', payout: 42 },
+          { accountId: account.id, betId: `${sample}-perdido`, status: 'lost' },
+        ],
+        openVoids: [{ accountId: account.id, betId: `${sample}-odd`, odds: 3.4, cause: 'postponed' }],
+      },
+      now,
+    );
+    const rows = (await store.queuedPushes?.(500)) ?? [];
+    const queued = rows.filter((row) => row.accountId === account.id).length;
+    return respond(200, { ok: true, step, queued }, origin);
+  }
+
+  const result = await flushMorning(store, options.push, {
+    now,
+    fetch: options.fetch ?? fetch,
+    accountId: account.id,
+  });
+  return respond(200, { ok: true, step, ...result }, origin);
+}
+
 async function pushUnsubscribe(request, store, origin) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
@@ -1076,6 +1120,7 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'PUT' && path === '/sync') return push(request, store, origin, options);
   if (method === 'GET' && path === '/settlements') return settlements(request, store, origin, options);
   if (method === 'GET' && path === '/push/key') return respond(200, { key: options.push?.publicKey ?? '' }, origin);
+  if (method === 'POST' && path === '/push/test') return pushTest(request, store, origin, options);
   if (method === 'POST' && path === '/push') return pushSubscribe(request, store, origin);
   if (method === 'DELETE' && path === '/push') return pushUnsubscribe(request, store, origin);
   if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);

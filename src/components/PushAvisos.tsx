@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useAccount } from '../lib/account';
+import { pushTest, useAccount } from '../lib/account';
 import { disablePush, enablePush, pushState, type PushState } from '../lib/webpush';
 
 /** Avisos de resultado no telefone, mesmo com o site fechado. */
@@ -8,6 +8,8 @@ export function PushAvisos() {
   const [state, setState] = useState<PushState>('off');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [trying, setTrying] = useState<'' | 'queue' | 'flush'>('');
+  const [note, setNote] = useState('');
 
   useEffect(() => {
     let alive = true;
@@ -33,6 +35,31 @@ export function PushAvisos() {
       setBusy(false);
     }
   }, [state]);
+
+  const rehearse = useCallback(async (step: 'queue' | 'flush') => {
+    setTrying(step);
+    setNote('');
+    try {
+      const result = await pushTest(step);
+      if (step === 'queue') {
+        setNote(
+          result.queued
+            ? `${result.queued} avisos guardados. Não deve chegar nada ao telemóvel agora.`
+            : 'Não ficou nada guardado. Tenta outra vez.',
+        );
+      } else {
+        setNote(
+          result.sent
+            ? `Resumo enviado para ${result.sent} dispositivo${result.sent > 1 ? 's' : ''}. Deve ter chegado uma só notificação.`
+            : 'Nenhum dispositivo recebeu. Confirma que os avisos estão activos neste telemóvel.',
+        );
+      }
+    } catch {
+      setNote('Não foi possível completar o teste. Tenta outra vez.');
+    } finally {
+      setTrying('');
+    }
+  }, []);
 
   if (!session) return null;
 
@@ -72,6 +99,35 @@ export function PushAvisos() {
             <p className="muted">O servidor ainda não tem as chaves de aviso configuradas.</p>
           )}
           {error && <p className="muted">{error}</p>}
+          {state === 'on' && (
+            <>
+              <div className="sec">
+                <h2>Experimentar</h2>
+                <span className="line" />
+              </div>
+              <p className="muted">
+                Guarda três avisos de exemplo como se fosse noite dentro — não deve chegar nada —
+                e depois manda o resumo da manhã, que deve chegar como uma só notificação.
+              </p>
+              <button
+                type="button"
+                className="cta ghost sync-btn"
+                disabled={trying !== ''}
+                onClick={() => void rehearse('queue')}
+              >
+                {trying === 'queue' ? 'A guardar…' : 'Guardar como durante a noite'}
+              </button>
+              <button
+                type="button"
+                className="cta ghost sync-btn"
+                disabled={trying !== ''}
+                onClick={() => void rehearse('flush')}
+              >
+                {trying === 'flush' ? 'A enviar…' : 'Enviar o resumo agora'}
+              </button>
+              {note && <p className="muted">{note}</p>}
+            </>
+          )}
         </>
       )}
     </>

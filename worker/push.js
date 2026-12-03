@@ -384,6 +384,9 @@ export async function flushMorning(store, config, options = {}) {
   } catch {
     return started;
   }
+  // The rehearsal route flushes one player at a time: anything the other players
+  // kept for their own morning stays in the queue.
+  if (options.accountId) rows = rows.filter((row) => row.accountId === options.accountId);
   if (rows.length === 0) return started;
 
   const now = Number(options.now) || Date.now();

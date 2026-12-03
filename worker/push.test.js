@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { handleApi, memoryStore } from './api.js';
 import {
   b64u,
   encryptPayload,
@@ -359,6 +360,79 @@ describe('flushMorning', () => {
     const store = { async queuedPushes() { return []; } };
     const { config } = await vapidConfig();
     expect(await flushMorning(store, config)).toEqual(silent);
+  });
+});
+
+/**
+ * The phone's own rehearsal: two taps, no clock. The first must stay silent,
+ * the second must land as a single notification.
+ */
+describe('POST /push/test', () => {
+  function send(store, path, { body, token, options } = {}) {
+    const headers = { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.11' };
+    if (token) headers.authorization = `Bearer ${token}`;
+    return handleApi(
+      new Request(`https://betbet.test/api${path}`, {
+        method: 'POST',
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+      store,
+      options,
+    );
+  }
+
+  async function player(store, nickname) {
+    const response = await send(store, '/register', {
+      body: { name: 'Teste', nickname, pin: '1234', payload: null },
+    });
+    return response.json();
+  }
+
+  it('needs a session', async () => {
+    const store = memoryStore();
+    const { config } = await vapidConfig();
+    const response = await send(store, '/push/test', { body: { step: 'queue' }, options: { push: config } });
+    expect(response.status).toBe(401);
+  });
+
+  it('keeps the samples silently, then tells the night in one message', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-teste');
+    const bia = await player(store, 'bia-teste');
+    const side = await receiver();
+    await store.savePushSub(
+      ana.accountId,
+      { endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth },
+      Date.now(),
+    );
+    const { config } = await vapidConfig();
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push({ url, body: init.body });
+      return new Response(null, { status: 201 });
+    };
+    const options = { push: config, fetch: fetchImpl };
+
+    // Both players hold something for the morning, as a real night would leave it.
+    const mine = await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
+    await (await send(store, '/push/test', { token: bia.token, body: { step: 'queue' }, options })).json();
+    expect(mine).toMatchObject({ ok: true, step: 'queue', queued: 3 });
+    expect(sent).toHaveLength(0);
+
+    const flushed = await (await send(store, '/push/test', { token: ana.token, body: { step: 'flush' }, options })).json();
+    expect(flushed).toMatchObject({ ok: true, step: 'flush', sent: 1, failed: 0, gone: 0 });
+    expect(sent).toHaveLength(1);
+
+    const message = JSON.parse(new TextDecoder().decode((await decrypt(sent[0].body, side)).payload));
+    expect(message.title).toBe('Resumo da noite');
+    expect(message.body).toContain('1 ganho · +42 pts');
+    expect(message.body).toContain('1 perdido');
+    expect(message.body).toContain('1 múltipla ficou com odd 3.40');
+
+    // Only the caller's morning was spent: the other player keeps his own.
+    const left = await store.queuedPushes(50);
+    expect(left.map((row) => row.accountId)).toEqual([bia.accountId, bia.accountId, bia.accountId]);
   });
 });
 

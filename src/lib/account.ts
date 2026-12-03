@@ -306,6 +306,28 @@ export function pushUnsubscribe(endpoint: string): Promise<null> {
   });
 }
 
+/**
+ * Rehearses the quiet night on this account's own devices: `queue` keeps three
+ * sample notices without sending anything, `flush` sends the single summary
+ * they add up to, now instead of at 08:00.
+ */
+export function pushTest(step: 'queue' | 'flush'): Promise<{
+  ok: boolean;
+  step: 'queue' | 'flush';
+  /** `queue`: how many sample notices this account is now holding. */
+  queued?: number;
+  /** `flush`: devices a summary reached, failed, or that were forgotten. */
+  sent?: number;
+  failed?: number;
+  gone?: number;
+}> {
+  return call('/push/test', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token()}` },
+    body: JSON.stringify({ step }),
+  });
+}
+
 export function pull(): Promise<RemoteSnapshot> {
   return call<RemoteSnapshot>('/sync', { headers: { authorization: `Bearer ${token()}` } });
 }
