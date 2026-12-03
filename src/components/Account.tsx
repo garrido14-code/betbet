@@ -398,8 +398,9 @@ export function Account({
             const detail = bet.legs
               .map((leg) => `${leg.label} @ ${oddText(leg.odds)}${leg.status === 'void' ? ' · devolvida' : ''}`)
               .join(' · ');
-            // A multiple that lost a selection but still paid: the odd it fell to.
-            const repriced = bet.status === 'void' ? null : partialVoidDetail(bet);
+            // What the ticket came back as: a refund, or a multiple re-priced
+            // because one of its selections was annulled.
+            const note = bet.status === 'void' ? refundDetail(bet) : partialVoidDetail(bet);
             return (
               <div className="hist" key={bet.id}>
                 <div className="hist__main">
@@ -412,11 +413,7 @@ export function Account({
                         ? ` · ${timeOfDay(bet.legs[0].kickoff)}`
                         : ''}
                   </div>
-                  {bet.status === 'void' ? (
-                    <div className="hist__s">{refundDetail(bet)}</div>
-                  ) : (
-                    repriced && <div className="hist__s">{repriced}</div>
-                  )}
+                  {note && <div className="hist__s">{note}</div>}
                 </div>
                 <div className="hist__r">
                   <b

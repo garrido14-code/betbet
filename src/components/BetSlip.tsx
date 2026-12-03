@@ -76,10 +76,12 @@ export function BetSlip({
   // The feed can be a poll behind and this phone's clock may be off: a selection
   // whose kick-off has passed is out of the ticket now, so it is never confirmed
   // and then annulled by the referee.
-  const began = (item: SlipItem) =>
-    !item.match.postponed && item.match.state !== 'post' && !bettingOpen(item.match, now);
-  const started = items.filter(began);
-  const valid = items.filter((i) => !i.closed && i.odds !== null && !began(i));
+  // A postponed or finished fixture is already a closed market; "started" is a
+  // kick-off that passed while the slip was open.
+  const kickedOff = (item: SlipItem) =>
+    item.match.state !== 'post' && !item.match.postponed && !bettingOpen(item.match, now);
+  const started = items.filter(kickedOff);
+  const valid = items.filter((i) => !i.closed && i.odds !== null && !kickedOff(i));
   const singleStake = valid.reduce((sum, i) => sum + num(stakes[i.key] ?? ''), 0);
   const singlesPotential = valid.reduce((sum, i) => sum + num(stakes[i.key] ?? '') * (i.odds ?? 0), 0);
   const combined = valid.reduce((acc, i) => acc * (i.odds ?? 1), 1);
@@ -91,12 +93,12 @@ export function BetSlip({
   const overBalance = totalStake > balance;
   // Nothing is confirmed while a selection has already kicked off: placing it
   // would only earn a refund a few minutes later.
-  const blocked = started.length > 0;
-  const canPlace = blocked
-    ? false
-    : multi
+  const one = started.length === 1;
+  const canPlace =
+    started.length === 0 &&
+    (multi
       ? valid.length >= 2 && !duplicates && stake > 0 && !overBalance
-      : valid.length > 0 && singleStake > 0 && !overBalance;
+      : valid.length > 0 && singleStake > 0 && !overBalance);
 
   return (
     <div style={{ marginTop: 8 }}>
@@ -170,7 +172,7 @@ export function BetSlip({
             </div>
           )}
 
-          {began(item) ? (
+          {kickedOff(item) ? (
             <p className="slip-warn" style={{ marginTop: 8 }} role="status">
               Jogo já começou — remove esta seleção.
             </p>
@@ -227,11 +229,10 @@ export function BetSlip({
         </p>
       )}
 
-      {blocked && (
+      {started.length > 0 && (
         <p className="slip-warn" role="alert">
-          {started.length === 1 ? 'Um jogo já começou' : `${started.length} jogos já começaram`} — remove{' '}
-          {started.length === 1 ? 'essa seleção' : 'essas seleções'} para confirmar. Nenhum bilhete é aceite
-          depois do apito.
+          {one ? 'Um jogo já começou' : `${started.length} jogos já começaram`} — remove{' '}
+          {one ? 'essa seleção' : 'essas seleções'} para confirmar. Nenhum bilhete é aceite depois do apito.
         </p>
       )}
 

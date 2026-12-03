@@ -639,8 +639,7 @@ export default function App() {
   );
 
   const submitBets = useCallback((unconfirmed: boolean) => {
-    // The slip already refuses to confirm these; this is the second lock, so a
-    // ticket can never be taken for a match that has started.
+    // The slip disables the button; this keeps a stale slip from being taken.
     if (slipItems.some((item) => !bettingOpen(item.match))) {
       notify('Jogo já começou — remove essa seleção do bilhete', 'err');
       return;

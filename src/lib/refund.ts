@@ -10,17 +10,18 @@
 
 import { VOID_CAUSE_FALLBACK, VOID_CAUSE_TEXT } from '../../shared/void-reasons.js';
 import { oddText } from './format';
-import type { Bet, VoidReason } from './wallet';
+import type { Bet, Leg, VoidReason } from './wallet';
 
 /** The causes in the player's words, shared with the push (worker/push.js). */
 export const VOID_REASON_TEXT: Record<VoidReason, string> = VOID_CAUSE_TEXT;
 
 /** The reason of the first annulled leg, or null when the server did not say. */
 export function voidReasonOf(bet: Bet): VoidReason | null {
-  for (const leg of bet.legs) {
-    if (leg.status === 'void' && leg.voidReason) return leg.voidReason;
-  }
-  return null;
+  return bet.legs.find((leg) => leg.status === 'void' && leg.voidReason)?.voidReason ?? null;
+}
+
+function causeOfLeg(leg: Leg): string {
+  return (leg.voidReason ? VOID_REASON_TEXT[leg.voidReason] : null) ?? VOID_CAUSE_FALLBACK;
 }
 
 function causeOf(bet: Bet): string {
@@ -47,11 +48,7 @@ export function partialVoidDetail(bet: Bet): string | null {
   const live = bet.legs.filter((leg) => leg.status !== 'void');
   if (voided.length === 0 || live.length === 0) return null;
   const odds = Math.round(live.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
-  const causes = [
-    ...new Set(
-      voided.map((leg) => (leg.voidReason ? VOID_REASON_TEXT[leg.voidReason] : VOID_CAUSE_FALLBACK)),
-    ),
-  ];
+  const causes = [...new Set(voided.map(causeOfLeg))];
   const label = voided.length === 1 ? '1 perna anulada' : `${voided.length} pernas anuladas`;
   return `${label} · ${causes.join(', ')} · odd ${oddText(bet.odds)} → ${oddText(odds)}`;
 }
