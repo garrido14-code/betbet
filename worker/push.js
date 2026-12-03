@@ -8,6 +8,9 @@
  * RFC 8291 (payload), RFC 8188 (encoding), RFC 8292 (VAPID).
  */
 
+// The cause of a refund, in the words the app shows too: one copy, shared.
+import { VOID_CAUSE_FALLBACK, VOID_CAUSE_TEXT } from '../shared/void-reasons.js';
+
 const enc = new TextEncoder();
 
 /** base64url without padding, for the VAPID key and the JWT parts. */
@@ -130,28 +133,14 @@ export async function sendPush(subscription, message, config, fetchImpl = fetch,
   return response.status;
 }
 
-/**
- * Why a leg was annulled, in the player's words. The app says the same thing in
- * its toast and in the history (`src/lib/refund.ts`): a notification that called
- * a refunded ticket "annulled", with no cause and no points, would contradict
- * the two screens the player opens next.
- */
-const VOID_CAUSE = {
-  late: 'chegou depois do apito',
-  placed: 'foi feita com o jogo a começar',
-  postponed: 'o jogo foi adiado',
-  missing: 'o jogo não apareceu no calendário',
-  expired: 'o resultado não chegou a tempo',
-};
-const UNKNOWN_CAUSE = 'a perna não contou';
 
 /** The sentence for the refunded tickets of one player, cause and points included. */
 function refundLine(counts) {
   const causes = [...new Set(Array.isArray(counts.causes) ? counts.causes : [])].filter(Boolean);
   // A ticket indexed before the stake was known still says why, just not how much.
   const points = counts.refund > 0 ? ` · +${counts.refund} pts` : '';
-  if (counts.voided === 1) return `Devolvida: ${VOID_CAUSE[causes[0]] ?? UNKNOWN_CAUSE}${points}`;
-  if (causes.length === 1) return `Devolvidas: ${VOID_CAUSE[causes[0]] ?? UNKNOWN_CAUSE}${points}`;
+  if (counts.voided === 1) return `Devolvida: ${VOID_CAUSE_TEXT[causes[0]] ?? VOID_CAUSE_FALLBACK}${points}`;
+  if (causes.length === 1) return `Devolvidas: ${VOID_CAUSE_TEXT[causes[0]] ?? VOID_CAUSE_FALLBACK}${points}`;
   return `${counts.voided} apostas devolvidas${points}`;
 }
 

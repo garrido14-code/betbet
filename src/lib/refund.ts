@@ -8,15 +8,11 @@
  * the two never disagree.
  */
 
+import { VOID_CAUSE_FALLBACK, VOID_CAUSE_TEXT } from '../../shared/void-reasons.js';
 import type { Bet, VoidReason } from './wallet';
 
-export const VOID_REASON_TEXT: Record<VoidReason, string> = {
-  late: 'chegou depois do apito',
-  placed: 'foi feita com o jogo a começar',
-  postponed: 'o jogo foi adiado',
-  missing: 'o jogo não apareceu no calendário',
-  expired: 'o resultado não chegou a tempo',
-};
+/** The causes in the player's words, shared with the push (worker/push.js). */
+export const VOID_REASON_TEXT: Record<VoidReason, string> = VOID_CAUSE_TEXT;
 
 /** The reason of the first annulled leg, or null when the server did not say. */
 export function voidReasonOf(bet: Bet): VoidReason | null {
@@ -28,7 +24,7 @@ export function voidReasonOf(bet: Bet): VoidReason | null {
 
 function causeOf(bet: Bet): string {
   const reason = voidReasonOf(bet);
-  return reason ? VOID_REASON_TEXT[reason] : 'a perna não contou';
+  return (reason ? VOID_REASON_TEXT[reason] : null) ?? VOID_CAUSE_FALLBACK;
 }
 
 /** The line under a refunded ticket: what happened and how much came back. */
