@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Account } from './components/Account';
 import { BetSlip, type SlipItem } from './components/BetSlip';
-import { BottomNav, type Tab } from './components/BottomNav';
+import { BottomNav } from './components/BottomNav';
+import { showsStrip, type Tab } from './lib/tabs';
 import { ConfirmOdds } from './components/ConfirmOdds';
 import { IconBell, IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
@@ -1041,7 +1042,7 @@ export default function App() {
         </div>
       </header>
 
-      <Ticker matches={tickerMatches} view={dayView} />
+      {showsStrip(tab) && <Ticker matches={tickerMatches} view={dayView} />}
 
       <main
         className="main"

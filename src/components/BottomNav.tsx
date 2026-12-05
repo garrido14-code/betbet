@@ -1,6 +1,7 @@
+import type { Tab } from '../lib/tabs';
 import { IconBall, IconChat, IconLive, IconSlip, IconTrophy, IconUser } from './Icons';
 
-export type Tab = 'jogos' | 'vivo' | 'bilhete' | 'ranking' | 'sala' | 'conta';
+export type { Tab };
 
 const ITEMS: Array<{ id: Tab; label: string; Icon: typeof IconBall }> = [
   { id: 'jogos', label: 'Jogos', Icon: IconBall },
