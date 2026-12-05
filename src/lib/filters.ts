@@ -62,3 +62,38 @@ export function liveOn(
     return match.day === day || (day === today && match.day < today);
   });
 }
+
+/** How the day on screen is loading, as the app knows it. */
+export interface DayLoad {
+  day: string;
+  loading: boolean;
+  failed: boolean;
+}
+
+export type DayView = 'loading' | 'failed' | 'empty' | 'ready';
+
+/**
+ * What to draw for the day on screen.
+ *
+ * Fixtures win: a list already on screen stays while the day is refreshed, and
+ * a refresh that failed does not hide it. With nothing to draw, a failure is
+ * named as such, a day still being fetched is a skeleton, and only a day that
+ * answered with nothing is "no games". The three must never be confused: the
+ * empty screen reads as "there is nothing to bet on here".
+ *
+ * `loaded` — the day answered at least once — is what decides, not the loading
+ * flag: a fetch abandoned when the player tapped another day leaves its flag
+ * behind, and it must not hold a day that already has its answer on a skeleton.
+ */
+export function dayState(
+  day: string,
+  load: DayLoad,
+  loaded: boolean,
+  shown: number,
+  busy = false,
+): DayView {
+  if (shown > 0) return 'ready';
+  if (load.day === day && load.failed && !load.loading) return 'failed';
+  if (busy || !loaded) return 'loading';
+  return 'empty';
+}

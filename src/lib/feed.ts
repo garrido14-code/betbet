@@ -1,4 +1,5 @@
 import { fetchDay, fetchLive } from './espn';
+import { addDays } from './format';
 import type { Match } from './types';
 
 const CACHE_KEY = 'pulso.feed.v1';
@@ -6,14 +7,22 @@ const TTL = 12 * 60 * 1000;
 
 export type MatchMap = Record<string, Match>;
 
+/** How far a fixture has moved: a stale reply must not walk it backwards. */
+const STATE_RANK = { pre: 0, in: 1, post: 2 } as const;
+
 export function merge(into: MatchMap, list: Match[]): MatchMap {
   const next = { ...into };
   for (const match of list) {
     const prev = next[match.id];
-    // Keep the freshest snapshot: a live/finished state always wins over scheduled.
-    if (!prev || prev.state !== match.state || Date.parse(match.kickoff) >= Date.parse(prev.kickoff)) {
-      next[match.id] = match;
-    }
+    // Keep the freshest snapshot: a live or finished state always wins over
+    // scheduled, and a reply from a stale cache does not undo a kick-off the
+    // app has already seen. Same state means newer numbers win.
+    const ahead = !prev || STATE_RANK[match.state] > STATE_RANK[prev.state];
+    const same =
+      prev !== undefined &&
+      STATE_RANK[match.state] === STATE_RANK[prev.state] &&
+      Date.parse(match.kickoff) >= Date.parse(prev.kickoff);
+    if (ahead || same) next[match.id] = match;
   }
   return next;
 }
@@ -33,6 +42,46 @@ export function readCache(): { matches: MatchMap; at: number } | null {
   } catch {
     return null;
   }
+}
+
+/** The days the games page can reach with its chips: yesterday to three ahead. */
+const KEEP_BEFORE = 1;
+const KEEP_AFTER = 3;
+/** A fixture the feed still calls scheduled this long after kick-off is not real. */
+const STALE_KICKOFF_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * What the app is allowed to keep.
+ *
+ * `merge` never deletes and the feed never says a fixture is gone, so without a
+ * prune every match ever seen would stay in memory and in the cache for good:
+ * days long played, competitions the page cannot reach any more, and a fixture
+ * the feed still calls scheduled hours after its kick-off — one that no longer
+ * exists there. The window is the chips' own; an open ticket pins its matches
+ * whatever day they are on, and a match in play is kept while it lasts.
+ */
+export function pruneMatches(
+  matches: MatchMap,
+  today: string,
+  now = Date.now(),
+  pinned: Set<string> = new Set(),
+): MatchMap {
+  const first = addDays(today, -KEEP_BEFORE);
+  const last = addDays(today, KEEP_AFTER);
+  const out: MatchMap = {};
+  for (const [id, match] of Object.entries(matches)) {
+    if (pinned.has(id) || match.state === 'in') {
+      out[id] = match;
+      continue;
+    }
+    if (match.day < first || match.day > last) continue;
+    if (match.state === 'pre') {
+      const kickoff = Date.parse(match.kickoff);
+      if (!Number.isFinite(kickoff) || kickoff < now - STALE_KICKOFF_MS) continue;
+    }
+    out[id] = match;
+  }
+  return out;
 }
 
 export function writeCache(matches: MatchMap) {

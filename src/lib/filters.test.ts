@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fixturesOn, leagueFor, leaguesOn, liveOn } from './filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './filters';
 import type { Match } from './types';
 
 const TODAY = '2026-12-05';
@@ -88,5 +88,38 @@ describe('liveOn', () => {
 
   it('applies the league to the live strip too', () => {
     expect(liveOn(live, TODAY, TODAY, 'esp.1').map((m) => m.id)).toEqual(['esp']);
+  });
+});
+
+describe('dayState', () => {
+  const idle = { day: '', loading: false, failed: false };
+
+  it('is loading before the day has ever answered', () => {
+    expect(dayState(TODAY, idle, false, 0)).toBe('loading');
+  });
+
+  it('is loading while the app is still booting', () => {
+    expect(dayState(TODAY, idle, true, 0, true)).toBe('loading');
+  });
+
+  it('stays loading while a retry is in flight, even after a failure', () => {
+    expect(dayState(TODAY, { day: TODAY, loading: true, failed: true }, false, 0)).toBe('loading');
+  });
+
+  it('ignores a loading left behind by an abandoned fetch once the day answered', () => {
+    expect(dayState(TODAY, { day: TODAY, loading: true, failed: false }, true, 0)).toBe('empty');
+  });
+
+  it('names a failure that left nothing to show', () => {
+    expect(dayState(TODAY, { day: TODAY, loading: false, failed: true }, true, 0)).toBe('failed');
+  });
+
+  it('only says empty when the day answered with nothing', () => {
+    expect(dayState(TODAY, { day: TODAY, loading: false, failed: false }, true, 0)).toBe('empty');
+  });
+
+  it('shows fixtures over both the skeleton and the failure', () => {
+    expect(dayState(TODAY, { day: TODAY, loading: true, failed: false }, true, 3)).toBe('ready');
+    expect(dayState(TODAY, { day: TODAY, loading: false, failed: true }, true, 1)).toBe('ready');
   });
 });

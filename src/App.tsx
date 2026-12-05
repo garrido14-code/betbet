@@ -14,12 +14,13 @@ import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
-import { fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
   loadWindow,
   merge,
+  pruneMatches,
   readCache,
   refreshToday,
   sortMatches,
@@ -202,12 +203,23 @@ export default function App() {
     [notify],
   );
 
+  /** Matches an open ticket still needs, whatever day they belong to. */
+  const pinnedRef = useRef(new Set<string>());
+  pinnedRef.current = new Set(
+    wallet.bets
+      .filter((bet) => bet.status === 'pending')
+      .flatMap((bet) => bet.legs.map((leg) => leg.matchId)),
+  );
+
   /** Merges fresh matches into the feed and persists them; every load path uses it. */
   const store = useCallback((list: Match[]) => {
     const today = todayLocal();
     for (const match of list) if (match.day === today) todayLeagues.current.add(match.league);
     setMatches((prev) => {
-      const next = merge(prev, list);
+      // The feed never says a fixture is gone and the merge never deletes, so
+      // pruning is what keeps the store and the cache to the days the page can
+      // show — plus anything an open ticket or a match in play still needs.
+      const next = pruneMatches(merge(prev, list), today, Date.now(), pinnedRef.current);
       writeCache(next);
       return next;
     });
@@ -254,7 +266,10 @@ export default function App() {
       for (const match of Object.values(cached.matches)) {
         if (match.day === today) todayLeagues.current.add(match.league);
       }
-      setMatches(cached.matches);
+      // A cache written before the prune existed can still carry days the page
+      // cannot show; it is cleaned on the way in, not only on the way out.
+      const pinned = pinnedRef.current;
+      setMatches(pruneMatches(cached.matches, today, Date.now(), pinned));
       setUpdatedAt(cached.at);
       setLoading(false);
     }
@@ -472,13 +487,11 @@ export default function App() {
   const rescueLeft = progress.lastRescue !== today;
   const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);
   const live = useMemo(() => all.filter((m) => m.state === 'in'), [all]);
-  // A fetch that was abandoned (the player tapped another day) must not leave
-  // this day stuck on a skeleton after it has already loaded.
-  const dayLoading = dayLoad.day === day && dayLoad.loading && !loadedDays.current.has(day);
-  const dayFailed = dayLoad.day === day && dayLoad.failed;
   // The render right after a tap still sees yesterday's load state; the day is
   // pending until its fixtures are in, so the screen never flashes "Sem jogos".
-  const dayPending = dayLoading || !loadedDays.current.has(day);
+  // A loading flag left by an abandoned fetch does not count: only an answer
+  // does, and `loaded` is the record of it.
+  const dayPending = loading || !loadedDays.current.has(day);
   const dayFixtures = useMemo(() => fixturesOn(all, day), [all, day]);
   // A league picked on another day is not a filter, it is a blank screen: the
   // choice only stands while that league plays the day on screen, and it waits
@@ -506,6 +519,17 @@ export default function App() {
   const liveVisible = useMemo(
     () => liveOn(live, day, today, leagueFilter),
     [live, day, today, leagueFilter],
+  );
+
+  // Fixtures win over both the skeleton and the failure: what is on screen is
+  // never blanked by a refresh, and only a day that answered with nothing is
+  // "no games".
+  const dayView = dayState(
+    day,
+    dayLoad,
+    loadedDays.current.has(day),
+    visible.length + liveVisible.length,
+    loading,
   );
 
   // Keep the stored choice honest, so the chips and the toggle agree with it.
@@ -1137,7 +1161,7 @@ export default function App() {
               </>
             )}
 
-            {(loading || (dayPending && !dayFailed)) && visible.length === 0 && (
+            {dayView === 'loading' && (
               <div className="list" style={{ marginTop: 16 }}>
                 <div className="sk" />
                 <div className="sk" />
@@ -1145,7 +1169,7 @@ export default function App() {
               </div>
             )}
 
-            {!loading && !dayPending && !dayFailed && groups.length === 0 && liveVisible.length === 0 && (
+            {dayView === 'empty' && (
               <div className="empty" style={{ marginTop: 16 }}>
                 <IconInfo />
                 <h3>Sem jogos</h3>
@@ -1153,7 +1177,7 @@ export default function App() {
               </div>
             )}
 
-            {dayFailed && visible.length === 0 && (
+            {dayView === 'failed' && (
               <div className="empty" style={{ marginTop: 16 }}>
                 <IconInfo />
                 <h3>Não deu para carregar</h3>
