@@ -33,6 +33,24 @@ export function isVoidReason(value: unknown): value is VoidReason {
   );
 }
 
+/**
+ * A ticket re-priced because one of its selections was annulled, kept on the
+ * bet itself: the odd it was accepted at, the one it pays now, and the cause.
+ * The receipt reads this even when the legs no longer carry the annulment.
+ */
+export interface BetReprice {
+  /** The combined odd the ticket was accepted at. */
+  before: number;
+  /** What it pays with the annulled selections worth odds 1. */
+  after: number;
+  /** How many selections were annulled. */
+  count: number;
+  /** Why they were annulled, as the server said, without repeats. */
+  causes: VoidReason[];
+  /** When the annulment was first seen. */
+  at: number;
+}
+
 export interface Leg {
   matchId: string;
   market: MarketKey;
@@ -69,6 +87,11 @@ export interface Bet {
    * when it took a payout back, positive when it refunded one.
    */
   adjustment?: number;
+  /**
+   * The annulment that re-priced the ticket. Kept here, not derived from the
+   * legs, so the explanation survives the legs being rewritten or synced.
+   */
+  reprice?: BetReprice;
 }
 
 export interface Wallet {
@@ -93,6 +116,24 @@ function legStatusOf(value: unknown): LegStatus {
   return value === 'won' || value === 'lost' || value === 'void' ? value : 'pending';
 }
 
+/** A stored re-pricing, when it still has the numbers the receipt needs. */
+function repriceOfRaw(value: any): BetReprice | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const before = Number(value.before);
+  const after = Number(value.after);
+  if (!Number.isFinite(before) || !Number.isFinite(after)) return undefined;
+  const causes: VoidReason[] = Array.isArray(value.causes)
+    ? value.causes.filter((cause: unknown): cause is VoidReason => isVoidReason(cause))
+    : [];
+  return {
+    before,
+    after,
+    count: Math.max(0, Math.round(Number(value.count) || 0)),
+    causes: [...new Set(causes)],
+    at: Number(value.at) || 0,
+  };
+}
+
 /** Accepts both the current shape and the singles-only shape stored by older versions. */
 function normalizeBet(raw: any): Bet | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -103,6 +144,7 @@ function normalizeBet(raw: any): Bet | null {
       status: statusOf(raw.status),
       oddsUnconfirmed: raw.oddsUnconfirmed === true || undefined,
       adjustment: typeof raw.adjustment === 'number' ? raw.adjustment : undefined,
+      reprice: repriceOfRaw(raw.reprice),
       legs: raw.legs.map((l: any) => ({
         ...l,
         leagueSlug: typeof l.leagueSlug === 'string' ? l.leagueSlug : undefined,
@@ -140,6 +182,7 @@ function normalizeBet(raw: any): Bet | null {
     finalScore: typeof raw.finalScore === 'string' ? raw.finalScore : null,
     oddsUnconfirmed: raw.oddsUnconfirmed === true || undefined,
     adjustment: typeof raw.adjustment === 'number' ? raw.adjustment : undefined,
+    reprice: repriceOfRaw(raw.reprice),
   };
 }
 
@@ -364,6 +407,33 @@ export function payment(bet: Bet, legs: Leg[]): { status: BetStatus; payout: num
   };
 }
 
+/** The combined odd of the selections that still count. */
+function combination(legs: Leg[]): number {
+  const live = legs.filter((leg) => leg.status !== 'void');
+  return Math.round(live.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
+}
+
+/**
+ * The re-pricing a ticket earned when a selection was annulled: the odd it was
+ * accepted at, the one it pays now, and why. A second annulment adds its cause
+ * instead of replacing the first, and the accepted odd never moves.
+ */
+function repriceOf(bet: Bet, legs: Leg[], now: number): BetReprice | undefined {
+  const voided = legs.filter((leg) => leg.status === 'void');
+  if (voided.length === 0) return undefined;
+  const causes = voided.map((leg) => leg.voidReason).filter(isVoidReason);
+  const prior = bet.reprice;
+  return {
+    before: prior?.before ?? bet.odds,
+    after: combination(legs),
+    // Never fewer than an earlier record saw: a rewritten leg must not make
+    // the receipt count one annulment while naming two causes.
+    count: Math.max(prior?.count ?? 0, voided.length),
+    causes: [...new Set([...(prior?.causes ?? []), ...causes])],
+    at: prior?.at ?? now,
+  };
+}
+
 /**
  * Settles every pending bet whose legs already have a final score. Matches in
  * `voidIds` were postponed or cancelled: their legs are annulled (odds 1), so a
@@ -405,7 +475,7 @@ export function settleMatches(
       // A leg can be decided before the whole ticket is: keep that progress.
       if (legs.some((l, i) => l !== bet.legs[i])) {
         changed = true;
-        return { ...bet, legs };
+        return { ...bet, legs, reprice: repriceOf(bet, legs, Date.now()) ?? bet.reprice };
       }
       return bet;
     }
@@ -420,6 +490,7 @@ export function settleMatches(
       status,
       payout,
       settledAt: Date.now(),
+      reprice: repriceOf(bet, legs, Date.now()) ?? bet.reprice,
       finalScore:
         !anyLost && live.length > 0 && score && score.home.score !== null && score.away.score !== null
           ? `${score.home.score}–${score.away.score}`
@@ -470,7 +541,15 @@ export function applyVoidCorrections(voidIds: Iterable<string>, reasons?: Map<st
     const adjustment = payout - bet.payout;
     balance += adjustment;
     changed = true;
-    const next: Bet = { ...bet, legs, status, payout, finalScore: null, adjustment };
+    const next: Bet = {
+      ...bet,
+      legs,
+      status,
+      payout,
+      finalScore: null,
+      adjustment,
+      reprice: repriceOf(bet, legs, Date.now()) ?? bet.reprice,
+    };
     corrected.push(next);
     return next;
   });

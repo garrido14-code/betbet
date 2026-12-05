@@ -35,22 +35,53 @@ export function refundDetail(bet: Bet): string | null {
   return `${causeOf(bet)} · ${bet.payout} pts devolvidos`;
 }
 
+/** The causes of the annulment, from the ticket when it kept them. */
+function causesOf(bet: Bet): string[] {
+  const stored = bet.reprice?.causes ?? [];
+  if (stored.length > 0) {
+    return stored.map((reason) => VOID_REASON_TEXT[reason] ?? VOID_CAUSE_FALLBACK);
+  }
+  return [...new Set(bet.legs.filter((leg) => leg.status === 'void').map(causeOfLeg))];
+}
+
+/** Which selection went, why, and the odd it fell from and to. */
+function repriceLine(bet: Bet): string {
+  const voided = bet.legs.filter((leg) => leg.status === 'void');
+  const live = bet.legs.filter((leg) => leg.status !== 'void');
+  const count = bet.reprice?.count || voided.length;
+  const label = count === 1 ? '1 perna anulada' : `${count} pernas anuladas`;
+  const causes = causesOf(bet);
+  const before = bet.reprice?.before ?? bet.odds;
+  const after =
+    bet.reprice?.after ?? Math.round(live.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
+  const named = causes.length > 0 ? causes : [VOID_CAUSE_FALLBACK];
+  return `${label} · ${named.join(', ')} · odd ${oddText(before)} → ${oddText(after)}`;
+}
+
 /**
  * A multiple whose annulment left it alive: one selection came back, so the
  * ticket pays at the odd of the selections that survived. Says which selection
  * was annulled, why, and the odd it fell from and to — otherwise the player only
  * sees a payout smaller than the combined odd promised, with no explanation. A
  * ticket that lost pays nothing, so restating its odd would explain nothing.
+ *
+ * The re-pricing is read from the ticket first: a bet whose legs were rewritten
+ * or synced without the annulment still explains the odd it actually paid.
  */
 export function partialVoidDetail(bet: Bet): string | null {
   if (bet.type !== 'multiple' || bet.status !== 'won') return null;
-  const voided = bet.legs.filter((leg) => leg.status === 'void');
-  const live = bet.legs.filter((leg) => leg.status !== 'void');
-  if (voided.length === 0 || live.length === 0) return null;
-  const odds = Math.round(live.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
-  const causes = [...new Set(voided.map(causeOfLeg))];
-  const label = voided.length === 1 ? '1 perna anulada' : `${voided.length} pernas anuladas`;
-  return `${label} · ${causes.join(', ')} · odd ${oddText(bet.odds)} → ${oddText(odds)}`;
+  if (bet.legs.filter((leg) => leg.status !== 'void').length === 0) return null;
+  if (!bet.reprice && bet.legs.every((leg) => leg.status !== 'void')) return null;
+  return repriceLine(bet);
+}
+
+/**
+ * A multiple still open after losing a selection: the odd it would pay is no
+ * longer the one it was accepted at, and the card says so before it settles.
+ */
+export function openRepriceDetail(bet: Bet): string | null {
+  if (bet.type !== 'multiple' || bet.status !== 'pending' || !bet.reprice) return null;
+  return repriceLine(bet);
 }
 
 /**

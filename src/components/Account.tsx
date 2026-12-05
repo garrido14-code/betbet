@@ -14,7 +14,7 @@ import {
   type SyncOutcome,
 } from '../lib/sync';
 import { divisionOf, nextDivision } from '../lib/ranking';
-import { partialVoidDetail, refundDetail } from '../lib/refund';
+import { openRepriceDetail, partialVoidDetail, refundDetail } from '../lib/refund';
 import {
   ACHIEVEMENTS,
   MISSIONS,
@@ -202,6 +202,9 @@ export function Account({
           </div>
           {open.slice(0, 6).map((bet) => {
             const offer = offers[bet.id];
+            // A multiple that already lost a selection no longer pays what its
+            // card says: the annulment is named here before it settles.
+            const reprice = openRepriceDetail(bet);
             return (
               <div
                 className={`open-bet${bet.id === focusBetId ? ' is-focus' : ''}`}
@@ -213,6 +216,7 @@ export function Account({
                   <div className="hist__s">
                     odd {oddText(bet.odds)} · {bet.stake} pts · potencial {pts(bet.potential)}
                   </div>
+                  {reprice && <div className="hist__s">{reprice}</div>}
                   {bet.oddsUnconfirmed && (
                     <span className="badge unco" style={{ marginTop: 4 }}>
                       Odds por confirmar

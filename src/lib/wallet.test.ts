@@ -221,6 +221,27 @@ describe('settleMatches', () => {
     expect(settleMatches([], ['m1'])).toHaveLength(0);
   });
 
+  it('keeps the odd before and after when a selection is annulled', () => {
+    placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
+
+    // Still open: the ticket already says what it will pay now.
+    settleMatches([], ['m2'], new Map([['m2', 'postponed' as const]]));
+    const open = getWallet().bets[0];
+    expect(open.status).toBe('pending');
+    expect(open.reprice).toMatchObject({ before: 4, after: 2, count: 1, causes: ['postponed'] });
+
+    const settled = settleMatches([finalMatch('m1', 2, 0)]);
+    expect(settled[0].status).toBe('won');
+    expect(settled[0].payout).toBe(20);
+    // The accepted odd never moves; the record keeps both numbers.
+    expect(settled[0].odds).toBe(4);
+    expect(settled[0].reprice).toMatchObject({ before: 4, after: 2, causes: ['postponed'] });
+
+    // Stored with the ticket, so opening the app days later still explains it.
+    const stored = JSON.parse(localStorage.getItem('betbet.wallet.v1') ?? '{}');
+    expect(stored.bets[0].reprice).toMatchObject({ before: 4, after: 2, causes: ['postponed'] });
+  });
+
   it('leaves bets alone while the match is still playing', () => {
     placeBets('single', [pick(makeMatch('m1'), 10)]);
     const live = makeMatch('m1', { state: 'in', minute: 60 });
@@ -485,6 +506,20 @@ describe('server corrections', () => {
     expect(corrected[0].adjustment).toBe(-20);
     expect(getWallet().bets[0].legs.map((leg) => leg.status)).toEqual(['won', 'void']);
     expect(getWallet().balance).toBe(START_BALANCE + 10);
+  });
+
+  it('keeps the annulment on the ticket after a server correction', () => {
+    placeBets('multiple', [pick(makeMatch('m1')), pick(makeMatch('m2'))]);
+    settleMatches([finalMatch('m1', 2, 0), finalMatch('m2', 1, 0)]);
+
+    applyVoidCorrections(['m2'], new Map([['m2', 'late' as const]]));
+    const bet = getWallet().bets[0];
+    expect(bet.reprice).toMatchObject({ before: 4, after: 2, count: 1, causes: ['late'] });
+    expect(bet.odds).toBe(4);
+
+    // The same verdict again changes nothing, and never loses the cause.
+    applyVoidCorrections(['m2']);
+    expect(getWallet().bets[0].reprice).toMatchObject({ before: 4, after: 2, causes: ['late'] });
   });
 
   it('leaves a pending ticket for the normal settlement', () => {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { correctionToast, partialVoidDetail, refundDetail, refundToast, voidReasonOf } from './refund';
+import {
+  correctionToast,
+  openRepriceDetail,
+  partialVoidDetail,
+  refundDetail,
+  refundToast,
+  voidReasonOf,
+} from './refund';
 import type { Bet, Leg, VoidReason } from './wallet';
 
 function leg(overrides: Partial<Leg> = {}): Leg {
@@ -104,6 +111,27 @@ describe('refund wording', () => {
     expect(partialVoidDetail(twoGone)).toBe(
       '2 pernas anuladas · chegou depois do apito, o jogo foi adiado · odd 12,00 → 3,00',
     );
+  });
+
+  it('reads the re-pricing from the ticket when the legs no longer say why', () => {
+    const repriced: Bet = {
+      ...bet('won', 30, [
+        leg({ status: 'won', odds: 3 }),
+        leg({ matchId: '402', status: 'won', odds: 2 }),
+      ]),
+      type: 'multiple',
+      odds: 6,
+      reprice: { before: 6, after: 3, count: 1, causes: ['postponed'], at: 5 },
+    };
+    expect(partialVoidDetail(repriced)).toBe(
+      '1 perna anulada · o jogo foi adiado · odd 6,00 → 3,00',
+    );
+
+    // While it is still open the card already says what it will pay.
+    expect(openRepriceDetail({ ...repriced, status: 'pending' })).toBe(
+      '1 perna anulada · o jogo foi adiado · odd 6,00 → 3,00',
+    );
+    expect(openRepriceDetail(repriced)).toBeNull();
   });
 
   it('has nothing to explain when the whole ticket was refunded or is still open', () => {
