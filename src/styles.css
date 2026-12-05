@@ -2241,79 +2241,13 @@ textarea.backup-box::placeholder {
   line-height: 1.4;
 }
 
-.away {
-  margin-top: 12px;
-  padding: 12px;
-  border-radius: 14px;
-  background: rgba(142, 124, 255, 0.1);
-  border: 1px solid rgba(142, 124, 255, 0.32);
-}
-
-.away__top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.away__top b {
-  flex: 1;
-  font-size: 13px;
-}
-
-.away__x {
+.sheet-x {
   padding: 0 2px;
   border: 0;
   background: none;
   color: #a9b6c2;
   font-size: 13px;
   cursor: pointer;
-}
-
-.away span {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  color: #c3d0da;
-  line-height: 1.45;
-}
-
-.away__row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-top: 6px;
-}
-
-.away__row span {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  font-size: 11.5px;
-  color: #e3ecf2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.away__row b {
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.away__unco {
-  flex: none;
-  font-style: normal;
-  font-family: var(--mono);
-  font-size: 8.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #f0b15e;
-  white-space: nowrap;
-}
-
-.away__net {
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 /* Results freshness: the referee runs on traffic, so the app says when. */

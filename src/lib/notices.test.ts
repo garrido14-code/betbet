@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { markNoticesRead, resetNotices, syncNotices, unreadCount } from './notices';
+import { createBackup, fingerprint, restoreBackup } from './backup';
+import {
+  adoptNotices,
+  markNoticesRead,
+  noticesSnapshot,
+  resetNotices,
+  syncNotices,
+  unreadCount,
+  type StoredNotice,
+} from './notices';
 import type { Bet, Leg } from './wallet';
 
 function leg(overrides: Partial<Leg> = {}): Leg {
@@ -165,5 +174,95 @@ describe('notice box', () => {
     expect(items).toHaveLength(60);
     expect(items[0].at).toBe(169);
     expect(items[59].at).toBe(110);
+  });
+});
+
+describe('notice box in the account', () => {
+  it('travels in the backup and comes back on a fresh install', () => {
+    syncNotices([bet()]);
+    expect(noticesSnapshot()).toHaveLength(1);
+    // Read marks are this device's business, not the account's.
+    expect(JSON.stringify(noticesSnapshot())).not.toContain('"read"');
+
+    // The account's bank holds the ticket the notice is about.
+    const payload = JSON.parse(createBackup(new Date('2026-12-05T10:00:00Z')));
+    payload.wallet.bets = [bet()];
+    const text = JSON.stringify(payload);
+    expect(text).toContain('Bilhete ganho');
+
+    resetNotices(); // a reinstall
+    expect(noticesSnapshot()).toHaveLength(0);
+
+    expect(restoreBackup(text).ok).toBe(true);
+    expect(noticesSnapshot()).toHaveLength(1);
+    expect(noticesSnapshot()[0].title).toBe('Bilhete ganho');
+    // Old news is not handed out as a badge on a new phone.
+    expect(unreadCount()).toBe(0);
+  });
+
+  it('opening the box does not look like a change to the bank', () => {
+    syncNotices([bet()]);
+    const before = fingerprint(createBackup());
+    expect(unreadCount()).toBe(1);
+
+    markNoticesRead();
+
+    expect(unreadCount()).toBe(0);
+    expect(fingerprint(createBackup())).toBe(before);
+  });
+
+  it('keeps the read mark of news the device already had', () => {
+    syncNotices([bet()]);
+    markNoticesRead();
+    const kept = JSON.parse(createBackup()).notices as StoredNotice[];
+
+    adoptNotices(kept);
+
+    expect(noticesSnapshot()).toHaveLength(1);
+    expect(unreadCount()).toBe(0);
+  });
+
+  it('leaves the box alone when the backup predates it', () => {
+    syncNotices([bet()]);
+    const parsed = JSON.parse(createBackup());
+    delete parsed.notices;
+
+    expect(restoreBackup(JSON.stringify(parsed)).ok).toBe(true);
+
+    expect(noticesSnapshot()).toHaveLength(1);
+  });
+
+  it('ignores entries that no longer parse and keeps the newest sixty', () => {
+    const many: StoredNotice[] = Array.from({ length: 70 }, (_, i) => ({
+      id: `result:b-${i}`,
+      kind: 'result',
+      betId: `b-${i}`,
+      title: 'Bilhete ganho',
+      body: `Bilhete ${i}`,
+      at: 1000 + i,
+    }));
+
+    adoptNotices([...many, { id: 'broken' }, null]);
+
+    expect(noticesSnapshot()).toHaveLength(60);
+    expect(noticesSnapshot()[0].at).toBe(1069);
+    expect(noticesSnapshot()[59].at).toBe(1010);
+  });
+
+  it('does not let a device with an empty box clear another one\'s news', () => {
+    syncNotices([bet()]);
+
+    adoptNotices([], new Set(['b-1']));
+
+    expect(noticesSnapshot()).toHaveLength(1);
+    expect(unreadCount()).toBe(1);
+  });
+
+  it('drops news for a ticket the restored bank no longer has', () => {
+    syncNotices([bet()]);
+
+    adoptNotices([], new Set(['outro-bilhete']));
+
+    expect(noticesSnapshot()).toHaveLength(0);
   });
 });

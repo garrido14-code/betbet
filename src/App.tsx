@@ -12,7 +12,6 @@ import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
-import { awayReadAt, awaySummary, markAwayRead } from './lib/away';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
@@ -56,7 +55,6 @@ import {
   resetWallet,
   settleMatches,
   stats as computeStats,
-  betTitle,
   type Bet,
   useWallet,
 } from './lib/wallet';
@@ -98,10 +96,6 @@ export default function App() {
   const progress = useProgress();
   const noticeLog = useNotices();
   const unreadNotices = noticeLog.items.filter((notice) => !notice.read).length;
-  // Everything settled since the summary was last closed stays unread.
-  const [awayRead, setAwayRead] = useState(awayReadAt);
-  const away = useMemo(() => awaySummary(wallet.bets, awayRead), [wallet.bets, awayRead]);
-  const dismissAway = useCallback(() => setAwayRead(markAwayRead()), []);
   const st = useMemo(() => computeStats(wallet), [wallet]);
 
   /** Days already fetched this session, so a day chip loads once. */
@@ -986,40 +980,6 @@ export default function App() {
           {pull > 45 ? 'Larga para atualizar' : pull > 4 ? 'Puxa para atualizar' : ''}
           {refreshing && pull <= 4 ? 'A atualizar…' : ''}
         </div>
-
-        {away && (
-          <div className="away">
-            <div className="away__top">
-              <b>Novos resultados</b>
-              <button
-                type="button"
-                className="away__x"
-                aria-label="Fechar resumo"
-                onClick={dismissAway}
-              >
-                ✕
-              </button>
-            </div>
-            <span>{away.count === 1 ? '1 bilhete resolvido' : `${away.count} bilhetes resolvidos`}</span>
-            {away.bets.slice(0, 4).map((bet) => (
-              <div className="away__row" key={bet.id}>
-                <span>{betTitle(bet)}</span>
-                {bet.oddsUnconfirmed && <i className="away__unco">Odds por confirmar</i>}
-                <b style={{ color: bet.status === 'lost' ? '#ff8a70' : 'var(--lime)' }}>
-                  {bet.status === 'lost' ? `-${bet.stake}` : `+${bet.payout}`}
-                </b>
-              </div>
-            ))}
-            {away.count > 4 && <span>e mais {away.count - 4}</span>}
-            <div className="away__row away__net">
-              <span>Saldo</span>
-              <b style={{ color: away.net < 0 ? '#ff8a70' : 'var(--lime)' }}>
-                {away.net >= 0 ? '+' : ''}
-                {away.net} pts
-              </b>
-            </div>
-          </div>
-        )}
 
         {wallet.balance <= 0 && (
           <div className="rescue">

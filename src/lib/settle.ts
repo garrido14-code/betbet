@@ -3,7 +3,7 @@
  *
  * The server is only a referee: it decides each leg and this module hands the
  * final scores to the same settleMatches() the app uses on its own, so money,
- * achievements and the away summary behave exactly as when the client settles
+ * achievements and the notice box behave exactly as when the client settles
  * by itself. Applying the same verdict twice is a no-op because settlement only
  * touches pending legs and pays a bet once.
  *

@@ -2,10 +2,13 @@
  * Backup and restore of everything the app keeps on this device.
  *
  * The payload is plain JSON so it can be shared as a text file, pasted back in
- * and inspected by hand. Restores validate every field before touching state,
- * so a truncated or foreign file never half-applies.
+ * and inspected by hand. It is also exactly what syncs to the account, so it
+ * carries the notice box too: the news survives a reinstall. Restores validate
+ * every field before touching state, so a truncated or foreign file never
+ * half-applies.
  */
 
+import { adoptNotices, noticesSnapshot } from './notices';
 import { adoptProgress, progressSnapshot, validateProgress } from './progress';
 import { adoptWallet, validateWallet, walletSnapshot } from './wallet';
 
@@ -28,6 +31,8 @@ export function createBackup(now = new Date()): string {
       at: now.toISOString(),
       wallet: walletSnapshot(),
       progress: progressSnapshot(),
+      // The box travels with the bank, so a reinstall does not lose the news.
+      notices: noticesSnapshot(),
     },
     null,
     2,
@@ -76,6 +81,12 @@ export function restoreBackup(text: string): RestoreResult {
 
   adoptWallet(wallet);
   adoptProgress(progress);
+  // Absent in older backups: the local box is then left alone. A notice for a
+  // ticket the restored bank does not have would open nothing, so it goes.
+  adoptNotices(
+    parsed.notices,
+    new Set(wallet.bets.map((bet) => bet.id)),
+  );
 
   return {
     ok: true,

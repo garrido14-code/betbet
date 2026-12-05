@@ -3,9 +3,9 @@
  *
  * A push is best effort: the permission may be refused, the browser may drop
  * the subscription, the service may answer 5xx. The same news is therefore kept
- * here, on the device, with an unread count — a ticket's result, a ticket that
- * came back because a leg was annulled, and a multiple whose odd changed while
- * it is still open.
+ * here with an unread count — a ticket's result, a ticket that came back because
+ * a leg was annulled, and a multiple whose odd changed while it is still open —
+ * and it also travels in the account backup, so a reinstall keeps it.
  *
  * The box is not written at each settlement point: it is reconciled from the
  * wallet, so every path that closes or re-prices a ticket (this phone, a server
@@ -54,7 +54,7 @@ function isNotice(value: unknown): value is Notice {
     typeof row.betId === 'string' &&
     typeof row.title === 'string' &&
     typeof row.body === 'string' &&
-    typeof row.at === 'number' &&
+    Number.isFinite(row.at) &&
     (row.kind === 'result' || row.kind === 'void' || row.kind === 'reprice')
   );
 }
@@ -222,4 +222,44 @@ export function syncNotices(bets: Bet[]): void {
 
   items.sort((a, b) => b.at - a.at);
   write({ ...log, items: items.slice(0, KEEP) });
+}
+
+/** The news alone, for the account: see `noticesSnapshot`. */
+export type StoredNotice = Omit<Notice, 'read'>;
+
+/**
+ * What the account keeps of the box: the news itself, never the read marks.
+ *
+ * The read flag is this device's business. The account payload is also what
+ * decides which bank wins a sync, so opening the bell must not make this phone
+ * look like it changed the bank and force a choice on the next one.
+ */
+export function noticesSnapshot(): StoredNotice[] {
+  return log.items.map(({ read, ...rest }) => rest);
+}
+
+/**
+ * Takes the notices the account kept, after a reinstall or a pull.
+ *
+ * The list is merged, never replaced: a device whose box happens to be empty
+ * must not clear the news another one already has. News that is already here
+ * keeps its read mark; news from elsewhere arrives read, because a fresh
+ * install is not the moment to hand out a badge for a week of results the
+ * player already lived through. When the restored bank is known, a notice
+ * pointing at a ticket it no longer has is dropped — it would open nothing.
+ */
+export function adoptNotices(raw: unknown, alive?: Set<string>): void {
+  if (!Array.isArray(raw)) return;
+  const items = new Map(log.items.map((notice) => [notice.id, notice]));
+  for (const value of raw) {
+    if (!isNotice(value)) continue;
+    if (alive && !alive.has(value.betId)) continue;
+    const local = items.get(value.id);
+    items.set(value.id, local ? { ...value, read: local.read } : { ...value, read: true });
+  }
+  if (alive) {
+    for (const [id, notice] of items) if (!alive.has(notice.betId)) items.delete(id);
+  }
+  const list = [...items.values()].sort((a, b) => b.at - a.at).slice(0, KEEP);
+  write({ since: log.since, items: list });
 }

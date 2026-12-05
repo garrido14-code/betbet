@@ -27,7 +27,7 @@ export function NoticesSheet({
                   }`}
             </div>
           </div>
-          <button type="button" className="away__x" aria-label="Fechar avisos" onClick={onClose}>
+          <button type="button" className="sheet-x" aria-label="Fechar avisos" onClick={onClose}>
             ✕
           </button>
         </div>
