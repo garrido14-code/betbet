@@ -126,22 +126,22 @@ describe('dayState', () => {
 
 describe('tickerIdle', () => {
   it('says the day has no games instead of pretending to load', () => {
-    expect(tickerIdle('empty')).toBe('sem partidas neste dia');
+    expect(tickerIdle('empty', 0)).toBe('sem partidas neste dia');
   });
 
   it('names a feed that did not answer for the day', () => {
-    expect(tickerIdle('failed')).toBe('sem resposta do feed para este dia');
+    expect(tickerIdle('failed', 0)).toBe('sem resposta do feed para este dia');
   });
 
   it('keeps the loading line while the day is still being fetched', () => {
-    expect(tickerIdle('loading')).toBe('a carregar mercados da ESPN…');
+    expect(tickerIdle('loading', 0)).toBe('a carregar mercados da ESPN…');
   });
 
-  it('says the day is over when every fixture has already been played', () => {
-    expect(tickerIdle('ready', true)).toBe('todos os jogos terminaram');
+  it('says the day is over when the strip has fixtures and nothing left to scroll', () => {
+    expect(tickerIdle('ready', 3)).toBe('todos os jogos terminaram');
   });
 
   it('does not call a day over while it is still loading', () => {
-    expect(tickerIdle('loading', true)).toBe('a carregar mercados da ESPN…');
+    expect(tickerIdle('loading', 3)).toBe('a carregar mercados da ESPN…');
   });
 });

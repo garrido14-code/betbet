@@ -101,14 +101,17 @@ export function dayState(
 /**
  * The line the strip scrolls when it has nothing to show.
  *
- * It follows the day on screen: a spinner that never ends reads as a feed stuck
- * loading, when the day may simply have answered with no games, not have
- * answered at all, or hold nothing but fixtures already played. Only a day still
- * being fetched — or a store with no fixtures to judge by — keeps the loading line.
+ * The strip never reads the day on screen: it scrolls whatever the store holds,
+ * so its idle line speaks for the store. `listed` is what the strip was given;
+ * with nothing live and nothing left to start, a non-empty list is a list of
+ * fixtures already played. The day's own states come first — a spinner that
+ * never ends reads as a feed stuck loading, when the day may have answered with
+ * no games or not have answered at all — and only a day still being fetched
+ * keeps the loading line.
  */
-export function tickerIdle(view: DayView, finished = false): string {
+export function tickerIdle(view: DayView, listed: number): string {
   if (view === 'empty') return 'sem partidas neste dia';
   if (view === 'failed') return 'sem resposta do feed para este dia';
-  if (view === 'ready' && finished) return 'todos os jogos terminaram';
+  if (view === 'ready' && listed > 0) return 'todos os jogos terminaram';
   return 'a carregar mercados da ESPN…';
 }

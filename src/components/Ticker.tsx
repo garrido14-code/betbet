@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import { buildMarkets } from '../lib/espn';
 import { oddText } from '../lib/format';
-import { tickerIdle } from '../lib/filters';import type { DayView } from '../lib/filters';import type { Match } from '../lib/types';
+import { tickerIdle } from '../lib/filters';
+import type { DayView } from '../lib/filters';
+import type { Match } from '../lib/types';
 
 export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
   const live = matches.filter((m) => m.state === 'in');
@@ -55,7 +57,7 @@ export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
         <>
           <i className="ticker__dot" />
           <b>BETBET</b>
-          <span>{tickerIdle(view, matches.length > 0 && matches.every((m) => m.state === 'post'))}</span>
+          <span>{tickerIdle(view, matches.length)}</span>
         </>
       ),
     });
