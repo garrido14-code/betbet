@@ -734,6 +734,86 @@ describe('push queue', () => {
 
     expect((await store.queuedPushes(10)).map((row) => row.accountId)).toEqual(['acc-2']);
   });
+
+  it('counts the one retry a row is allowed', async () => {
+    await store.queuePush(ACCOUNT, 'settled', JSON.stringify({ betId: 'b1', status: 'won' }), NOW);
+    const [row] = await store.queuedPushes(10);
+    expect(row.attempts).toBe(0);
+
+    await store.bumpQueuedPushes([row.id]);
+    expect((await store.queuedPushes(10))[0].attempts).toBe(1);
+  });
+
+  it('remembers how the last send to a browser went', async () => {
+    await store.savePushSub(
+      ACCOUNT,
+      { endpoint: 'https://push.example/one', p256dh: 'K'.repeat(87), auth: 'S'.repeat(22) },
+      NOW,
+    );
+    expect(await store.pushSubStats(ACCOUNT)).toEqual({
+      devices: 1,
+      lastAttemptAt: null,
+      lastStatus: null,
+      failures: 0,
+    });
+
+    await store.notePushDelivery('https://push.example/one', ACCOUNT, 'failed', NOW + 1000);
+    expect(await store.pushSubStats(ACCOUNT)).toEqual({
+      devices: 1,
+      lastAttemptAt: NOW + 1000,
+      lastStatus: 'failed',
+      failures: 1,
+    });
+
+    // A delivery resets the run; another account never sees this phone.
+    await store.notePushDelivery('https://push.example/one', ACCOUNT, 'sent', NOW + 2000);
+    expect(await store.pushSubStats(ACCOUNT)).toEqual({
+      devices: 1,
+      lastAttemptAt: NOW + 2000,
+      lastStatus: 'sent',
+      failures: 0,
+    });
+    expect((await store.pushSubStats('acc-2')).devices).toBe(0);
+  });
+});
+
+/**
+ * The deployed database already has push tables from an earlier deploy: the
+ * store must add the delivery columns to them without losing a subscription.
+ */
+describe('push tables that already existed', () => {
+  it('gains the new columns and keeps the rows', async () => {
+    const old = new DatabaseSync(':memory:');
+    old.exec(
+      'CREATE TABLE push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)',
+    );
+    old.exec(
+      'CREATE TABLE push_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)',
+    );
+    old.prepare(
+      'INSERT INTO push_subs (endpoint, account_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run('https://push.example/old', ACCOUNT, 'K'.repeat(87), 'S'.repeat(22), NOW);
+    old.prepare('INSERT INTO push_queue (account_id, kind, data, at) VALUES (?, ?, ?, ?)').run(
+      ACCOUNT,
+      'settled',
+      JSON.stringify({ betId: 'b1', status: 'won' }),
+      NOW,
+    );
+
+    const legacy = d1Store(sqliteD1(old));
+    await legacy.ready();
+
+    expect(await legacy.pushSubStats(ACCOUNT)).toEqual({
+      devices: 1,
+      lastAttemptAt: null,
+      lastStatus: null,
+      failures: 0,
+    });
+    expect((await legacy.queuedPushes(10)).map((row) => row.attempts)).toEqual([0]);
+
+    await legacy.notePushDelivery('https://push.example/old', ACCOUNT, 'sent', NOW + 500);
+    expect((await legacy.pushSubStats(ACCOUNT)).lastStatus).toBe('sent');
+  });
 });
 
 describe('sweep state', () => {

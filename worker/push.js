@@ -249,16 +249,26 @@ async function deliver(store, accountId, message, config, options, now) {
   const out = { sent: 0, failed: 0, gone: 0 };
   if (!subs || subs.length === 0) return out;
   for (const subscription of subs) {
+    // The outcome is kept on the subscription, so the account screen can say
+    // whether the last send arrived instead of leaving a silent phone to guess.
+    const note = (status) =>
+      store.notePushDelivery?.(subscription.endpoint, accountId, status, now).catch(() => undefined);
     try {
       const status = await sendPush(subscription, message, config, options.fetch ?? fetch, now);
-      if (status >= 200 && status < 300) out.sent += 1;
-      else if (status === 404 || status === 410) {
+      if (status >= 200 && status < 300) {
+        out.sent += 1;
+        await note('sent');
+      } else if (status === 404 || status === 410) {
         // The browser dropped the subscription: forget it instead of retrying.
         out.gone += 1;
         await store.deletePushSub(subscription.endpoint, accountId).catch(() => undefined);
-      } else out.failed += 1;
+      } else {
+        out.failed += 1;
+        await note('failed');
+      }
     } catch {
       out.failed += 1;
+      await note('failed');
     }
   }
   return out;
@@ -388,11 +398,15 @@ export async function queueForMorning(store, { closed = [], openVoids = [], test
 
 /**
  * Sends every player one summary of what happened while they slept, then drops
- * the rows. Called on the first sweep after the quiet window ends; a failed send
- * is still dropped, exactly as a settlement push is never retried.
+ * the rows. Called on the first sweep after the quiet window ends.
+ *
+ * A summary that reaches no device at all is kept for exactly one more sweep: a
+ * push service answering 5xx once must not cost a player a whole night of news.
+ * An account with any successful device is never told twice, and a night with no
+ * device left to try is dropped as before.
  */
 export async function flushMorning(store, config, options = {}) {
-  const started = { sent: 0, failed: 0, gone: 0, accounts: 0 };
+  const started = { sent: 0, failed: 0, gone: 0, accounts: 0, retried: 0 };
   if (!config?.publicKey || !config?.privateJwk || !config?.subject) return started;
   let rows = [];
   try {
@@ -455,6 +469,8 @@ export async function flushMorning(store, config, options = {}) {
     perAccount.set(row.accountId, batch);
   }
 
+  // Accounts whose summary reached no device at all, and might reach one later.
+  const retry = new Set();
   for (const [accountId, batch] of perAccount) {
     const tickets = [...batch.tickets.values()].filter(
       (ticket) => !batch.closed.has(String(ticket.betId ?? '')),
@@ -465,9 +481,36 @@ export async function flushMorning(store, config, options = {}) {
     started.failed += result.failed;
     started.gone += result.gone;
     started.accounts += 1;
+    // One device that took it is enough: the player already has the news.
+    if (result.sent === 0 && result.failed > 0) retry.add(accountId);
   }
+
+  // A row is written with `attempts` 0, and this is the only place that raises
+  // it: the second sweep that fails drops the rows instead of looping forever.
+  // A rehearsal's samples are never kept either: it is already a test.
+  const kept = new Set();
+  if (options.tests !== 'only' && typeof store.bumpQueuedPushes === 'function') {
+    const retryIds = tell
+      .filter((row) => !isTestRow(row) && retry.has(row.accountId) && (Number(row.attempts) || 0) < 1)
+      .map((row) => row.id);
+    if (retryIds.length > 0) {
+      try {
+        await store.bumpQueuedPushes(retryIds);
+        for (const id of retryIds) kept.add(id);
+      } catch {
+        /* the rows are cleared below, exactly as before the retry existed */
+      }
+    }
+  }
+  started.retried = new Set(
+    tell.filter((row) => kept.has(row.id)).map((row) => row.accountId),
+  ).size;
+
   await store
-    .clearQueuedPushes?.([...tell.map((row) => row.id), ...dropIds])
+    .clearQueuedPushes?.([
+      ...tell.map((row) => row.id).filter((id) => !kept.has(id)),
+      ...dropIds,
+    ])
     .catch(() => undefined);
   return started;
 }

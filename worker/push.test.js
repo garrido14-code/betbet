@@ -335,7 +335,7 @@ describe('flushMorning', () => {
 
     const result = await flushMorning(store, config, { fetch: fetchImpl, now: 1_700_000_000_000 });
 
-    expect(result).toEqual({ sent: 1, failed: 0, gone: 0, accounts: 1 });
+    expect(result).toEqual({ sent: 1, failed: 0, gone: 0, accounts: 1, retried: 0 });
     expect(cleared).toEqual([[1, 2, 3]]);
     const opened = await decrypt(sent[0].body, side);
     const message = JSON.parse(new TextDecoder().decode(opened.payload));
@@ -376,7 +376,7 @@ describe('flushMorning', () => {
   });
 
   it('does nothing without keys or without anything kept', async () => {
-    const silent = { sent: 0, failed: 0, gone: 0, accounts: 0 };
+    const silent = { sent: 0, failed: 0, gone: 0, accounts: 0, retried: 0 };
     expect(await flushMorning({}, null)).toEqual(silent);
     const store = { async queuedPushes() { return []; } };
     const { config } = await vapidConfig();
@@ -389,12 +389,12 @@ describe('flushMorning', () => {
  * the second must land as a single notification.
  */
 describe('POST /push/test', () => {
-  function send(store, path, { body, token, options } = {}) {
+  function send(store, path, { body, token, options, method = 'POST' } = {}) {
     const headers = { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.11' };
     if (token) headers.authorization = `Bearer ${token}`;
     return handleApi(
       new Request(`https://betbet.test/api${path}`, {
-        method: 'POST',
+        method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
@@ -492,6 +492,141 @@ describe('POST /push/test', () => {
     expect(rehearsal).toMatchObject({ step: 'flush', accounts: 1 });
     const left = await store.queuedPushes(10);
     expect(left.map((row) => [row.accountId, row.kind])).toEqual([[bia.accountId, 'settled']]);
+  });
+
+  it('says back whether the last send arrived, and how many phones there are', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-estado');
+    const bia = await player(store, 'bia-estado');
+    const side = await receiver();
+    await store.savePushSub(
+      ana.accountId,
+      { endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth },
+      Date.now(),
+    );
+    const { config } = await vapidConfig();
+    const options = { push: config, fetch: async () => new Response(null, { status: 201 }) };
+
+    const before = await (await send(store, '/push/status', { token: ana.token, method: 'GET' })).json();
+    expect(before).toEqual({ devices: 1, lastAttemptAt: null, lastStatus: null, failures: 0 });
+
+    await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
+    const flushed = await (
+      await send(store, '/push/test', { token: ana.token, body: { step: 'flush' }, options })
+    ).json();
+    expect(flushed).toMatchObject({ step: 'flush', sent: 1, failed: 0, retried: 0 });
+
+    const after = await (await send(store, '/push/status', { token: ana.token, method: 'GET' })).json();
+    expect(after).toMatchObject({ devices: 1, lastStatus: 'sent', failures: 0 });
+    expect(after.lastAttemptAt).toBeGreaterThan(0);
+
+    // Another player's phone is never counted, and the route needs a session.
+    expect(await (await send(store, '/push/status', { token: bia.token, method: 'GET' })).json()).toEqual({
+      devices: 0,
+      lastAttemptAt: null,
+      lastStatus: null,
+      failures: 0,
+    });
+    expect((await send(store, '/push/status', { method: 'GET' })).status).toBe(401);
+  });
+
+  it('keeps a summary that reached no phone for one more sweep, then lets it go', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-repeticao');
+    const side = await receiver();
+    await store.savePushSub(
+      ana.accountId,
+      { endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth },
+      Date.now(),
+    );
+    const { config } = await vapidConfig();
+    const now = Date.now();
+    await queueForMorning(
+      store,
+      { closed: [{ accountId: ana.accountId, betId: 'b-noite', status: 'won', payout: 5 }] },
+      now,
+    );
+
+    // The push service is down: nothing reached the phone, so the night waits.
+    const down = async () => new Response(null, { status: 503 });
+    const first = await flushMorning(store, config, { fetch: down, now });
+    expect(first).toMatchObject({ sent: 0, failed: 1, retried: 1 });
+    expect((await store.queuedPushes(10)).map((row) => [row.kind, row.attempts])).toEqual([
+      ['settled', 1],
+    ]);
+    expect(await store.pushSubStats(ana.accountId)).toMatchObject({ lastStatus: 'failed', failures: 1 });
+
+    // The next sweep is the retry: the same night, one notification, row gone.
+    const up = async () => new Response(null, { status: 201 });
+    const second = await flushMorning(store, config, { fetch: up, now: now + 60_000 });
+    expect(second).toMatchObject({ sent: 1, failed: 0, retried: 0 });
+    expect(await store.queuedPushes(10)).toEqual([]);
+    expect(await store.pushSubStats(ana.accountId)).toMatchObject({ lastStatus: 'sent', failures: 0 });
+  });
+
+  it('drops the night after a second failed sweep instead of keeping it forever', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-duas-falhas');
+    const side = await receiver();
+    await store.savePushSub(
+      ana.accountId,
+      { endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth },
+      Date.now(),
+    );
+    const { config } = await vapidConfig();
+    await queueForMorning(
+      store,
+      { closed: [{ accountId: ana.accountId, betId: 'b-noite', status: 'lost' }] },
+      Date.now(),
+    );
+    const down = async () => new Response(null, { status: 500 });
+
+    expect(await flushMorning(store, config, { fetch: down, now: Date.now() })).toMatchObject({ retried: 1 });
+    expect(await flushMorning(store, config, { fetch: down, now: Date.now() })).toMatchObject({ retried: 0 });
+    expect(await store.queuedPushes(10)).toEqual([]);
+    expect(await store.pushSubStats(ana.accountId)).toMatchObject({ failures: 2 });
+  });
+
+  it('never repeats a night that reached one of the phones', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-dois-telem');
+    const side = await receiver();
+    for (const endpoint of ['https://push.example/ok', 'https://push.example/down']) {
+      await store.savePushSub(ana.accountId, { endpoint, p256dh: side.p256dh, auth: side.auth }, Date.now());
+    }
+    const { config } = await vapidConfig();
+    await queueForMorning(
+      store,
+      { closed: [{ accountId: ana.accountId, betId: 'b-noite', status: 'won', payout: 9 }] },
+      Date.now(),
+    );
+
+    const fetchImpl = async (url) =>
+      new Response(null, { status: String(url).endsWith('/ok') ? 201 : 503 });
+    const result = await flushMorning(store, config, { fetch: fetchImpl, now: Date.now() });
+    expect(result).toMatchObject({ sent: 1, failed: 1, retried: 0 });
+    expect(await store.queuedPushes(10)).toEqual([]);
+  });
+
+  it('does not keep a rehearsal that failed: a sample is never retried', async () => {
+    const store = memoryStore();
+    const ana = await player(store, 'ana-ensaio-falha');
+    const side = await receiver();
+    await store.savePushSub(
+      ana.accountId,
+      { endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth },
+      Date.now(),
+    );
+    const { config } = await vapidConfig();
+    const down = async () => new Response(null, { status: 503 });
+    const options = { push: config, fetch: down };
+
+    await (await send(store, '/push/test', { token: ana.token, body: { step: 'queue' }, options })).json();
+    const flushed = await (
+      await send(store, '/push/test', { token: ana.token, body: { step: 'flush' }, options })
+    ).json();
+    expect(flushed).toMatchObject({ failed: 1, retried: 0 });
+    expect(await store.queuedPushes(10)).toEqual([]);
   });
 });
 

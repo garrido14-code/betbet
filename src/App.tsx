@@ -46,6 +46,7 @@ import { observeServerNow } from './lib/clock';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
+import { reconcilePush } from './lib/webpush';
 import {
   cashOut,
   cashOutOffer,
@@ -824,6 +825,9 @@ export default function App() {
   useEffect(() => {
     if (syncStarted.current || !account()) return;
     syncStarted.current = true;
+    // A browser that rotated its subscription while the app was closed
+    // still reaches the server here, so the next result is not lost.
+    void reconcilePush().catch(() => undefined);
     void syncNow().then((outcome) => {
       if (outcome.step === 'pull') {
         bankReplaced();

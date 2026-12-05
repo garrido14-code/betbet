@@ -1011,6 +1011,24 @@ async function pushSubscribe(request, store, origin) {
 }
 
 /**
+ * How this account's notifications are doing, as the server saw them: how many
+ * browsers are registered and how the last send ended. Read back on the account
+ * screen, so a phone that stopped answering is visible instead of silent.
+ */
+async function pushStatus(request, store, origin) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+
+  const stats = (await store.pushSubStats?.(account.id)) ?? {
+    devices: 0,
+    lastAttemptAt: null,
+    lastStatus: null,
+    failures: 0,
+  };
+  return respond(200, stats, origin, { 'cache-control': 'no-store' });
+}
+
+/**
  * A rehearsal of the quiet night, for the phone that asks for it: `queue` keeps
  * a few sample notices exactly as a night would and sends nothing, `flush` sends
  * the one summary they add up to. Only the caller's own account is touched, so
@@ -1135,6 +1153,7 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'PUT' && path === '/sync') return push(request, store, origin, options);
   if (method === 'GET' && path === '/settlements') return settlements(request, store, origin, options);
   if (method === 'GET' && path === '/push/key') return respond(200, { key: options.push?.publicKey ?? '' }, origin);
+  if (method === 'GET' && path === '/push/status') return pushStatus(request, store, origin);
   if (method === 'POST' && path === '/push/test') return pushTest(request, store, origin, options);
   if (method === 'POST' && path === '/push') return pushSubscribe(request, store, origin);
   if (method === 'DELETE' && path === '/push') return pushUnsubscribe(request, store, origin);
@@ -1264,7 +1283,17 @@ export function memoryStore() {
       return chat.size;
     },
     async savePushSub(accountId, sub, now) {
-      pushSubs.set(sub.endpoint, { ...sub, accountId, createdAt: now });
+      const row = pushSubs.get(sub.endpoint);
+      pushSubs.set(sub.endpoint, {
+        ...sub,
+        accountId,
+        createdAt: now,
+        // Registering again is not a delivery attempt: what the phone is owed is
+        // the history of sends, which an upsert must not wipe.
+        lastAttemptAt: row?.lastAttemptAt ?? null,
+        lastStatus: row?.lastStatus ?? null,
+        failures: row?.failures ?? 0,
+      });
     },
     async pushSubsFor(accountId) {
       return [...pushSubs.values()]
@@ -1276,14 +1305,47 @@ export function memoryStore() {
       const row = pushSubs.get(endpoint);
       if (row && row.accountId === accountId) pushSubs.delete(endpoint);
     },
+    async notePushDelivery(endpoint, accountId, status, now) {
+      const row = pushSubs.get(endpoint);
+      if (!row || row.accountId !== accountId) return;
+      pushSubs.set(endpoint, {
+        ...row,
+        lastAttemptAt: now,
+        lastStatus: status,
+        failures: status === 'sent' ? 0 : (Number(row.failures) || 0) + 1,
+      });
+    },
+    async pushSubStats(accountId) {
+      const rows = [...pushSubs.values()].filter((row) => row.accountId === accountId);
+      let lastAttemptAt = null;
+      let lastStatus = null;
+      let failures = 0;
+      for (const row of rows) {
+        // The newest attempt is the one the screen talks about; the worst run of
+        // failures says whether a phone has quietly stopped answering.
+        if (row.lastAttemptAt && (lastAttemptAt === null || row.lastAttemptAt > lastAttemptAt)) {
+          lastAttemptAt = row.lastAttemptAt;
+          lastStatus = row.lastStatus ?? null;
+        }
+        failures = Math.max(failures, Number(row.failures) || 0);
+      }
+      return { devices: rows.length, lastAttemptAt, lastStatus, failures };
+    },
     async queuePush(accountId, kind, data, at) {
       pushSeq += 1;
-      pushQueue.set(pushSeq, { id: pushSeq, accountId, kind, data, at });
+      pushQueue.set(pushSeq, { id: pushSeq, accountId, kind, data, at, attempts: 0 });
     },
     async queuedPushes(limit) {
       return [...pushQueue.values()]
         .sort((a, b) => a.at - b.at || a.id - b.id)
-        .slice(0, Math.max(1, Number(limit) || 300));
+        .slice(0, Math.max(1, Number(limit) || 300))
+        .map((row) => ({ ...row, attempts: Number(row.attempts) || 0 }));
+    },
+    async bumpQueuedPushes(ids) {
+      for (const id of ids ?? []) {
+        const row = pushQueue.get(id);
+        if (row) pushQueue.set(id, { ...row, attempts: (Number(row.attempts) || 0) + 1 });
+      }
     },
     async clearQueuedPushes(ids) {
       for (const id of ids ?? []) pushQueue.delete(id);
@@ -1473,9 +1535,9 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
-  'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
-  'CREATE TABLE IF NOT EXISTS push_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS push_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_queue_at ON push_queue (at)',
   'CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, nickname TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (at)',
@@ -1504,6 +1566,16 @@ const LEG_COLUMNS = [
 ];
 
 const SCORE_COLUMNS = ['xp INTEGER NOT NULL DEFAULT 0'];
+
+/** How the last send to a browser went, added after push_subs existed. */
+const SUB_COLUMNS = [
+  'last_attempt_at INTEGER',
+  'last_status TEXT',
+  'failures INTEGER NOT NULL DEFAULT 0',
+];
+
+/** The retries a queued row has spent, added after push_queue existed. */
+const QUEUE_COLUMNS = ['attempts INTEGER NOT NULL DEFAULT 0'];
 
 const PLAYER_COLUMNS =
   'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled';
@@ -1537,6 +1609,18 @@ export function d1Store(db) {
               .run()
               .catch(() => undefined);
           }
+          for (const column of SUB_COLUMNS) {
+            await db
+              .prepare(`ALTER TABLE push_subs ADD COLUMN ${column}`)
+              .run()
+              .catch(() => undefined);
+          }
+          for (const column of QUEUE_COLUMNS) {
+            await db
+              .prepare(`ALTER TABLE push_queue ADD COLUMN ${column}`)
+              .run()
+              .catch(() => undefined);
+          }
           // The old `late` flag became indexed_at + real_kickoff: drop the leftover.
           await db
             .prepare('ALTER TABLE bet_legs DROP COLUMN late')
@@ -1556,6 +1640,10 @@ export function d1Store(db) {
             .all();
           await db.prepare('SELECT indexed_at, placed_at, real_kickoff FROM bet_legs LIMIT 1').all();
           await db.prepare('SELECT xp FROM scored_bets LIMIT 1').all();
+          await db
+            .prepare('SELECT last_attempt_at, last_status, failures FROM push_subs LIMIT 1')
+            .all();
+          await db.prepare('SELECT attempts FROM push_queue LIMIT 1').all();
         })
         .catch((error) => {
           ready = null;
@@ -1746,6 +1834,37 @@ export function d1Store(db) {
         .bind(endpoint, accountId)
         .run();
     },
+    /** What the last send to this browser did, for the account screen. */
+    async notePushDelivery(endpoint, accountId, status, now) {
+      await ensure();
+      await db
+        .prepare(
+          "UPDATE push_subs SET last_attempt_at = ?, last_status = ?, failures = CASE WHEN ? = 'sent' THEN 0 ELSE failures + 1 END WHERE endpoint = ? AND account_id = ?",
+        )
+        .bind(now, status, status, endpoint, accountId)
+        .run();
+    },
+    async pushSubStats(accountId) {
+      await ensure();
+      const totals = await db
+        .prepare(
+          'SELECT COUNT(*) AS devices, MAX(last_attempt_at) AS lastAttemptAt, COALESCE(MAX(failures), 0) AS failures FROM push_subs WHERE account_id = ?',
+        )
+        .bind(accountId)
+        .first();
+      const last = await db
+        .prepare(
+          'SELECT last_status AS status FROM push_subs WHERE account_id = ? AND last_attempt_at IS NOT NULL ORDER BY last_attempt_at DESC LIMIT 1',
+        )
+        .bind(accountId)
+        .first();
+      return {
+        devices: Number(totals?.devices) || 0,
+        lastAttemptAt: Number(totals?.lastAttemptAt) || null,
+        lastStatus: last?.status ?? null,
+        failures: Number(totals?.failures) || 0,
+      };
+    },
     /** News kept for the morning: nothing is sent between 23:30 and 08:00. */
     async queuePush(accountId, kind, data, at) {
       await ensure();
@@ -1757,10 +1876,21 @@ export function d1Store(db) {
     async queuedPushes(limit) {
       await ensure();
       const rows = await db
-        .prepare('SELECT id, account_id AS accountId, kind, data, at FROM push_queue ORDER BY at ASC, id ASC LIMIT ?')
+        .prepare(
+          'SELECT id, account_id AS accountId, kind, data, at, attempts FROM push_queue ORDER BY at ASC, id ASC LIMIT ?',
+        )
         .bind(Math.max(1, Number(limit) || 300))
         .all();
       return rows?.results ?? [];
+    },
+    /** Spends the one extra sweep a summary that reached nobody is allowed. */
+    async bumpQueuedPushes(ids) {
+      const list = (ids ?? []).filter((id) => Number.isFinite(Number(id)));
+      if (list.length === 0) return;
+      await ensure();
+      await db.batch(
+        list.map((id) => db.prepare('UPDATE push_queue SET attempts = attempts + 1 WHERE id = ?').bind(Number(id))),
+      );
     },
     async clearQueuedPushes(ids) {
       const list = (ids ?? []).filter((id) => Number.isFinite(Number(id)));

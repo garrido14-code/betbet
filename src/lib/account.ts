@@ -298,6 +298,20 @@ export function pushSubscribe(subscription: {
   });
 }
 
+/**
+ * How this account's notifications are doing, as the server saw them: how many
+ * browsers are registered and how the last send ended. The browser's own state
+ * cannot answer this, and a stale registration is exactly what loses news.
+ */
+export function pushStatus(): Promise<{
+  devices: number;
+  lastAttemptAt: number | null;
+  lastStatus: 'sent' | 'failed' | 'gone' | null;
+  failures: number;
+}> {
+  return call('/push/status', { headers: { authorization: `Bearer ${token()}` } });
+}
+
 /** Removes this browser from the account's notifications. */
 export function pushUnsubscribe(endpoint: string): Promise<null> {
   return call<null>(`/push?endpoint=${encodeURIComponent(endpoint)}`, {

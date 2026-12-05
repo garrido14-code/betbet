@@ -120,6 +120,18 @@ export interface PushSubscriptionRow {
   auth: string;
 }
 
+/** The outcome of the last send to one browser, as the server keeps it. */
+export type PushDeliveryStatus = 'sent' | 'failed' | 'gone';
+
+/** What the account screen reads back about this account's phones. */
+export interface PushStats {
+  devices: number;
+  lastAttemptAt: number | null;
+  lastStatus: PushDeliveryStatus | null;
+  /** Failed attempts in a row on the worst device: 2 or more means trouble. */
+  failures: number;
+}
+
 export interface PushConfig {
   publicKey: string;
   subject: string;
@@ -234,9 +246,21 @@ export interface SyncStore {
   savePushSub(accountId: string, sub: PushSubscriptionRow, now: number): Promise<void>;
   pushSubsFor(accountId: string): Promise<PushSubscriptionRow[]>;
   deletePushSub(endpoint: string, accountId: string): Promise<void>;
+  /** Records how one send ended, so a silent phone can be seen from the app. */
+  notePushDelivery(
+    endpoint: string,
+    accountId: string,
+    status: PushDeliveryStatus,
+    now: number,
+  ): Promise<void>;
+  pushSubStats(accountId: string): Promise<PushStats>;
   /** News kept for the morning: nothing is pushed between 23:30 and 08:00. */
   queuePush(accountId: string, kind: string, data: string, at: number): Promise<void>;
-  queuedPushes(limit: number): Promise<{ id: number; accountId: string; kind: string; data: string; at: number }[]>;
+  queuedPushes(
+    limit: number,
+  ): Promise<{ id: number; accountId: string; kind: string; data: string; at: number; attempts: number }[]>;
+  /** Spends the one extra sweep a summary that reached nobody is allowed. */
+  bumpQueuedPushes(ids: number[]): Promise<void>;
   clearQueuedPushes(ids: number[]): Promise<void>;
 }
 

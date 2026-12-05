@@ -1,6 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
-import { pushTest, useAccount } from '../lib/account';
-import { disablePush, enablePush, pushState, type PushState } from '../lib/webpush';
+import { pushStatus, pushTest, useAccount } from '../lib/account';
+import { sinceLabel } from '../lib/format';
+import { disablePush, enablePush, pushState, reconcilePush, type PushState } from '../lib/webpush';
+
+/** What the server knows about this account's phones, as one sentence. */
+function deliveryLine(delivery: Awaited<ReturnType<typeof pushStatus>>): string {
+  if (delivery.devices === 0) {
+    return 'Este dispositivo ainda não está registado no servidor: os avisos não chegam.';
+  }
+  const count = `${delivery.devices} dispositivo${delivery.devices > 1 ? 's' : ''} registado${
+    delivery.devices > 1 ? 's' : ''
+  }`;
+  if (delivery.lastAttemptAt === null) return `${count}. Ainda não houve envios.`;
+  if (delivery.lastStatus === 'sent') {
+    return `${count}. Último envio ${sinceLabel(delivery.lastAttemptAt)} · entregue.`;
+  }
+  return `${count}. O último envio ${sinceLabel(delivery.lastAttemptAt)} falhou${
+    delivery.failures > 1 ? ` (${delivery.failures} seguidos)` : ''
+  }.`;
+}
 
 /** Avisos de resultado no telefone, mesmo com o site fechado. */
 export function PushAvisos() {
@@ -10,12 +28,20 @@ export function PushAvisos() {
   const [error, setError] = useState('');
   const [trying, setTrying] = useState<'' | 'queue' | 'flush'>('');
   const [note, setNote] = useState('');
+  const [delivery, setDelivery] = useState<Awaited<ReturnType<typeof pushStatus>> | null>(null);
 
   useEffect(() => {
+    if (!session) return;
     let alive = true;
-    void pushState()
+    // Registering again is what keeps a rotated subscription from going silent.
+    void reconcilePush()
       .then((next) => {
         if (alive) setState(next);
+      })
+      .catch(() => undefined);
+    void pushStatus()
+      .then((next) => {
+        if (alive) setDelivery(next);
       })
       .catch(() => undefined);
     return () => {
@@ -51,8 +77,12 @@ export function PushAvisos() {
         setNote(
           result.sent
             ? `Resumo enviado para ${result.sent} dispositivo${result.sent > 1 ? 's' : ''}. Deve ter chegado uma só notificação.`
-            : 'Nenhum dispositivo recebeu. Confirma que os avisos estão activos neste telemóvel.',
+            : result.failed
+              ? 'O serviço de notificações não aceitou o resumo. Fica guardado para uma nova tentativa no próximo minuto.'
+              : 'Nenhum dispositivo recebeu. Confirma que os avisos estão activos neste telemóvel.',
         );
+        // The attempt above just changed what the server knows.
+        setDelivery(await pushStatus().catch(() => null));
       }
     } catch {
       setNote('Não foi possível completar o teste. Tenta outra vez.');
@@ -101,6 +131,7 @@ export function PushAvisos() {
           {error && <p className="muted">{error}</p>}
           {state === 'on' && (
             <>
+              {delivery && <p className="muted">{deliveryLine(delivery)}</p>}
               <div className="sec">
                 <h2>Experimentar</h2>
                 <span className="line" />

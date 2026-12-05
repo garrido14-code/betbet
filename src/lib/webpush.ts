@@ -41,6 +41,36 @@ export async function pushState(): Promise<PushState> {
   return Notification.permission === 'granted' ? 'on' : 'off';
 }
 
+/** Whether this page already told the server where its subscription is. */
+let reconciled = false;
+
+/**
+ * Tells the server where this browser's subscription is, once per launch.
+ *
+ * A browser can rotate or drop its subscription on its own — iOS does it after
+ * an update, and clearing site data starts over. The server would then keep an
+ * address that no longer answers, and every result would fail in silence, which
+ * looks exactly like a quiet night. Registering is idempotent, so one POST per
+ * launch costs nothing and closes that gap.
+ */
+export async function reconcilePush(): Promise<PushState> {
+  const state = await pushState();
+  if (state !== 'on' || reconciled || !account()) return state;
+  reconciled = true;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    const json = subscription?.toJSON();
+    const p256dh = json?.keys?.p256dh;
+    const auth = json?.keys?.auth;
+    if (!json?.endpoint || !p256dh || !auth) return state;
+    await pushSubscribe({ endpoint: json.endpoint, keys: { p256dh, auth } });
+  } catch {
+    /* offline or signed out: the next launch tries again */
+  }
+  return state;
+}
+
 /**
  * Asks for permission and registers this device. Returns the state it ended in,
  * so the screen can show exactly what happened (refused, blocked, no key).
