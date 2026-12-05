@@ -55,7 +55,7 @@ export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
         <>
           <i className="ticker__dot" />
           <b>BETBET</b>
-          <span>{tickerIdle(view)}</span>
+          <span>{tickerIdle(view, matches.length > 0 && matches.every((m) => m.state === 'post'))}</span>
         </>
       ),
     });

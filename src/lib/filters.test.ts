@@ -136,4 +136,12 @@ describe('tickerIdle', () => {
   it('keeps the loading line while the day is still being fetched', () => {
     expect(tickerIdle('loading')).toBe('a carregar mercados da ESPN…');
   });
+
+  it('says the day is over when every fixture has already been played', () => {
+    expect(tickerIdle('ready', true)).toBe('todos os jogos terminaram');
+  });
+
+  it('does not call a day over while it is still loading', () => {
+    expect(tickerIdle('loading', true)).toBe('a carregar mercados da ESPN…');
+  });
 });
