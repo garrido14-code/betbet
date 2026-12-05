@@ -257,12 +257,6 @@ interface FeedReply {
   leagues?: Record<string, unknown[]>;
   unchanged?: string[];
   missing?: string[];
-  /**
-   * The leagues whose list for the day came whole: ESPN answered them for this
-   * day, or their stored copy is still inside the day's TTL, and the list has
-   * every fixture it has — an empty one is an empty league, not a partial read.
-   */
-  complete?: string[];
   /** The data is older than the feed's TTL; always true when held back. */
   stale?: boolean;
   /** The worker answered from its cache without asking ESPN (write guard). */
@@ -315,90 +309,57 @@ const bySlug = (slug: string) => LEAGUES.find((league) => league.slug === slug);
 let liveAt = 0;
 
 /**
- * What the last whole answers taught the app, per `day|league`.
+ * A day's answer, and whether it is the whole day.
  *
- * A key's presence says that list came whole — ESPN answered it for that day, or
- * its stored copy is still inside the day's TTL — and the set holds the fixtures
- * that answer carried. So the app can tell a fixture the feed dropped from one it
- * never mentioned: a scheduled match missing from a whole list is gone, and
- * waiting for its kick-off to prove that would leave it on screen for hours.
+ * `whole` means every competition the app follows answered for that day, so the
+ * fixtures it carries are the day's list: a scheduled fixture the app still has
+ * and this list does not is one the feed has dropped. A day with a competition
+ * still to answer is not whole, and may not say that about anything.
  */
-export interface FeedTruth {
-  /** `yyyy-mm-dd|league` → the ids that whole list carried (empty for none). */
-  listed: Map<string, Set<string>>;
-}
-
 export interface DayFeed {
   matches: Match[];
-  truth: FeedTruth;
+  whole: boolean;
 }
 
-/** `yyyy-mm-dd` from the feed's `yyyymmdd`. */
-function dashedDay(stamp: string): string {
-  return /^\d{8}$/.test(stamp)
-    ? `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`
-    : stamp;
-}
-
-function truthOf(dayKey: string, whole: Iterable<string>, matches: Match[]): FeedTruth {
-  const listed = new Map<string, Set<string>>();
-  // A league with no fixtures still gets its key: an empty whole list is what
-  // says the fixtures the app still shows from it are gone.
-  for (const slug of whole) listed.set(`${dayKey}|${slug}`, new Set());
-  for (const match of matches) {
-    const ids = listed.get(`${match.day}|${match.league}`);
-    if (ids) ids.add(match.id);
-  }
-  return { listed };
-}
-
-/** Leagues read straight from ESPN, with the ones that actually answered. */
+/** Leagues read straight from ESPN, answering the slugs that actually came back. */
 async function directDay(
   leagues: League[],
   day: string | undefined,
   signal?: AbortSignal,
-): Promise<{ matches: Match[]; done: League[] }> {
+): Promise<{ matches: Match[]; done: Set<string> }> {
   const matches: Match[] = [];
-  const done: League[] = [];
+  const done = new Set<string>();
   for (let i = 0; i < leagues.length; i += 8) {
     const slice = leagues.slice(i, i + 8);
     const settled = await Promise.allSettled(slice.map((league) => fetchLeagueDay(league, day, signal)));
     settled.forEach((result, index) => {
       if (result.status !== 'fulfilled') return;
       matches.push(...result.value);
-      done.push(slice[index]);
+      done.add(slice[index].slug);
     });
   }
   return { matches, done };
 }
 
-/** All leagues for a UTC day (yyyyMMdd), with what the feed answered whole. */
+/** All leagues for a UTC day (yyyyMMdd), and whether the answer is the whole day. */
 export async function fetchDay(day: string, signal?: AbortSignal): Promise<DayFeed> {
   const stamp = day.replace(/-/g, '');
-  const dayKey = dashedDay(stamp);
   // The first request names no leagues: the Worker answers with everything it has
   // cached for the day, which is the whole table once anyone has opened the feed.
   // What is still owed is asked for in chunks it can serve in one invocation.
   const out: Match[] = [];
-  /** Leagues whose list for this day came whole in this pass. */
-  const whole = new Set<string>();
-  const noteWhole = (reply: FeedReply) => {
-    for (const slug of reply.complete ?? []) whole.add(slug);
-  };
   let pending = LEAGUES.map((league) => league.slug);
   try {
     const first = await getFeed({ day: stamp }, signal);
     noteHeldBack(first);
     out.push(...parseFeed(first));
-    noteWhole(first);
     // A league with no fixtures today still arrives as an empty list: what counts
     // as answered is the key being there, not a match coming out of it.
     const answered = new Set(Object.keys(first.leagues ?? {}));
     pending = pending.filter((slug) => !answered.has(slug));
   } catch {
     const { matches, done } = await directDay(LEAGUES, day, signal);
-    for (const league of done) whole.add(league.slug);
-    return { matches, truth: truthOf(dayKey, whole, matches) };
+    return { matches, whole: done.size === LEAGUES.length };
   }
   // A round buys at most `FEED_CHUNK` competitions, because that is all one
   // Worker invocation may fetch, so the table needs as many rounds as it has
@@ -417,7 +378,6 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<DayFe
       break;
     }
     out.push(...parseFeed(reply));
-    noteWhole(reply);
     const got = new Set(Object.keys(reply.leagues ?? {}));
     pending = pending.filter((slug) => !got.has(slug));
     // A round that answered nothing would only ask the same names again, so the
@@ -426,12 +386,11 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<DayFe
   }
   const left = pending.map(bySlug).filter((league): league is League => Boolean(league));
   if (left.length > 0) {
-    // ESPN answering one league directly is that league's list coming whole.
     const { matches, done } = await directDay(left, day, signal);
     out.push(...matches);
-    for (const league of done) whole.add(league.slug);
+    pending = pending.filter((slug) => !done.has(slug));
   }
-  return { matches: out, truth: truthOf(dayKey, whole, out) };
+  return { matches: out, whole: pending.length === 0 };
 }
 
 /**

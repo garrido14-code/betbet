@@ -171,7 +171,7 @@ describe('fetchDay', () => {
   });
 });
 
-describe('what a whole answer teaches the app', () => {
+describe('whether a day came whole', () => {
   const raw = {
     id: '777',
     date: '2026-12-01T20:00:00Z',
@@ -190,54 +190,47 @@ describe('what a whole answer teaches the app', () => {
             team: { displayName: 'Fora', shortDisplayName: 'Fora', abbreviation: 'FOR', id: '2' },
           },
         ],
-        odds: [
-          {
-            moneyline: {
-              home: { close: { odds: -110 } },
-              away: { close: { odds: 300 } },
-              draw: { close: { odds: 240 } },
-            },
-          },
-        ],
+        odds: [{ moneyline: { home: { close: { odds: -110 } }, away: { close: { odds: 300 } } } }],
       },
     ],
   };
 
-  /** The endpoint, answering every league with the same list and naming them whole. */
-  function endpoint(complete: string[] | 'all', events: Record<string, unknown[]> = {}) {
+  /** The endpoint, answering every competition but `skip`; ESPN itself is down. */
+  function endpoint(skip?: string) {
     return async (input: RequestInfo | URL) => {
-      const params = new URL(String(input), 'https://betbet.example').searchParams;
-      const asked = params.get('leagues');
-      const slugs = asked ? asked.split(',') : LEAGUES.map((league) => league.slug);
+      const url = String(input);
+      if (!url.startsWith('/api/feed')) throw new Error('ESPN indisponível');
+      const params = new URL(url, 'https://betbet.example').searchParams;
+      const asked = params.get('leagues')?.split(',').filter(Boolean) ?? LEAGUES.map((l) => l.slug);
+      const answered = asked.filter((slug) => slug !== skip);
       return {
         ok: true,
         json: async () => ({
           day: params.get('day'),
           at: 1,
-          leagues: Object.fromEntries(slugs.map((slug) => [slug, events[slug] ?? []])),
+          leagues: Object.fromEntries(answered.map((slug) => [slug, slug === 'por.1' ? [raw] : []])),
           unchanged: [],
           missing: [],
-          complete: complete === 'all' ? slugs : complete,
         }),
       } as unknown as Response;
     };
   }
 
-  it('names the day and league that came whole, with the ids it carried', async () => {
-    vi.stubGlobal('fetch', endpoint('all', { 'por.1': [raw] }));
+  it('is whole when every competition answered', async () => {
+    vi.stubGlobal('fetch', endpoint());
 
-    const { matches, truth } = await fetchDay('20261201');
+    const { matches, whole } = await fetchDay('20261201');
 
+    expect(whole).toBe(true);
     expect(matches.map((match) => match.id)).toContain('777');
-    expect(truth.listed.get('2026-12-01|por.1')?.has('777')).toBe(true);
   });
 
-  it('keeps out of the truth a league the feed did not name whole', async () => {
-    vi.stubGlobal('fetch', endpoint([], { 'por.1': [raw] }));
+  it('is not whole while a competition still has to answer', async () => {
+    vi.stubGlobal('fetch', endpoint(LEAGUES[0].slug));
 
-    const { truth } = await fetchDay('20261201');
+    const { whole } = await fetchDay('20261201');
 
-    // The list still arrives; it just may not say a missing fixture is gone.
-    expect(truth.listed.size).toBe(0);
+    // The rest arrived; the missing one may be why a fixture is absent.
+    expect(whole).toBe(false);
   });
 });

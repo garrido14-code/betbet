@@ -1,5 +1,4 @@
 import { fetchDay, fetchLive } from './espn';
-import type { FeedTruth } from './espn';
 import { addDays } from './format';
 import type { Match } from './types';
 
@@ -61,19 +60,17 @@ const STALE_KICKOFF_MS = 3 * 60 * 60 * 1000;
  * exists there. The window is the chips' own; an open ticket pins its matches
  * whatever day they are on, and a match in play is kept while it lasts.
  *
- * `truth` is the feed's own answer to that: a league that answered the day whole
- * and did not carry a scheduled fixture is saying it is gone, and the fixture
- * leaves now instead of waiting three hours for its kick-off to pass. Only a
- * whole list may say it — a partial one may simply not have got that far — and
- * only the last whole answer counts, so a fixture the feed later dropped leaves
- * even though an earlier answer had it.
+ * `whole` is the feed's own answer to that: the fixtures each day's whole list
+ * carried. A scheduled fixture of a whole day that the list does not carry is
+ * gone, and it leaves now instead of waiting three hours for its kick-off to
+ * pass. A day still to be filled in is not in the map and may not say it.
  */
 export function pruneMatches(
   matches: MatchMap,
   today: string,
   now = Date.now(),
   pinned: Set<string> = new Set(),
-  truth?: FeedTruth,
+  whole?: Map<string, Set<string>>,
 ): MatchMap {
   const first = addDays(today, -KEEP_BEFORE);
   const last = addDays(today, KEEP_AFTER);
@@ -84,10 +81,8 @@ export function pruneMatches(
       continue;
     }
     if (match.day < first || match.day > last) continue;
-    if (match.state === 'pre' && truth) {
-      const whole = truth.listed.get(`${match.day}|${match.league}`);
-      if (whole && !whole.has(id)) continue;
-    }
+    const listed = match.state === 'pre' ? whole?.get(match.day) : undefined;
+    if (listed && !listed.has(id)) continue;
     if (match.state === 'pre') {
       const kickoff = Date.parse(match.kickoff);
       if (!Number.isFinite(kickoff) || kickoff < now - STALE_KICKOFF_MS) continue;
@@ -105,27 +100,30 @@ export function writeCache(matches: MatchMap) {
   }
 }
 
-/** Loads a window of days (yyyy-mm-dd) with every league, and what came whole. */
+/**
+ * Loads a window of days (yyyy-mm-dd) with every league, and the fixtures each
+ * whole day carried. A day that did not answer with every competition is absent
+ * from the map: its list may be missing fixtures rather than the feed having
+ * dropped them.
+ */
 export async function loadWindow(
   days: string[],
   signal?: AbortSignal,
-): Promise<{ matches: Match[]; truth: FeedTruth }> {
-  const results = await Promise.allSettled(days.map((day) => fetchDay(day.replace(/-/g, ''), signal)));
+): Promise<{ matches: Match[]; whole: Map<string, Set<string>> }> {
+  const results = await Promise.allSettled(
+    days.map(async (day) => ({ day, feed: await fetchDay(day.replace(/-/g, ''), signal) })),
+  );
   const out: Match[] = [];
-  const truth: FeedTruth = { listed: new Map() };
+  const whole = new Map<string, Set<string>>();
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
-    out.push(...r.value.matches);
-    for (const [key, ids] of r.value.truth.listed) {
-      const into = truth.listed.get(key);
-      if (!into) truth.listed.set(key, new Set(ids));
-      else for (const id of ids) into.add(id);
-    }
+    out.push(...r.value.feed.matches);
+    if (r.value.feed.whole) whole.set(r.value.day, new Set(r.value.feed.matches.map((m) => m.id)));
   }
   if (out.length === 0 && results.every((r) => r.status === 'rejected')) {
     throw new Error('feed indisponível');
   }
-  return { matches: out, truth };
+  return { matches: out, whole };
 }
 
 /** Live refresh: today's scoreboards, narrowed to the leagues that play today. */
@@ -133,6 +131,6 @@ export async function refreshToday(signal?: AbortSignal, slugs?: string[]): Prom
   return fetchLive(signal, slugs);
 }
 
-export async function loadSpecificDays(days: string[]): Promise<{ matches: Match[]; truth: FeedTruth }> {
+export async function loadSpecificDays(days: string[]): Promise<{ matches: Match[]; whole: Map<string, Set<string>> }> {
   return loadWindow([...new Set(days)]);
 }

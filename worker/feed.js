@@ -426,10 +426,6 @@ async function mapLimit(items, limit, fn) {
  * its previous entry: an unanswered scoreboard is not an empty one, and losing
  * a match from the feed would make a bet on it vanish. The failures are reported
  * instead of swallowed, so the caller can say how much of its budget landed.
- *
- * `verified` names every league ESPN actually answered, whether the bytes
- * changed or not: that is the list the reply can call whole, and a board that
- * answers the same for hours is exactly the one whose row never moves.
  */
 async function refresh(fetchImpl, leagues, slugs, day, now) {
   const asked = Math.max(1, Number(MAX_PARALLEL) || 1);
@@ -446,20 +442,16 @@ async function refresh(fetchImpl, leagues, slugs, day, now) {
   });
   const next = { ...leagues };
   const updated = {};
-  const verified = [];
   const failed = [];
   for (const result of results) {
     if (result.entry) {
       next[result.slug] = result.entry;
       updated[result.slug] = result.entry;
-      verified.push(result.slug);
-    } else if (result.same) {
-      verified.push(result.slug);
     } else if (result.error) {
       failed.push({ slug: result.slug, error: result.error });
     }
   }
-  return { leagues: next, updated, verified, failed };
+  return { leagues: next, updated, failed };
 }
 
 /**
@@ -685,15 +677,7 @@ export async function handleFeed(request, ctx, deps = {}) {
     // Without a store the endpoint can still answer, just without keeping anything.
     const slugs = asked.slice(0, MAX_FETCHES);
     const { leagues } = await refresh(fetchImpl, {}, slugs, day, now);
-    return reply({
-      day,
-      at: now,
-      leagues: Object.fromEntries(Object.entries(leagues).map(([k, v]) => [k, v.events])),
-      unchanged: [],
-      missing: asked.slice(MAX_FETCHES),
-      complete: day === 'live' ? [] : Object.keys(leagues),
-      stale: false,
-    });
+    return reply({ day, at: now, leagues: Object.fromEntries(Object.entries(leagues).map(([k, v]) => [k, v.events])), unchanged: [], missing: asked.slice(MAX_FETCHES), stale: false });
   }
 
   let stored = { at: 0, leagues: {} };
@@ -729,8 +713,6 @@ export async function handleFeed(request, ctx, deps = {}) {
   let leagues = known;
   let at = stored.at ?? 0;
   let writeError = null;
-  /** The leagues ESPN answered in this invocation. */
-  let verified = [];
   // Only the leagues this call fetched are written, so a concurrent call cannot
   // lose them, and a refused write is reported instead of hiding behind fresh data.
   const persist = (entries) =>
@@ -738,12 +720,7 @@ export async function handleFeed(request, ctx, deps = {}) {
       writeError = String(error?.message ?? error).slice(0, 200);
     });
   if (budget.length > 0 && !throttled) {
-    // A day the app opens names no leagues: that answer is the one that says
-    // which lists came whole, so it waits for its top-up instead of answering
-    // from a copy that is about to change. Everything else — the live board, a
-    // chunk round — keeps the fast answer and refreshes afterwards.
-    const wantedWhole = asked.length === 0 && day !== 'live';
-    if (cold.length === 0 && !wantedWhole) {
+    if (cold.length === 0) {
       // Everything asked for is already here: answer now and top up afterwards,
       // so a warm open stays a single fast request.
       const job = refresh(fetchImpl, known, budget, day, now)
@@ -754,7 +731,6 @@ export async function handleFeed(request, ctx, deps = {}) {
       const fresh = await refresh(fetchImpl, known, budget, day, now);
       leagues = fresh.leagues;
       at = Math.max(at, now);
-      verified = fresh.verified;
       if (Object.keys(fresh.updated).length > 0) await persist(fresh.updated);
     }
   }
@@ -768,24 +744,12 @@ export async function handleFeed(request, ctx, deps = {}) {
     else out[slug] = entry.events;
   }
 
-  // Which lists are the whole day for that competition: ESPN answered it in this
-  // invocation (even with the same bytes) or its stored copy is still inside the
-  // day's TTL. A league held back by the write guard, or one whose fetch failed,
-  // is not named — its list may be old or partial, and the app may not read a
-  // missing fixture as one the feed has dropped.
-  const fresh = new Set(verified);
-  const complete =
-    day === 'live'
-      ? []
-      : names.filter((slug) => fresh.has(slug) || (leagues[slug] && now - leagues[slug].at <= ttl));
-
   return reply({
     day,
     at,
     leagues: out,
     unchanged,
     missing: asked.filter((slug) => !leagues[slug]),
-    complete,
     // `stale` also covers the live board's own TTL (a scoreboard that stopped
     // changing is not old), so `throttled` is the field that says *why*: the
     // guard closed the day and this answer came from the cache.
