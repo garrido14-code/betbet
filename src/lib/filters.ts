@@ -97,3 +97,15 @@ export function dayState(
   if (busy || !loaded) return 'loading';
   return 'empty';
 }
+
+/**
+ * The line the strip scrolls when it has nothing to show.
+ *
+ * It follows the day on screen: a spinner that never ends reads as a feed stuck
+ * loading, when the day may simply have answered with no games — or not at all.
+ */
+export function tickerIdle(view: DayView): string {
+  if (view === 'empty') return 'sem partidas neste dia';
+  if (view === 'failed') return 'sem resposta do feed para este dia';
+  return 'a carregar mercados da ESPN…';
+}

@@ -1037,7 +1037,7 @@ export default function App() {
         </div>
       </header>
 
-      <Ticker matches={all} />
+      <Ticker matches={all} view={dayView} />
 
       <main
         className="main"

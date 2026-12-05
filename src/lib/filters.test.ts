@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn, tickerIdle } from './filters';
 import type { Match } from './types';
 
 const TODAY = '2026-12-05';
@@ -121,5 +121,19 @@ describe('dayState', () => {
   it('shows fixtures over both the skeleton and the failure', () => {
     expect(dayState(TODAY, { day: TODAY, loading: true, failed: false }, true, 3)).toBe('ready');
     expect(dayState(TODAY, { day: TODAY, loading: false, failed: true }, true, 1)).toBe('ready');
+  });
+});
+
+describe('tickerIdle', () => {
+  it('says the day has no games instead of pretending to load', () => {
+    expect(tickerIdle('empty')).toBe('sem partidas neste dia');
+  });
+
+  it('names a feed that did not answer for the day', () => {
+    expect(tickerIdle('failed')).toBe('sem resposta do feed para este dia');
+  });
+
+  it('keeps the loading line while the day is still being fetched', () => {
+    expect(tickerIdle('loading')).toBe('a carregar mercados da ESPN…');
   });
 });

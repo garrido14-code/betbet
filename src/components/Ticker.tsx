@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import { buildMarkets } from '../lib/espn';
 import { oddText } from '../lib/format';
-import type { Match } from '../lib/types';
+import { tickerIdle } from '../lib/filters';import type { DayView } from '../lib/filters';import type { Match } from '../lib/types';
 
-export function Ticker({ matches }: { matches: Match[] }) {
+export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
   const live = matches.filter((m) => m.state === 'in');
   const upcoming = matches
     .filter((m) => m.state === 'pre' && m.raw)
@@ -55,7 +55,7 @@ export function Ticker({ matches }: { matches: Match[] }) {
         <>
           <i className="ticker__dot" />
           <b>BETBET</b>
-          <span>a carregar mercados da ESPN…</span>
+          <span>{tickerIdle(view)}</span>
         </>
       ),
     });
