@@ -14,6 +14,7 @@ import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
+import type { FeedTruth } from './lib/espn';
 import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
@@ -203,6 +204,14 @@ export default function App() {
     [notify],
   );
 
+  /**
+   * The last whole answer of each `day|league`: the fixtures it carried. A list
+   * that came whole and does not carry a scheduled fixture is how the feed says
+   * that fixture is gone. A fixture that arrives afterwards joins its key, so a
+   * top-up is never mistaken for a disappearance — the next whole answer decides.
+   */
+  const truthRef = useRef<FeedTruth>({ listed: new Map() });
+
   /** Matches an open ticket still needs, whatever day they belong to. */
   const pinnedRef = useRef(new Set<string>());
   pinnedRef.current = new Set(
@@ -212,14 +221,26 @@ export default function App() {
   );
 
   /** Merges fresh matches into the feed and persists them; every load path uses it. */
-  const store = useCallback((list: Match[]) => {
+  const store = useCallback((list: Match[], truth?: FeedTruth) => {
     const today = todayLocal();
     for (const match of list) if (match.day === today) todayLeagues.current.add(match.league);
+    if (truth) truthRef.current = truth;
+    for (const match of list) {
+      const ids = truthRef.current.listed.get(`${match.day}|${match.league}`);
+      if (ids) ids.add(match.id);
+    }
     setMatches((prev) => {
-      // The feed never says a fixture is gone and the merge never deletes, so
-      // pruning is what keeps the store and the cache to the days the page can
-      // show — plus anything an open ticket or a match in play still needs.
-      const next = pruneMatches(merge(prev, list), today, Date.now(), pinnedRef.current);
+      // The feed rarely says a fixture is gone and the merge never deletes, so
+      // pruning keeps the store and the cache to the days the page can show —
+      // plus anything an open ticket or a match in play still needs — and takes
+      // out what a whole list has stopped carrying.
+      const next = pruneMatches(
+        merge(prev, list),
+        today,
+        Date.now(),
+        pinnedRef.current,
+        truthRef.current,
+      );
       writeCache(next);
       return next;
     });
@@ -233,9 +254,9 @@ export default function App() {
   const syncFeed = useCallback(
     async (signal?: AbortSignal) => {
       const wanted = [...new Set([todayLocal(), dayRef.current])];
-      const list = await loadWindow(wanted, signal);
+      const { matches: list, truth } = await loadWindow(wanted, signal);
       for (const done of wanted) loadedDays.current.add(done);
-      store(list);
+      store(list, truth);
       setUpdatedAt(Date.now());
       lastSync.current = Date.now();
       setOffline(false);
@@ -247,9 +268,9 @@ export default function App() {
   /** One pass over a single day: what a return to the app has to refresh. */
   const syncDay = useCallback(
     async (target: string) => {
-      const list = await loadWindow([target]);
+      const { matches: list, truth } = await loadWindow([target]);
       loadedDays.current.add(target);
-      store(list);
+      store(list, truth);
       setUpdatedAt(Date.now());
       lastSync.current = Date.now();
       setOffline(false);
@@ -322,10 +343,10 @@ export default function App() {
     setDayLoad({ day, loading: true, failed: false });
     (async () => {
       try {
-        const list = await loadWindow([day], controller.signal);
+        const { matches: list, truth } = await loadWindow([day], controller.signal);
         if (!alive) return;
         loadedDays.current.add(day);
-        store(list);
+        store(list, truth);
         setOffline(false);
         setDayLoad({ day, loading: false, failed: false });
       } catch {
@@ -361,9 +382,9 @@ export default function App() {
     try {
       const base = todayLocal();
       const wanted = [...new Set([base, day])];
-      const list = await loadWindow(wanted);
+      const { matches: list, truth } = await loadWindow(wanted);
       for (const done of wanted) loadedDays.current.add(done);
-      store(list);
+      store(list, truth);
       setUpdatedAt(Date.now());
       setOffline(false);
       noteOddsRefresh(todayLocal());

@@ -1,4 +1,5 @@
 import { fetchDay, fetchLive } from './espn';
+import type { FeedTruth } from './espn';
 import { addDays } from './format';
 import type { Match } from './types';
 
@@ -53,18 +54,26 @@ const STALE_KICKOFF_MS = 3 * 60 * 60 * 1000;
 /**
  * What the app is allowed to keep.
  *
- * `merge` never deletes and the feed never says a fixture is gone, so without a
+ * `merge` never deletes and the feed rarely says a fixture is gone, so without a
  * prune every match ever seen would stay in memory and in the cache for good:
  * days long played, competitions the page cannot reach any more, and a fixture
  * the feed still calls scheduled hours after its kick-off — one that no longer
  * exists there. The window is the chips' own; an open ticket pins its matches
  * whatever day they are on, and a match in play is kept while it lasts.
+ *
+ * `truth` is the feed's own answer to that: a league that answered the day whole
+ * and did not carry a scheduled fixture is saying it is gone, and the fixture
+ * leaves now instead of waiting three hours for its kick-off to pass. Only a
+ * whole list may say it — a partial one may simply not have got that far — and
+ * only the last whole answer counts, so a fixture the feed later dropped leaves
+ * even though an earlier answer had it.
  */
 export function pruneMatches(
   matches: MatchMap,
   today: string,
   now = Date.now(),
   pinned: Set<string> = new Set(),
+  truth?: FeedTruth,
 ): MatchMap {
   const first = addDays(today, -KEEP_BEFORE);
   const last = addDays(today, KEEP_AFTER);
@@ -75,6 +84,10 @@ export function pruneMatches(
       continue;
     }
     if (match.day < first || match.day > last) continue;
+    if (match.state === 'pre' && truth) {
+      const whole = truth.listed.get(`${match.day}|${match.league}`);
+      if (whole && !whole.has(id)) continue;
+    }
     if (match.state === 'pre') {
       const kickoff = Date.parse(match.kickoff);
       if (!Number.isFinite(kickoff) || kickoff < now - STALE_KICKOFF_MS) continue;
@@ -92,15 +105,27 @@ export function writeCache(matches: MatchMap) {
   }
 }
 
-/** Loads a window of days (yyyy-mm-dd) with every league. */
-export async function loadWindow(days: string[], signal?: AbortSignal): Promise<Match[]> {
+/** Loads a window of days (yyyy-mm-dd) with every league, and what came whole. */
+export async function loadWindow(
+  days: string[],
+  signal?: AbortSignal,
+): Promise<{ matches: Match[]; truth: FeedTruth }> {
   const results = await Promise.allSettled(days.map((day) => fetchDay(day.replace(/-/g, ''), signal)));
   const out: Match[] = [];
-  for (const r of results) if (r.status === 'fulfilled') out.push(...r.value);
+  const truth: FeedTruth = { listed: new Map() };
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue;
+    out.push(...r.value.matches);
+    for (const [key, ids] of r.value.truth.listed) {
+      const into = truth.listed.get(key);
+      if (!into) truth.listed.set(key, new Set(ids));
+      else for (const id of ids) into.add(id);
+    }
+  }
   if (out.length === 0 && results.every((r) => r.status === 'rejected')) {
     throw new Error('feed indisponível');
   }
-  return out;
+  return { matches: out, truth };
 }
 
 /** Live refresh: today's scoreboards, narrowed to the leagues that play today. */
@@ -108,6 +133,6 @@ export async function refreshToday(signal?: AbortSignal, slugs?: string[]): Prom
   return fetchLive(signal, slugs);
 }
 
-export async function loadSpecificDays(days: string[]): Promise<Match[]> {
+export async function loadSpecificDays(days: string[]): Promise<{ matches: Match[]; truth: FeedTruth }> {
   return loadWindow([...new Set(days)]);
 }

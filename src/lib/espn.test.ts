@@ -170,3 +170,74 @@ describe('fetchDay', () => {
     expect(espn).toHaveBeenCalled();
   });
 });
+
+describe('what a whole answer teaches the app', () => {
+  const raw = {
+    id: '777',
+    date: '2026-12-01T20:00:00Z',
+    status: { type: { state: 'pre' }, clock: 0, period: 0 },
+    competitions: [
+      {
+        competitors: [
+          {
+            homeAway: 'home',
+            score: '0',
+            team: { displayName: 'Casa', shortDisplayName: 'Casa', abbreviation: 'CAS', id: '1' },
+          },
+          {
+            homeAway: 'away',
+            score: '0',
+            team: { displayName: 'Fora', shortDisplayName: 'Fora', abbreviation: 'FOR', id: '2' },
+          },
+        ],
+        odds: [
+          {
+            moneyline: {
+              home: { close: { odds: -110 } },
+              away: { close: { odds: 300 } },
+              draw: { close: { odds: 240 } },
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  /** The endpoint, answering every league with the same list and naming them whole. */
+  function endpoint(complete: string[] | 'all', events: Record<string, unknown[]> = {}) {
+    return async (input: RequestInfo | URL) => {
+      const params = new URL(String(input), 'https://betbet.example').searchParams;
+      const asked = params.get('leagues');
+      const slugs = asked ? asked.split(',') : LEAGUES.map((league) => league.slug);
+      return {
+        ok: true,
+        json: async () => ({
+          day: params.get('day'),
+          at: 1,
+          leagues: Object.fromEntries(slugs.map((slug) => [slug, events[slug] ?? []])),
+          unchanged: [],
+          missing: [],
+          complete: complete === 'all' ? slugs : complete,
+        }),
+      } as unknown as Response;
+    };
+  }
+
+  it('names the day and league that came whole, with the ids it carried', async () => {
+    vi.stubGlobal('fetch', endpoint('all', { 'por.1': [raw] }));
+
+    const { matches, truth } = await fetchDay('20261201');
+
+    expect(matches.map((match) => match.id)).toContain('777');
+    expect(truth.listed.get('2026-12-01|por.1')?.has('777')).toBe(true);
+  });
+
+  it('keeps out of the truth a league the feed did not name whole', async () => {
+    vi.stubGlobal('fetch', endpoint([], { 'por.1': [raw] }));
+
+    const { truth } = await fetchDay('20261201');
+
+    // The list still arrives; it just may not say a missing fixture is gone.
+    expect(truth.listed.size).toBe(0);
+  });
+});

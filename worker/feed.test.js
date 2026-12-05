@@ -778,6 +778,47 @@ describe('warmFeed', () => {
   });
 });
 
+describe('the answer says which lists came whole', () => {
+  it('names the leagues it answered for the day', async () => {
+    const { ask } = harness();
+
+    const { body } = await ask({ day: DAY, leagues: 'eng.1,esp.1' });
+
+    expect([...body.complete].sort()).toEqual(['eng.1', 'esp.1']);
+  });
+
+  it('leaves out a league whose stored copy is old and whose fetch failed', async () => {
+    const store = memoryStore();
+    await store.write(DAY, { 'eng.1': { at: T0 - 2 * 60 * 60 * 1000, events: [] } });
+    const { ask } = harness({ store, fail: true });
+
+    const { body } = await ask({ day: DAY, leagues: 'eng.1' });
+
+    // The old list still answers — but it cannot say a fixture is gone.
+    expect(body.leagues['eng.1']).toEqual([]);
+    expect(body.complete).toEqual([]);
+  });
+
+  it('counts a board that answered the same, which is the one whose row never moves', async () => {
+    const { ask } = harness();
+    await ask({ day: DAY, leagues: 'eng.1' });
+
+    // A day the app opens names no leagues: it waits for the top-up, and a board
+    // that answered the same bytes is still a board that answered whole.
+    const { body } = await ask({ day: DAY }, T0 + 11 * 60 * 1000);
+
+    expect(body.complete).toEqual(['eng.1']);
+  });
+
+  it('never names a league whole on the live board', async () => {
+    const { ask } = harness();
+
+    const { body } = await ask({ day: 'live', leagues: 'eng.1' });
+
+    expect(body.complete).toEqual([]);
+  });
+});
+
 describe('handleFeed', () => {
   it('rejects a day it cannot key a cache on', async () => {
     const { ask } = harness();
