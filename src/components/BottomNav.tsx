@@ -1,8 +1,6 @@
 import type { Tab } from '../lib/tabs';
 import { IconBall, IconChat, IconLive, IconSlip, IconTrophy, IconUser } from './Icons';
 
-export type { Tab };
-
 const ITEMS: Array<{ id: Tab; label: string; Icon: typeof IconBall }> = [
   { id: 'jogos', label: 'Jogos', Icon: IconBall },
   { id: 'vivo', label: 'Ao vivo', Icon: IconLive },

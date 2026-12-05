@@ -237,9 +237,8 @@ img {
   animation-play-state: paused;
 }
 
-/* No day to scroll: the bar keeps its height and its rule, nothing moves. */
+/* No day to scroll: the bar keeps its height, with nothing running behind it. */
 .ticker--gap .ticker__track {
-  visibility: hidden;
   animation: none;
 }
 

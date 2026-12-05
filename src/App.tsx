@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Account } from './components/Account';
 import { BetSlip, type SlipItem } from './components/BetSlip';
 import { BottomNav } from './components/BottomNav';
-import { stripMode, type Tab } from './lib/tabs';
+import { showsStrip, type Tab } from './lib/tabs';
 import { ConfirmOdds } from './components/ConfirmOdds';
 import { IconBell, IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
@@ -1042,7 +1042,7 @@ export default function App() {
         </div>
       </header>
 
-      {stripMode(tab) === 'strip' ? (
+      {showsStrip(tab) ? (
         <Ticker matches={tickerMatches} view={dayView} />
       ) : (
         <TickerGap />

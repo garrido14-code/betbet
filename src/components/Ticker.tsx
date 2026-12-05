@@ -90,11 +90,8 @@ export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
 }
 
 /**
- * The bar without its content.
- *
- * The strip only exists on the games page; the other tabs get this same bar,
- * held empty, so the content below starts at the same height and nothing jumps
- * when the player changes tab.
+ * The bar without its content: it keeps the strip's height on the tabs where
+ * there is no day to scroll, so the content below does not jump between tabs.
  */
 export function TickerGap() {
   return (
