@@ -110,8 +110,21 @@ export async function loadWindow(
   days: string[],
   signal?: AbortSignal,
 ): Promise<{ matches: Match[]; whole: Map<string, Set<string>> }> {
+  // If the feed has to be read from ESPN directly, the leagues that had a
+  // fixture on that day a moment ago are the ones worth the request.
+  const cached = readCache();
+  const prefer = (day: string) =>
+    cached
+      ? [
+          ...new Set(
+            Object.values(cached.matches)
+              .filter((match) => match.day === day)
+              .map((match) => match.league),
+          ),
+        ]
+      : [];
   const results = await Promise.allSettled(
-    days.map(async (day) => ({ day, feed: await fetchDay(day.replace(/-/g, ''), signal) })),
+    days.map(async (day) => ({ day, feed: await fetchDay(day.replace(/-/g, ''), signal, prefer(day)) })),
   );
   const out: Match[] = [];
   const whole = new Map<string, Set<string>>();

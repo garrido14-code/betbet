@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Match } from './types';
-import { LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay } from './espn';
+import { DIRECT_LIMIT, LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay } from './espn';
 import { observeServerNow, resetClock } from './clock';
 
 /**
@@ -153,7 +153,7 @@ describe('fetchDay', () => {
     expect(feed.calls.every((url) => url.startsWith('/api/feed'))).toBe(true);
   });
 
-  it('stops asking when a round answers nothing, instead of asking the same names again', async () => {
+  it('stops asking when a round answers nothing, and does not become the feed', async () => {
     const feed = endpoint(20, { stalls: true });
     const espn = vi.fn(async () => {
       throw new Error('ESPN indisponível');
@@ -162,12 +162,35 @@ describe('fetchDay', () => {
       String(input).startsWith('/api/feed') ? feed.impl(input) : espn(),
     );
 
-    await fetchDay('20261201');
+    const { whole } = await fetchDay('20261201');
 
     // The uncached first request, then a single round that made no progress.
     expect(feed.calls).toHaveLength(2);
-    // The rest was tried directly, which is the last resort and not a crash.
-    expect(espn).toHaveBeenCalled();
+    // The leftover is left for the endpoint's next pass, not read from ESPN here.
+    expect(espn).not.toHaveBeenCalled();
+    // And an unfinished day may not say anything about a missing fixture.
+    expect(whole).toBe(false);
+  });
+
+  it('reads only a handful of scoreboards when the endpoint is down', async () => {
+    const feed = endpoint(20, { stalls: true });
+    const espn = vi.fn(
+      async (_input: RequestInfo | URL) => ({ ok: false, status: 500 }) as unknown as Response,
+    );
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      if (String(input).startsWith('/api/feed')) return Promise.reject(new Error('feed 503'));
+      return espn(input);
+    });
+
+    const prefer = ['por.1', 'esp.1'];
+    const { whole } = await fetchDay('20261201', undefined, prefer);
+
+    expect(whole).toBe(false);
+    const asked = espn.mock.calls.length + feed.calls.length;
+    expect(asked).toBeLessThanOrEqual(DIRECT_LIMIT + 1);
+    // The leagues with a fixture that day go first.
+    expect(String(espn.mock.calls[0][0])).toContain('/por.1/scoreboard');
+    expect(String(espn.mock.calls[1][0])).toContain('/esp.1/scoreboard');
   });
 });
 

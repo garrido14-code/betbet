@@ -245,12 +245,22 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
  * The Worker keeps one cached entry per day for every competition, so the phone
  * asks it once instead of asking ESPN 220 times. The payload is ESPN's own event
  * cut down to what `parseEvent` reads; a warm cache answers the whole day in a
- * single request. Anything the endpoint cannot answer falls back to ESPN directly,
- * so a feed that breaks never leaves the app without matches.
+ * single request. When the endpoint itself is down a few scoreboards are read
+ * from ESPN so the screen is not empty, but the phone never replaces the feed:
+ * what the endpoint cannot answer is left for its next pass, and the day is not
+ * whole, so nothing already on screen is dropped from it.
  */
 const FEED = '/api/feed';
 /** Leagues a follow-up request may name; one Worker invocation fetches this many. */
 const FEED_CHUNK = 20;
+/**
+ * Scoreboards a phone may read straight from ESPN when the endpoint is down.
+ *
+ * One invocation's worth, not the table: a cold or throttled Worker used to send
+ * the leftover two hundred to ESPN from every phone that opened the day, which is
+ * the traffic this endpoint exists to spare.
+ */
+export const DIRECT_LIMIT = 20;
 
 interface FeedReply {
   at?: number;
@@ -303,7 +313,15 @@ function parseFeed(reply: FeedReply): Match[] {
   return out;
 }
 
-const bySlug = (slug: string) => LEAGUES.find((league) => league.slug === slug);
+/**
+ * Leagues in the order a fallback should ask them: those that had a fixture on
+ * that day first, the rest in the table's own order. Without a hint the table's
+ * order is the best guess there is.
+ */
+function fallbackOrder(prefer: string[]): League[] {
+  const rank = new Map(prefer.map((slug, index) => [slug, index]));
+  return [...LEAGUES].sort((a, b) => (rank.get(a.slug) ?? 1e9) - (rank.get(b.slug) ?? 1e9));
+}
 
 /** The moment the live feed last answered, so a poll can ask only for changes. */
 let liveAt = 0;
@@ -341,8 +359,15 @@ async function directDay(
   return { matches, done };
 }
 
-/** All leagues for a UTC day (yyyyMMdd), and whether the answer is the whole day. */
-export async function fetchDay(day: string, signal?: AbortSignal): Promise<DayFeed> {
+/**
+ * All leagues for a UTC day (yyyyMMdd), and whether the answer is the whole day.
+ * `prefer` names the leagues worth reading first if ESPN has to be asked directly.
+ */
+export async function fetchDay(
+  day: string,
+  signal?: AbortSignal,
+  prefer: string[] = [],
+): Promise<DayFeed> {
   const stamp = day.replace(/-/g, '');
   // The first request names no leagues: the Worker answers with everything it has
   // cached for the day, which is the whole table once anyone has opened the feed.
@@ -358,8 +383,12 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<DayFe
     const answered = new Set(Object.keys(first.leagues ?? {}));
     pending = pending.filter((slug) => !answered.has(slug));
   } catch {
-    const { matches, done } = await directDay(LEAGUES, day, signal);
-    return { matches, whole: done.size === LEAGUES.length };
+    // The endpoint is down. Read the handful of scoreboards most likely to have
+    // something, so the screen is not empty — and never the whole table: with
+    // the feed unreachable the phone cannot know what the day holds, so the day
+    // is not whole and nothing is dropped from it.
+    const { matches } = await directDay(fallbackOrder(prefer).slice(0, DIRECT_LIMIT), day, signal);
+    return { matches, whole: false };
   }
   // A round buys at most `FEED_CHUNK` competitions, because that is all one
   // Worker invocation may fetch, so the table needs as many rounds as it has
@@ -384,12 +413,9 @@ export async function fetchDay(day: string, signal?: AbortSignal): Promise<DayFe
     // rest goes to ESPN below instead of looping until the rounds run out.
     if (pending.length === before) break;
   }
-  const left = pending.map(bySlug).filter((league): league is League => Boolean(league));
-  if (left.length > 0) {
-    const { matches, done } = await directDay(left, day, signal);
-    out.push(...matches);
-    pending = pending.filter((slug) => !done.has(slug));
-  }
+  // Whatever the endpoint could not answer is left for its next pass, and the
+  // day stays incomplete: the phone does not become the feed, and an unfinished
+  // day may not say a fixture is gone.
   return { matches: out, whole: pending.length === 0 };
 }
 
