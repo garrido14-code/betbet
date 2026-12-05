@@ -237,6 +237,12 @@ img {
   animation-play-state: paused;
 }
 
+/* No day to scroll: the bar keeps its height and its rule, nothing moves. */
+.ticker--gap .ticker__track {
+  visibility: hidden;
+  animation: none;
+}
+
 /* A line standing in for the day is read, not chased: one item, centred. */
 .ticker--still .ticker__track {
   width: auto;

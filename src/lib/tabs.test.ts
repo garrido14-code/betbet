@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { TABS, showsStrip } from './tabs';
+import { TABS, stripMode } from './tabs';
 
-describe('showsStrip', () => {
-  it('shows the strip on the games page, whose list it scrolls', () => {
-    expect(showsStrip('jogos')).toBe(true);
+describe('stripMode', () => {
+  it('fills the bar on the games page, whose list it scrolls', () => {
+    expect(stripMode('jogos')).toBe('strip');
   });
 
-  it('keeps it off every other tab, where no day is on screen', () => {
-    expect(TABS.filter((tab) => tab !== 'jogos').filter(showsStrip)).toEqual([]);
+  it('holds the bar empty on every other tab, so the content does not jump', () => {
+    for (const tab of TABS.filter((name) => name !== 'jogos')) {
+      expect(stripMode(tab)).toBe('gap');
+    }
   });
 
   it('knows every tab of the app', () => {

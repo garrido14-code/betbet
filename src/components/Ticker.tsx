@@ -88,3 +88,20 @@ export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
     </div>
   );
 }
+
+/**
+ * The bar without its content.
+ *
+ * The strip only exists on the games page; the other tabs get this same bar,
+ * held empty, so the content below starts at the same height and nothing jumps
+ * when the player changes tab.
+ */
+export function TickerGap() {
+  return (
+    <div className="ticker ticker--gap" aria-hidden="true">
+      <div className="ticker__track">
+        <span className="ticker__item">&nbsp;</span>
+      </div>
+    </div>
+  );
+}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Account } from './components/Account';
 import { BetSlip, type SlipItem } from './components/BetSlip';
 import { BottomNav } from './components/BottomNav';
-import { showsStrip, type Tab } from './lib/tabs';
+import { stripMode, type Tab } from './lib/tabs';
 import { ConfirmOdds } from './components/ConfirmOdds';
 import { IconBell, IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
@@ -11,7 +11,7 @@ import { NoticesSheet } from './components/NoticesSheet';
 import { Ranking } from './components/Ranking';
 import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
-import { Ticker } from './components/Ticker';
+import { Ticker, TickerGap } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
@@ -1042,7 +1042,11 @@ export default function App() {
         </div>
       </header>
 
-      {showsStrip(tab) && <Ticker matches={tickerMatches} view={dayView} />}
+      {stripMode(tab) === 'strip' ? (
+        <Ticker matches={tickerMatches} view={dayView} />
+      ) : (
+        <TickerGap />
+      )}
 
       <main
         className="main"

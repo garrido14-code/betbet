@@ -12,7 +12,15 @@ export type Tab = 'jogos' | 'vivo' | 'bilhete' | 'ranking' | 'sala' | 'conta';
 
 export const TABS: Tab[] = ['jogos', 'vivo', 'bilhete', 'ranking', 'sala', 'conta'];
 
-/** Whether the strip belongs on that tab. */
-export function showsStrip(tab: Tab): boolean {
-  return tab === 'jogos';
+/**
+ * How the bar under the header appears on a tab.
+ *
+ * `strip` scrolls the day's fixtures. The other tabs get `gap`: the same bar,
+ * held empty, so the content below starts at the same height whichever tab is
+ * open and nothing jumps when the player changes tab.
+ */
+export type StripMode = 'strip' | 'gap';
+
+export function stripMode(tab: Tab): StripMode {
+  return tab === 'jogos' ? 'strip' : 'gap';
 }
