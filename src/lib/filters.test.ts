@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest';
+import { fixturesOn, leagueFor, leaguesOn, liveOn } from './filters';
+import type { Match } from './types';
+
+const TODAY = '2026-12-05';
+const TOMORROW = '2026-12-06';
+
+function match(over: Partial<Match> = {}): Match {
+  return {
+    id: 'm1',
+    league: 'por.1',
+    leagueName: 'Liga Portugal',
+    leagueAbbr: 'POR',
+    kickoff: '2026-12-05T20:00:00Z',
+    day: TODAY,
+    state: 'pre',
+    minute: 0,
+    clockText: '',
+    detail: '',
+    home: { name: 'A', short: 'A', abbr: 'A', logo: null, score: null, form: null, id: 'a' },
+    away: { name: 'B', short: 'B', abbr: 'B', logo: null, score: null, form: null, id: 'b' },
+    venue: null,
+    raw: null,
+    ...over,
+  };
+}
+
+describe('fixturesOn', () => {
+  it('keeps only the fixtures of the day on screen', () => {
+    const list = [match(), match({ id: 'm2', day: TOMORROW })];
+    expect(fixturesOn(list, TODAY).map((m) => m.id)).toEqual(['m1']);
+  });
+
+  it('shows nothing while the day is unknown', () => {
+    expect(fixturesOn([match()], '')).toEqual([]);
+  });
+});
+
+describe('leaguesOn', () => {
+  it('lists only the competitions playing that day, in chip order', () => {
+    const list = [match({ league: 'eng.1' }), match({ id: 'm2', league: 'por.1' })];
+    expect(leaguesOn(list).map((l) => l.slug)).toEqual(['por.1', 'eng.1']);
+  });
+
+  it('ignores a competition the chips cannot name', () => {
+    expect(leaguesOn([match({ league: 'x.y' })])).toEqual([]);
+  });
+});
+
+describe('leagueFor', () => {
+  it('keeps a league that plays the day', () => {
+    expect(leagueFor('eng.1', [match({ league: 'eng.1' })])).toBe('eng.1');
+  });
+
+  it('drops a league chosen on another day', () => {
+    expect(leagueFor('eng.1', [match({ league: 'por.1' })])).toBeNull();
+  });
+
+  it('keeps the choice while the day is still arriving', () => {
+    expect(leagueFor('eng.1', [], true)).toBe('eng.1');
+    expect(leagueFor('eng.1', [], false)).toBeNull();
+  });
+
+  it('has no filter when nothing is chosen', () => {
+    expect(leagueFor(null, [match({ league: 'eng.1' })])).toBeNull();
+  });
+});
+
+describe('liveOn', () => {
+  const live = [
+    match({ id: 'now', state: 'in', day: TODAY }),
+    match({ id: 'overnight', state: 'in', day: '2026-12-04' }),
+    match({ id: 'later', state: 'in', day: TOMORROW }),
+    match({ id: 'esp', state: 'in', day: TODAY, league: 'esp.1' }),
+  ];
+
+  it('shows the live games of the day on screen only', () => {
+    expect(liveOn(live, TOMORROW, TODAY, null).map((m) => m.id)).toEqual(['later']);
+  });
+
+  it('keeps a match still running after midnight on today', () => {
+    expect(liveOn(live, TODAY, TODAY, null).map((m) => m.id)).toEqual(['now', 'overnight', 'esp']);
+  });
+
+  it('only shows an overnight game on its own day once today has moved on', () => {
+    expect(liveOn(live, '2026-12-04', TODAY, null).map((m) => m.id)).toEqual(['overnight']);
+  });
+
+  it('applies the league to the live strip too', () => {
+    expect(liveOn(live, TODAY, TODAY, 'esp.1').map((m) => m.id)).toEqual(['esp']);
+  });
+});

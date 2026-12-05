@@ -14,6 +14,7 @@ import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
+import { fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -109,6 +110,11 @@ export default function App() {
   const [updatedAt, setUpdatedAt] = useState(0);
   const [tab, setTab] = useState<Tab>('jogos');
   const [day, setDay] = useState(() => todayLocal());
+  /** Today as a value, re-read every minute so the chips survive midnight. */
+  const [today, setToday] = useState(() => todayLocal());
+  /** The day on screen is fetched, not empty: the empty state must not lie. */
+  const [dayLoad, setDayLoad] = useState({ day: '', loading: false, failed: false });
+  const [dayTry, setDayTry] = useState(0);
   /** The day on screen, for callbacks that must keep a stable identity. */
   const dayRef = useRef(day);
   dayRef.current = day;
@@ -292,11 +298,13 @@ export default function App() {
     };
   }, [syncDay]);
 
-  // A day the player opens is fetched then, once per session.
+  // A day the player opens is fetched then, once per session; a day that never
+  // answered can be asked again.
   useEffect(() => {
     if (loadedDays.current.has(day)) return;
     let alive = true;
     const controller = new AbortController();
+    setDayLoad({ day, loading: true, failed: false });
     (async () => {
       try {
         const list = await loadWindow([day], controller.signal);
@@ -304,15 +312,31 @@ export default function App() {
         loadedDays.current.add(day);
         store(list);
         setOffline(false);
+        setDayLoad({ day, loading: false, failed: false });
       } catch {
-        if (alive) setOffline(true);
+        if (alive) {
+          setOffline(true);
+          setDayLoad({ day, loading: false, failed: true });
+        }
       }
     })();
     return () => {
       alive = false;
       controller.abort();
     };
-  }, [day, store]);
+  }, [day, store, dayTry]);
+
+  // Midnight moves the chips even when nothing else re-renders the page.
+  useEffect(() => {
+    const id = window.setInterval(() => setToday(todayLocal()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  /** A day that did not answer is not a day without games: ask again. */
+  const retryDay = useCallback(() => {
+    loadedDays.current.delete(day);
+    setDayTry((n) => n + 1);
+  }, [day]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -445,20 +469,26 @@ export default function App() {
 
   // Fixtures ESPN does not price cannot be bet on: they stay out of the list.
   const all = useMemo(() => sortMatches(Object.values(matches).filter(hasMarket)), [matches]);
-  const today = todayLocal();
   const rescueLeft = progress.lastRescue !== today;
   const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);
   const live = useMemo(() => all.filter((m) => m.state === 'in'), [all]);
-  const dayMatches = useMemo(() => all.filter((m) => m.day === day), [all, day]);
+  // A fetch that was abandoned (the player tapped another day) must not leave
+  // this day stuck on a skeleton after it has already loaded.
+  const dayLoading = dayLoad.day === day && dayLoad.loading && !loadedDays.current.has(day);
+  const dayFailed = dayLoad.day === day && dayLoad.failed;
+  // The render right after a tap still sees yesterday's load state; the day is
+  // pending until its fixtures are in, so the screen never flashes "Sem jogos".
+  const dayPending = dayLoading || !loadedDays.current.has(day);
+  const dayFixtures = useMemo(() => fixturesOn(all, day), [all, day]);
+  // A league picked on another day is not a filter, it is a blank screen: the
+  // choice only stands while that league plays the day on screen, and it waits
+  // for a day that has not answered yet instead of being dropped by it.
+  const leagueFilter = leagueFor(league, dayFixtures, dayPending);
   const visible = useMemo(
-    () => dayMatches.filter((m) => !league || m.league === league),
-    [dayMatches, league],
+    () => (leagueFilter ? dayFixtures.filter((m) => m.league === leagueFilter) : dayFixtures),
+    [dayFixtures, leagueFilter],
   );
-
-  const activeLeagues = useMemo(() => {
-    const set = new Set(dayMatches.map((m) => m.league));
-    return LEAGUES.filter((l) => set.has(l.slug));
-  }, [dayMatches]);
+  const activeLeagues = useMemo(() => leaguesOn(dayFixtures), [dayFixtures]);
 
   const groups = useMemo(() => {
     const map = new Map<string, { name: string; matches: Match[] }>();
@@ -471,10 +501,17 @@ export default function App() {
     return [...map.values()];
   }, [visible]);
 
+  // The live strip is part of the page, so the date filters it too; a match
+  // still running from before midnight stays on today's list.
   const liveVisible = useMemo(
-    () => live.filter((m) => !league || m.league === league),
-    [live, league],
+    () => liveOn(live, day, today, leagueFilter),
+    [live, day, today, leagueFilter],
   );
+
+  // Keep the stored choice honest, so the chips and the toggle agree with it.
+  useEffect(() => {
+    if (league && leagueFilter === null) setLeague(null);
+  }, [league, leagueFilter]);
 
   const inPlay = useMemo(
     () => wallet.bets.filter((b) => b.status === 'pending').reduce((sum, b) => sum + b.stake, 0),
@@ -1070,7 +1107,7 @@ export default function App() {
               <div className="leagues">
                 <button
                   type="button"
-                  className={`lg-chip ${league === null ? 'on' : ''}`}
+                  className={`lg-chip ${leagueFilter === null ? 'on' : ''}`}
                   onClick={() => setLeague(null)}
                 >
                   TODAS
@@ -1079,8 +1116,8 @@ export default function App() {
                   <button
                     type="button"
                     key={l.slug}
-                    className={`lg-chip ${league === l.slug ? 'on' : ''}`}
-                    onClick={() => setLeague(league === l.slug ? null : l.slug)}
+                    className={`lg-chip ${leagueFilter === l.slug ? 'on' : ''}`}
+                    onClick={() => setLeague(leagueFilter === l.slug ? null : l.slug)}
                     title={l.name}
                   >
                     {l.name.length > 20 ? `${l.name.slice(0, 19)}…` : l.name}
@@ -1100,7 +1137,7 @@ export default function App() {
               </>
             )}
 
-            {loading && visible.length === 0 && (
+            {(loading || (dayPending && !dayFailed)) && visible.length === 0 && (
               <div className="list" style={{ marginTop: 16 }}>
                 <div className="sk" />
                 <div className="sk" />
@@ -1108,11 +1145,22 @@ export default function App() {
               </div>
             )}
 
-            {!loading && groups.length === 0 && liveVisible.length === 0 && (
+            {!loading && !dayPending && !dayFailed && groups.length === 0 && liveVisible.length === 0 && (
               <div className="empty" style={{ marginTop: 16 }}>
                 <IconInfo />
                 <h3>Sem jogos</h3>
-                <p>Não há partidas com mercado neste dia. Experimenta outro dia ou outra liga.</p>
+                <p>Não há partidas com mercado neste dia. Experimenta outro dia.</p>
+              </div>
+            )}
+
+            {dayFailed && visible.length === 0 && (
+              <div className="empty" style={{ marginTop: 16 }}>
+                <IconInfo />
+                <h3>Não deu para carregar</h3>
+                <p>O feed não respondeu para este dia. Tenta outra vez.</p>
+                <button type="button" className="cta" style={{ marginTop: 12 }} onClick={retryDay}>
+                  Tentar de novo
+                </button>
               </div>
             )}
 
