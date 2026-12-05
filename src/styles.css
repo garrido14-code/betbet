@@ -2845,3 +2845,117 @@ textarea.backup-box::placeholder {
 .confirm__body b {
   color: #e9f1f7;
 }
+
+/* --------------------------------------------------------------- notices */
+.top__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bell {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(160deg, rgba(20, 29, 39, 0.95), rgba(10, 15, 21, 0.95));
+  border: 1px solid var(--line-2);
+  color: #c9d6e2;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.bell__n {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--ember);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  display: grid;
+  place-items: center;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+
+.notice:last-child {
+  border-bottom: 0;
+}
+
+.notice__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--lime);
+  box-shadow: 0 0 8px rgba(201, 251, 75, 0.6);
+}
+
+.notice__dot.void {
+  background: #f0b15e;
+  box-shadow: 0 0 8px rgba(240, 177, 94, 0.55);
+}
+
+.notice__dot.reprice {
+  background: #b3a8ff;
+  box-shadow: 0 0 8px rgba(179, 168, 255, 0.55);
+}
+
+.notice__main {
+  flex: 1;
+  min-width: 0;
+  display: block;
+}
+
+.notice__t {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e3ecf2;
+}
+
+.notice__s {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+  color: #7d8a97;
+}
+
+.notice__when {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5f6d7a;
+}
+
+.notice__go {
+  margin-top: 1px;
+  font-size: 18px;
+  line-height: 1;
+  color: #5f6d7a;
+}

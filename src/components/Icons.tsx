@@ -89,3 +89,10 @@ export const IconTicket = (props: P) => (
     <path d="M9.5 8v8" strokeDasharray="1.5 2" />
   </svg>
 );
+
+export const IconBell = (props: P) => (
+  <svg {...base(props)} width={17} height={17}>
+    <path d="M6.5 9a5.5 5.5 0 0 1 11 0c0 3.7 1.4 5 1.9 5.5H4.6C5.1 14 6.5 12.7 6.5 9Z" />
+    <path d="M10 18a2.2 2.2 0 0 0 4 0" />
+  </svg>
+);

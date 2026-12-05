@@ -3,9 +3,10 @@ import { Account } from './components/Account';
 import { BetSlip, type SlipItem } from './components/BetSlip';
 import { BottomNav, type Tab } from './components/BottomNav';
 import { ConfirmOdds } from './components/ConfirmOdds';
-import { IconInfo, IconLive, IconSlip } from './components/Icons';
+import { IconBell, IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
 import { MatchSheet } from './components/MatchSheet';
+import { NoticesSheet } from './components/NoticesSheet';
 import { Ranking } from './components/Ranking';
 import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
@@ -27,6 +28,7 @@ import {
 } from './lib/feed';
 import { buzz, copyText, shareText, systemNotify } from './lib/native';
 import { betIdFrom } from './lib/deeplink';
+import { markNoticesRead, resetNotices, syncNotices, useNotices } from './lib/notices';
 import { createIdleSweep, sweepSize } from './lib/poll';
 import {
   RESCUE_POINTS,
@@ -94,6 +96,8 @@ const SETTLE_POLL_MS = 65 * 1000;
 export default function App() {
   const wallet = useWallet();
   const progress = useProgress();
+  const noticeLog = useNotices();
+  const unreadNotices = noticeLog.items.filter((notice) => !notice.read).length;
   // Everything settled since the summary was last closed stays unread.
   const [awayRead, setAwayRead] = useState(awayReadAt);
   const away = useMemo(() => awaySummary(wallet.bets, awayRead), [wallet.bets, awayRead]);
@@ -123,6 +127,9 @@ export default function App() {
   const [multiStake, setMultiStake] = useState('20');
   const [openId, setOpenId] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  /** The ticket the notice box opened, so Conta can scroll straight to it. */
+  const [noticeBet, setNoticeBet] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [checking, setChecking] = useState(false);
   /** When the referee last looked for results, from the public heartbeat. */
@@ -851,6 +858,13 @@ export default function App() {
     pushSoon();
   }, [wallet.bets, wallet.balance]);
 
+  // The box is reconciled from the wallet, so a result this phone learned from
+  // a pull, a server verdict or a backup lands here too — not only the ones a
+  // notification managed to deliver.
+  useEffect(() => {
+    syncNotices(wallet.bets);
+  }, [wallet.bets]);
+
   // Leaving the app must not lose a push that is still waiting out its delay.
   useEffect(() => {
     const onHide = () => {
@@ -926,10 +940,26 @@ export default function App() {
               <span className="brand__sub">APOSTAS SIMULADAS</span>
             </span>
           </div>
-          <button type="button" className="bal" onClick={() => setTab('conta')}>
-            <b>{pts(wallet.balance)}</b>
-            <span>PTS</span>
-          </button>
+          <div className="top__actions">
+            <button
+              type="button"
+              className="bell"
+              aria-label={`Avisos${unreadNotices > 0 ? ` · ${unreadNotices} por ler` : ''}`}
+              onClick={() => {
+                setNoticesOpen(true);
+                markNoticesRead();
+              }}
+            >
+              <IconBell />
+              {unreadNotices > 0 && (
+                <span className="bell__n">{unreadNotices > 9 ? '9+' : unreadNotices}</span>
+              )}
+            </button>
+            <button type="button" className="bal" onClick={() => setTab('conta')}>
+              <b>{pts(wallet.balance)}</b>
+              <span>PTS</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1199,7 +1229,7 @@ export default function App() {
             resultsLabel={resultsLabel}
             resultsStale={oddsUnconfirmed}
             lastSweep={lastSweep}
-            focusBetId={focusBet}
+            focusBetId={noticeBet ?? focusBet}
             onCheck={checkResults}
             onCashOut={closeBet}
             onClaim={claim}
@@ -1210,6 +1240,7 @@ export default function App() {
               if (window.confirm('Reiniciar a banca com 100 pontos? O histórico, missões e conquistas são apagados.')) {
                 resetWallet();
                 resetProgress();
+                resetNotices();
                 setSlip([]);
                 setStakes({});
                 notify('Banca reiniciada');
@@ -1262,6 +1293,18 @@ export default function App() {
       )}
 
       {receipt && <ReceiptCard data={receipt} onClose={() => setReceipt(null)} />}
+
+      {noticesOpen && (
+        <NoticesSheet
+          items={noticeLog.items}
+          onClose={() => setNoticesOpen(false)}
+          onOpenBet={(betId) => {
+            setNoticesOpen(false);
+            setNoticeBet(betId);
+            setTab('conta');
+          }}
+        />
+      )}
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
     </div>
