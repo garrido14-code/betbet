@@ -14,7 +14,7 @@ import { Ticker } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
-import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn, stripOn } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -535,10 +535,14 @@ export default function App() {
 
   // The live strip is part of the page, so the date filters it too; a match
   // still running from before midnight stays on today's list.
+  const liveDay = useMemo(() => liveOn(live, day, today, null), [live, day, today]);
   const liveVisible = useMemo(
-    () => liveOn(live, day, today, leagueFilter),
-    [live, day, today, leagueFilter],
+    () => (leagueFilter ? liveDay.filter((m) => m.league === leagueFilter) : liveDay),
+    [liveDay, leagueFilter],
   );
+  // The strip follows the day on screen, like the list and the words that stand
+  // in for it; the league filter stays out, so a narrow choice cannot empty it.
+  const tickerMatches = useMemo(() => stripOn(dayFixtures, liveDay), [dayFixtures, liveDay]);
 
   // Fixtures win over both the skeleton and the failure: what is on screen is
   // never blanked by a refresh, and only a day that answered with nothing is
@@ -1037,7 +1041,7 @@ export default function App() {
         </div>
       </header>
 
-      <Ticker matches={all} view={dayView} />
+      <Ticker matches={tickerMatches} view={dayView} />
 
       <main
         className="main"

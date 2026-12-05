@@ -63,6 +63,22 @@ export function liveOn(
   });
 }
 
+/**
+ * What the strip scrolls: the day on screen, plus a match still running from
+ * before midnight, and nothing from another day.
+ *
+ * The league filter stays out on purpose: it refines the list, and a narrow
+ * choice that emptied the strip would leave a dead line where the day itself
+ * still has markets. Day fixtures already carry the live ones that belong to
+ * the day, so a match in both lists is listed once.
+ */
+export function stripOn(dayFixtures: Match[], liveToday: Match[]): Match[] {
+  const byId = new Map<string, Match>();
+  for (const match of dayFixtures) byId.set(match.id, match);
+  for (const match of liveToday) byId.set(match.id, match);
+  return [...byId.values()].sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
+}
+
 /** How the day on screen is loading, as the app knows it. */
 export interface DayLoad {
   day: string;

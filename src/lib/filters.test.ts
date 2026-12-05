@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn, tickerIdle } from './filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn, stripOn, tickerIdle } from './filters';
 import type { Match } from './types';
 
 const TODAY = '2026-12-05';
@@ -121,6 +121,41 @@ describe('dayState', () => {
   it('shows fixtures over both the skeleton and the failure', () => {
     expect(dayState(TODAY, { day: TODAY, loading: true, failed: false }, true, 3)).toBe('ready');
     expect(dayState(TODAY, { day: TODAY, loading: false, failed: true }, true, 1)).toBe('ready');
+  });
+});
+
+describe('stripOn', () => {
+  const YESTERDAY = '2026-12-04';
+  const early = match({ id: 'y1', day: YESTERDAY, kickoff: '2026-12-04T19:00:00Z', state: 'post' });
+  const late = match({ id: 'y2', day: YESTERDAY, kickoff: '2026-12-04T21:00:00Z', state: 'post' });
+  const liveToday = match({ id: 'l1', day: TODAY, kickoff: '2026-12-05T18:00:00Z', state: 'in' });
+    const liveFromYesterday = match({
+    id: 'l0',
+    day: YESTERDAY,
+    kickoff: '2026-12-04T22:00:00Z',
+    state: 'in',
+  });
+
+  const liveNow = [liveToday, liveFromYesterday];
+
+  it('scrolls the day on screen and never the live games of another day', () => {
+    expect(stripOn([early, late], liveOn(liveNow, YESTERDAY, TODAY, null)).map((m) => m.id)).toEqual([
+      'y1',
+      'y2',
+      'l0',
+    ]);
+  });
+
+  it('keeps a match still running from before midnight on today', () => {
+    expect(stripOn([liveToday], liveOn(liveNow, TODAY, TODAY, null)).map((m) => m.id)).toEqual(['l0', 'l1']);
+  });
+
+  it('lists a match in both lists once', () => {
+    expect(stripOn([liveToday], [liveToday])).toHaveLength(1);
+  });
+
+  it('orders by kick-off', () => {
+    expect(stripOn([late, early], []).map((m) => m.id)).toEqual(['y1', 'y2']);
   });
 });
 
