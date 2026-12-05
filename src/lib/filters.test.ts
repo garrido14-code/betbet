@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn, stripOn, tickerIdle } from './filters';
+import {
+  dayState,
+  fixturesOn,
+  leagueFor,
+  leaguesOn,
+  liveOn,
+  stripOn,
+  tickerIdle,
+  tickerTrack,
+} from './filters';
 import type { Match } from './types';
 
 const TODAY = '2026-12-05';
@@ -156,6 +165,38 @@ describe('stripOn', () => {
 
   it('orders by kick-off', () => {
     expect(stripOn([late, early], []).map((m) => m.id)).toEqual(['y1', 'y2']);
+  });
+});
+
+describe('tickerTrack', () => {
+  it('scrolls a full day once, at the pace it always had', () => {
+    expect(tickerTrack(14)).toEqual({ copies: 1, seconds: 59 });
+  });
+
+  it('repeats a day with a couple of fixtures until a pass fills the bar', () => {
+    expect(tickerTrack(1)).toEqual({ copies: 8, seconds: 34 });
+    expect(tickerTrack(2)).toEqual({ copies: 4, seconds: 34 });
+    expect(tickerTrack(3)).toEqual({ copies: 3, seconds: 38 });
+  });
+
+  it('gives every pass at least eight entries, whatever the day holds', () => {
+    for (const items of [1, 2, 3, 4, 5, 6, 7, 8, 14, 30]) {
+      expect(items * tickerTrack(items).copies).toBeGreaterThanOrEqual(8);
+      expect(tickerTrack(items).copies).toBeLessThanOrEqual(8);
+    }
+  });
+
+  it('never takes longer than the fixed minute it used to take', () => {
+    expect(tickerTrack(20)).toEqual({ copies: 1, seconds: 60 });
+    expect(tickerTrack(60)).toEqual({ copies: 1, seconds: 60 });
+    for (const items of [1, 2, 4, 7, 8, 14, 20, 60]) {
+      expect(tickerTrack(items).seconds).toBeGreaterThan(0);
+      expect(tickerTrack(items).seconds).toBeLessThanOrEqual(60);
+    }
+  });
+
+  it('does not scroll the line that stands in for the day', () => {
+    expect(tickerTrack(0)).toEqual({ copies: 0, seconds: 0 });
   });
 });
 

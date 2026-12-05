@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { buildMarkets } from '../lib/espn';
 import { oddText } from '../lib/format';
-import { tickerIdle } from '../lib/filters';
+import { tickerIdle, tickerTrack } from '../lib/filters';
 import type { DayView } from '../lib/filters';
 import type { Match } from '../lib/types';
 
@@ -63,11 +63,22 @@ export function Ticker({ matches, view }: { matches: Match[]; view: DayView }) {
     });
   }
 
-  const doubled = [...items, ...items.map((i) => ({ ...i, key: `${i.key}-dup` }))];
+  // A day with a couple of fixtures repeats them until a pass fills the bar;
+  // a strip with nothing to scroll stands still and is read once.
+  const { copies, seconds } = tickerTrack(items.length);
+  const half =
+    copies > 1
+      ? Array.from({ length: copies }, (_, c) => items.map((i) => ({ ...i, key: `${i.key}-c${c}` }))).flat()
+      : items;
+  const doubled =
+    copies === 0 ? half : [...half, ...half.map((i) => ({ ...i, key: `${i.key}-dup` }))];
 
   return (
-    <div className="ticker" aria-hidden="true">
-      <div className="ticker__track">
+    <div className={`ticker${copies === 0 ? ' ticker--still' : ''}`} aria-hidden="true">
+      <div
+        className="ticker__track"
+        style={copies === 0 ? undefined : { animationDuration: `${seconds}s` }}
+      >
         {doubled.map((item) => (
           <span className="ticker__item" key={item.key}>
             {item.node}

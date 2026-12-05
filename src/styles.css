@@ -237,6 +237,14 @@ img {
   animation-play-state: paused;
 }
 
+/* A line standing in for the day is read, not chased: one item, centred. */
+.ticker--still .ticker__track {
+  width: auto;
+  justify-content: center;
+  padding: 7px 14px;
+  animation: none;
+}
+
 .ticker__item {
   display: inline-flex;
   align-items: center;

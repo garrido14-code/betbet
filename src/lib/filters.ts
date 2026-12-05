@@ -117,10 +117,10 @@ export function dayState(
 /**
  * The line the strip scrolls when it has nothing to show.
  *
- * The strip never reads the day on screen: it scrolls whatever the store holds,
- * so its idle line speaks for the store. `listed` is what the strip was given;
- * with nothing live and nothing left to start, a non-empty list is a list of
- * fixtures already played. The day's own states come first — a spinner that
+ * The strip scrolls the day on screen, so its idle line speaks for that day.
+ * `listed` is what the strip was given; with nothing live and nothing left to
+ * start, a non-empty list is a list of fixtures already played. The day's own
+ * states come first — a spinner that
  * never ends reads as a feed stuck loading, when the day may have answered with
  * no games or not have answered at all — and only a day still being fetched
  * keeps the loading line.
@@ -130,4 +130,27 @@ export function tickerIdle(view: DayView, listed: number): string {
   if (view === 'failed') return 'sem resposta do feed para este dia';
   if (view === 'ready' && listed > 0) return 'todos os jogos terminaram';
   return 'a carregar mercados da ESPN…';
+}
+
+/** Entries in one pass of the strip: below this the bar looks half empty. */
+const STRIP_PASS = 8;
+/** Seconds each entry stays in view; the pace the strip had with a full day. */
+const ENTRY_SECONDS = 4.2;
+/** A pass may never take longer than the fixed minute the strip used to take. */
+const MAX_SECONDS = 60;
+
+/**
+ * How often the strip repeats the day's fixtures, and how long one pass takes.
+ *
+ * A day with one or two fixtures would scroll them through the same 60 s and
+ * leave the rest of the bar blank, so the fixtures repeat until a pass is wide
+ * enough to fill it, at a steady pace rather than one that crawls, and no pass
+ * is slower than the minute the strip used to take whatever the day holds. A
+ * strip with nothing to scroll gets no copies and no time: the line standing in
+ * for the day is read, not chased.
+ */
+export function tickerTrack(items: number): { copies: number; seconds: number } {
+  if (items <= 0) return { copies: 0, seconds: 0 };
+  const copies = Math.min(STRIP_PASS, Math.max(1, Math.ceil(STRIP_PASS / items)));
+  return { copies, seconds: Math.min(MAX_SECONDS, Math.round(items * copies * ENTRY_SECONDS)) };
 }
