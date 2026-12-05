@@ -339,24 +339,19 @@ export interface DayFeed {
   whole: boolean;
 }
 
-/** Leagues read straight from ESPN, answering the slugs that actually came back. */
-async function directDay(
+/** Scoreboards read straight from ESPN; a competition that fails is skipped. */
+async function directMatches(
   leagues: League[],
   day: string | undefined,
   signal?: AbortSignal,
-): Promise<{ matches: Match[]; done: Set<string> }> {
+): Promise<Match[]> {
   const matches: Match[] = [];
-  const done = new Set<string>();
   for (let i = 0; i < leagues.length; i += 8) {
     const slice = leagues.slice(i, i + 8);
     const settled = await Promise.allSettled(slice.map((league) => fetchLeagueDay(league, day, signal)));
-    settled.forEach((result, index) => {
-      if (result.status !== 'fulfilled') return;
-      matches.push(...result.value);
-      done.add(slice[index].slug);
-    });
+    for (const result of settled) if (result.status === 'fulfilled') matches.push(...result.value);
   }
-  return { matches, done };
+  return matches;
 }
 
 /**
@@ -386,8 +381,10 @@ export async function fetchDay(
     // The endpoint is down. Read the handful of scoreboards most likely to have
     // something, so the screen is not empty — and never the whole table: with
     // the feed unreachable the phone cannot know what the day holds, so the day
-    // is not whole and nothing is dropped from it.
-    const { matches } = await directDay(fallbackOrder(prefer).slice(0, DIRECT_LIMIT), day, signal);
+    // is not whole and nothing is dropped from it. Nothing at all is a failure
+    // to load, not a day without games.
+    const matches = await directMatches(fallbackOrder(prefer).slice(0, DIRECT_LIMIT), day, signal);
+    if (matches.length === 0) throw new Error('feed indisponível');
     return { matches, whole: false };
   }
   // A round buys at most `FEED_CHUNK` competitions, because that is all one
@@ -410,7 +407,7 @@ export async function fetchDay(
     const got = new Set(Object.keys(reply.leagues ?? {}));
     pending = pending.filter((slug) => !got.has(slug));
     // A round that answered nothing would only ask the same names again, so the
-    // rest goes to ESPN below instead of looping until the rounds run out.
+    // rest is left there instead of looping until the rounds run out.
     if (pending.length === before) break;
   }
   // Whatever the endpoint could not answer is left for its next pass, and the

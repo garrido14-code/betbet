@@ -174,8 +174,24 @@ describe('fetchDay', () => {
 
   it('reads only a handful of scoreboards when the endpoint is down', async () => {
     const feed = endpoint(20, { stalls: true });
+    // ESPN answering one scoreboard each: the call list is what matters here.
+    const event = {
+      id: 'e1',
+      date: '2026-12-01T20:00:00Z',
+      status: { type: { state: 'pre' } },
+      competitions: [
+        {
+          competitors: [
+            { homeAway: 'home', score: '0', team: { displayName: 'A', abbreviation: 'A' } },
+            { homeAway: 'away', score: '0', team: { displayName: 'B', abbreviation: 'B' } },
+          ],
+          odds: [],
+        },
+      ],
+    };
     const espn = vi.fn(
-      async (_input: RequestInfo | URL) => ({ ok: false, status: 500 }) as unknown as Response,
+      async (_input: RequestInfo | URL) =>
+        ({ ok: true, json: async () => ({ events: [event] }) }) as unknown as Response,
     );
     vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
       if (String(input).startsWith('/api/feed')) return Promise.reject(new Error('feed 503'));
@@ -191,6 +207,18 @@ describe('fetchDay', () => {
     // The leagues with a fixture that day go first.
     expect(String(espn.mock.calls[0][0])).toContain('/por.1/scoreboard');
     expect(String(espn.mock.calls[1][0])).toContain('/esp.1/scoreboard');
+  });
+
+  it('says the day failed to load when neither the endpoint nor ESPN answers', async () => {
+    const espn = vi.fn(async (_input: RequestInfo | URL) => ({ ok: false, status: 500 }) as unknown as Response);
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      if (String(input).startsWith('/api/feed')) return Promise.reject(new Error('feed 503'));
+      return espn(input);
+    });
+
+    // An empty screen would read as "there is nothing to bet on"; it is a failure.
+    await expect(fetchDay('20261201')).rejects.toThrow('feed indisponível');
+    expect(espn).toHaveBeenCalled();
   });
 });
 
