@@ -11,6 +11,21 @@
 /** Polls a full sweep of the idle list is spread over. */
 export const IDLE_SWEEP_POLLS = 10;
 
+/** How often the live board is asked while the app sits on the games list. */
+export const LIVE_POLL_MS = 30_000;
+
+/** And while the live screen is open: a goal should not wait half a minute. */
+export const LIVE_TAB_POLL_MS = 10_000;
+
+/**
+ * The live poll's period. The live screen is the one place where a score
+ * changing is the whole point, so it asks three times as often; every other
+ * screen keeps the slower beat and its lighter request budget.
+ */
+export function livePollMs(onLiveTab: boolean): number {
+  return onLiveTab ? LIVE_TAB_POLL_MS : LIVE_POLL_MS;
+}
+
 /** How many idle competitions one poll asks, so a sweep lasts about that long. */
 export function sweepSize(total: number, polls: number = IDLE_SWEEP_POLLS): number {
   return Math.max(1, Math.ceil(total / Math.max(1, polls)));

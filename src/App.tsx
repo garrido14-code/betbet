@@ -32,7 +32,7 @@ import {
 import { buzz, copyText, shareText, systemNotify } from './lib/native';
 import { betIdFrom } from './lib/deeplink';
 import { markNoticesRead, resetNotices, syncNotices, useNotices } from './lib/notices';
-import { createIdleSweep, sweepSize } from './lib/poll';
+import { createIdleSweep, livePollMs, sweepSize } from './lib/poll';
 import {
   RESCUE_POINTS,
   claimDailyBonus,
@@ -492,7 +492,11 @@ export default function App() {
         if (alive) setOffline(true);
       }
     };
-    const id = window.setInterval(tick, 30000);
+    // The live screen asks three times as often: a goal there is the whole
+    // point, and half a minute of stale score is the difference between seeing
+    // it and missing it. Opening the tab also asks straight away.
+    const id = window.setInterval(tick, livePollMs(tab === 'vivo'));
+    void tick();
     const onVisible = () => {
       if (!document.hidden) void tick();
     };
@@ -502,7 +506,7 @@ export default function App() {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [store]);
+  }, [store, tab]);
 
   // A priced fixture is what the list is for. A finished one stays even after
   // the feed drops its prices: the result is what the list is asked for then.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IDLE_SWEEP_POLLS, createIdleSweep, sweepSize } from './poll';
+import { IDLE_SWEEP_POLLS, LIVE_POLL_MS, LIVE_TAB_POLL_MS, createIdleSweep, livePollMs, sweepSize } from './poll';
 
 /** The 220 ESPN competitions, as the app holds them. */
 const ALL = Array.from({ length: 220 }, (_, i) => `liga.${i + 1}`);
@@ -95,5 +95,16 @@ describe('createIdleSweep', () => {
   it('asks nothing when every competition already has a match today', () => {
     const next = createIdleSweep(22);
     expect(next([])).toEqual([]);
+  });
+});
+
+describe('livePollMs', () => {
+  it('asks the live board more often while the live screen is open', () => {
+    expect(livePollMs(true)).toBe(LIVE_TAB_POLL_MS);
+    expect(livePollMs(true)).toBeLessThan(livePollMs(false));
+  });
+
+  it('keeps the slower beat everywhere else', () => {
+    expect(livePollMs(false)).toBe(LIVE_POLL_MS);
   });
 });
