@@ -14,7 +14,7 @@ import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, marketLabel } from './lib/espn';
-import { dayState, fixturesOn, leagueFor, leaguesOn, listed } from './lib/filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -92,6 +92,16 @@ const MANUAL_RESOLVE_LIMIT = 40;
  * minute, so the margin absorbs clock and network jitter.
  */
 const SETTLE_POLL_MS = 65 * 1000;
+
+function groupByLeague(list: Match[]) {
+  const map = new Map<string, { name: string; matches: Match[] }>();
+  for (const match of list) {
+    const group = map.get(match.league) ?? { name: match.leagueName, matches: [] };
+    group.matches.push(match);
+    map.set(match.league, group);
+  }
+  return [...map.values()];
+}
 
 export default function App() {
   const wallet = useWallet();
@@ -509,16 +519,12 @@ export default function App() {
   );
   const activeLeagues = useMemo(() => leaguesOn(dayFixtures), [dayFixtures]);
 
-  const groups = useMemo(() => {
-    const map = new Map<string, { name: string; matches: Match[] }>();
-    for (const match of visible) {
-      if (match.state === 'in') continue;
-      const group = map.get(match.league) ?? { name: match.leagueName, matches: [] };
-      group.matches.push(match);
-      map.set(match.league, group);
-    }
-    return [...map.values()];
-  }, [visible]);
+  // What can still be picked comes first; what already has a result sits in
+  // its own section below, so a morning of finished matches does not bury the
+  // afternoon's fixtures. A match being played is the live screen's alone.
+  const { upcoming, finished } = useMemo(() => splitFixtures(visible), [visible]);
+  const groups = useMemo(() => groupByLeague(upcoming), [upcoming]);
+  const doneGroups = useMemo(() => groupByLeague(finished), [finished]);
 
   // A match being played belongs to the live screen alone: the games list is
   // for what can still be picked and for what already has a result.
@@ -1186,6 +1192,26 @@ export default function App() {
                 <div className="list">{group.matches.map((match) => renderCard(match))}</div>
               </section>
             ))}
+
+            {doneGroups.length > 0 && (
+              <>
+                <div className="sec" style={{ marginTop: 18 }}>
+                  <h2>Terminados</h2>
+                  <span className="line" />
+                  <span className="count">{finished.length}</span>
+                </div>
+                {doneGroups.map((group) => (
+                  <section key={`done-${group.name}`}>
+                    <div className="sec">
+                      <h2>{group.name}</h2>
+                      <span className="line" />
+                      <span className="count">{group.matches.length}</span>
+                    </div>
+                    <div className="list">{group.matches.map((match) => renderCard(match))}</div>
+                  </section>
+                ))}
+              </>
+            )}
           </>
         )}
 

@@ -24,6 +24,18 @@ export function listed(match: Match): boolean {
   return match.state === 'post' || hasMarket(match);
 }
 
+/**
+ * A day's list in the order it reads: what is still to come first, what has
+ * finished below. A match being played belongs to neither — it is the live
+ * screen's, and it never sits in the games list.
+ */
+export function splitFixtures(matches: Match[]): { upcoming: Match[]; finished: Match[] } {
+  return {
+    upcoming: matches.filter((match) => match.state === 'pre'),
+    finished: matches.filter((match) => match.state === 'post'),
+  };
+}
+
 /** The fixtures of one calendar day (Lisbon days, as the feed labels them). */
 export function fixturesOn(matches: Match[], day: string): Match[] {
   if (!day) return [];

@@ -5,6 +5,7 @@ import {
   leagueFor,
   leaguesOn,
   listed,
+  splitFixtures,
 } from './filters';
 import type { Match } from './types';
 
@@ -53,6 +54,25 @@ describe('listed', () => {
   it('leaves out an unpriced fixture that is not finished', () => {
     expect(listed(match({ state: 'pre', raw: null }))).toBe(false);
     expect(listed(match({ state: 'in', raw: null }))).toBe(false);
+  });
+});
+
+describe('splitFixtures', () => {
+  it('puts what has not started above what has finished', () => {
+    const list = [
+      match({ id: 'done', state: 'post' }),
+      match({ id: 'later', state: 'pre' }),
+      match({ id: 'now', state: 'in' }),
+    ];
+    const { upcoming, finished } = splitFixtures(list);
+    expect(upcoming.map((m) => m.id)).toEqual(['later']);
+    expect(finished.map((m) => m.id)).toEqual(['done']);
+  });
+
+  it('leaves a match being played out of both lists', () => {
+    const { upcoming, finished } = splitFixtures([match({ state: 'in' })]);
+    expect(upcoming).toHaveLength(0);
+    expect(finished).toHaveLength(0);
   });
 });
 
