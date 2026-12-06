@@ -630,6 +630,48 @@ img {
   color: var(--lime);
 }
 
+/* A goal that landed since the last look: the badge names it and the score
+   pulses, so a glance at the list is enough to notice it. */
+.chip-goal {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 251, 75, 0.45);
+  background: rgba(201, 251, 75, 0.14);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--lime);
+  animation: goalIn 0.24s ease;
+}
+
+.match.is-goal .team__s {
+  animation: goalPulse 1.6s ease-in-out 3;
+}
+
+@keyframes goalIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes goalPulse {
+  0%,
+  100% {
+    color: #f0f6fa;
+  }
+  50% {
+    color: var(--lime);
+    text-shadow: 0 0 14px rgba(201, 251, 75, 0.6);
+  }
+}
+
 .chip-time {
   font-family: var(--mono);
   font-size: 10px;

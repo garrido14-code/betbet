@@ -15,6 +15,7 @@ import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, marketLabel } from './lib/espn';
 import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
+import { scoreKey, scoredSince } from './lib/live';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -95,6 +96,8 @@ const SETTLE_POLL_MS = 65 * 1000;
 
 /** How many results the tail of the list shows before it is opened. */
 const RESULTS_PREVIEW = 6;
+/** How long a goal stays announced on the card that scored it. */
+const GOAL_FLASH_MS = 9000;
 
 function groupByLeague(list: Match[]) {
   const map = new Map<string, { name: string; matches: Match[] }>();
@@ -506,6 +509,16 @@ export default function App() {
   const rescueLeft = progress.lastRescue !== today;
   const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);
   const live = useMemo(() => all.filter((m) => m.state === 'in'), [all]);
+
+  // A goal detected by the alerts below also lights up the card it happened on.
+  const goalTimers = useRef<number[]>([]);
+  const [goals, setGoals] = useState<Record<string, string>>({});
+  useEffect(
+    () => () => {
+      for (const timer of goalTimers.current) window.clearTimeout(timer);
+    },
+    [],
+  );
   // The render right after a tap still sees yesterday's load state; the day is
   // pending until its fixtures are in, so the screen never flashes "Sem jogos".
   // A loading flag left by an abandoned fetch does not count: only an answer
@@ -655,22 +668,38 @@ export default function App() {
   }, [wallet.bets, store]);
 
   // ------------------------------------------------------------ goal alerts
+  // The feed is asked every half minute, so a goal shows up here as a score
+  // that went up. It is announced twice: a toast (and a push, if allowed) for
+  // the moment it happened, and a badge on the card for the few seconds after,
+  // so a glance at the list is enough even when the toast was missed.
   useEffect(() => {
-    const next = new Map(scores.current);
+    const next = new Map<string, string>();
+    const fresh: Record<string, string> = {};
     for (const match of all) {
       if (match.state !== 'in') continue;
-      const score = `${match.home.score ?? 0}-${match.away.score ?? 0}`;
-      const before = scores.current.get(match.id);
-      if (before && before !== score) {
+      if (scoredSince(scores.current.get(match.id), match)) {
         const line = `${match.home.abbr} ${match.home.score ?? 0}–${match.away.score ?? 0} ${match.away.abbr}`;
         const when = match.clockText || `${match.minute}'`;
         notify(`Golo · ${line}`, 'win');
         systemNotify('Golo!', `${line} · ${match.leagueAbbr} ${when}`);
         buzz(24);
+        fresh[match.id] = `GOLO ${when}`;
       }
-      next.set(match.id, score);
+      next.set(match.id, scoreKey(match));
     }
     scores.current = next;
+    const ids = Object.keys(fresh);
+    if (ids.length === 0) return;
+    setGoals((old) => ({ ...old, ...fresh }));
+    goalTimers.current.push(
+      window.setTimeout(() => {
+        setGoals((old) => {
+          const copy = { ...old };
+          for (const id of ids) delete copy[id];
+          return copy;
+        });
+      }, GOAL_FLASH_MS),
+    );
   }, [all, notify]);
 
   // ------------------------------------------------------- bonus & medals
@@ -982,7 +1011,7 @@ export default function App() {
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
-  const renderCard = (match: Match) => (
+  const renderCard = (match: Match, goal?: string | null) => (
     <MatchCard
       key={match.id}
       match={match}
@@ -990,6 +1019,7 @@ export default function App() {
       onPick={toggle}
       onOpen={openCard}
       unconfirmed={oddsUnconfirmed}
+      goal={goal}
     />
   );
 
@@ -1261,7 +1291,7 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="list">{live.map((match) => renderCard(match))}</div>
+              <div className="list">{live.map((match) => renderCard(match, goals[match.id]))}</div>
             )}
           </>
         )}

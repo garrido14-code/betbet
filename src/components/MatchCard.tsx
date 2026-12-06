@@ -11,6 +11,8 @@ interface Props {
   onOpen: (id: string) => void;
   /** Odds come from a feed that has not confirmed for a while. */
   unconfirmed?: boolean;
+  /** Set for a few seconds when this match scored since the last update. */
+  goal?: string | null;
 }
 
 function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
@@ -36,7 +38,7 @@ function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
   );
 }
 
-export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Props) {
+export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal }: Props) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
   const post = match.state === 'post';
@@ -45,7 +47,7 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
 
   return (
     <article
-      className={`match ${live ? 'is-live' : ''}`}
+      className={`match ${live ? 'is-live' : ''} ${goal ? 'is-goal' : ''}`}
       onClick={() => onOpen(match.id)}
       role="button"
       tabIndex={0}
@@ -59,6 +61,11 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
         {post && !live && (
           <span className="chip-ft">
             {match.postponed ? unplayedLabel(match.detail) : match.detail || 'FT'}
+          </span>
+        )}
+        {goal && (
+          <span className="chip-goal" role="status" aria-live="polite">
+            {goal}
           </span>
         )}
         {live && (
