@@ -524,8 +524,9 @@ export default function App() {
   // afternoon's fixtures. A match being played is the live screen's alone.
   const { upcoming, unplayed, finished } = useMemo(() => splitFixtures(visible), [visible]);
   const groups = useMemo(() => groupByLeague(upcoming), [upcoming]);
-  const unplayedGroups = useMemo(() => groupByLeague(unplayed), [unplayed]);
-  const doneGroups = useMemo(() => groupByLeague(finished), [finished]);
+  // The bottom blocks are flat on purpose: a league with matches in both gets
+  // one heading up top and its results below, never the same heading twice —
+  // every card already names its own competition.
 
   // A match being played belongs to the live screen alone: the games list is
   // for what can still be picked and for what already has a result.
@@ -1194,43 +1195,25 @@ export default function App() {
               </section>
             ))}
 
-            {unplayedGroups.length > 0 && (
+            {unplayed.length > 0 && (
               <>
                 <div className="sec" style={{ marginTop: 18 }}>
                   <h2>Sem resultado</h2>
                   <span className="line" />
                   <span className="count">{unplayed.length}</span>
                 </div>
-                {unplayedGroups.map((group) => (
-                  <section key={`unplayed-${group.name}`}>
-                    <div className="sec">
-                      <h2>{group.name}</h2>
-                      <span className="line" />
-                      <span className="count">{group.matches.length}</span>
-                    </div>
-                    <div className="list">{group.matches.map((match) => renderCard(match))}</div>
-                  </section>
-                ))}
+                <div className="list">{unplayed.map((match) => renderCard(match))}</div>
               </>
             )}
 
-            {doneGroups.length > 0 && (
+            {finished.length > 0 && (
               <>
                 <div className="sec" style={{ marginTop: 18 }}>
                   <h2>Terminados</h2>
                   <span className="line" />
                   <span className="count">{finished.length}</span>
                 </div>
-                {doneGroups.map((group) => (
-                  <section key={`done-${group.name}`}>
-                    <div className="sec">
-                      <h2>{group.name}</h2>
-                      <span className="line" />
-                      <span className="count">{group.matches.length}</span>
-                    </div>
-                    <div className="list">{group.matches.map((match) => renderCard(match))}</div>
-                  </section>
-                ))}
+                <div className="list">{finished.map((match) => renderCard(match))}</div>
               </>
             )}
           </>
