@@ -613,6 +613,17 @@ img {
   color: #93a1ad;
 }
 
+/* The live screen's own card: the minute of a match being played. */
+.chip-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  color: var(--lime);
+}
+
 /* A card for a match being played says only that: no score, clock or prices. */
 .m-live {
   margin: 8px 0 2px;

@@ -968,7 +968,7 @@ export default function App() {
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
-  const renderCard = (match: Match) => (
+  const renderCard = (match: Match, liveDetail = false) => (
     <MatchCard
       key={match.id}
       match={match}
@@ -976,6 +976,7 @@ export default function App() {
       onPick={toggle}
       onOpen={openCard}
       unconfirmed={oddsUnconfirmed}
+      liveDetail={liveDetail}
     />
   );
 
@@ -1160,7 +1161,7 @@ export default function App() {
                   <span className="line" />
                   <span className="count">{liveVisible.length}</span>
                 </div>
-                <div className="list">{liveVisible.map(renderCard)}</div>
+                <div className="list">{liveVisible.map((match) => renderCard(match))}</div>
               </>
             )}
 
@@ -1198,7 +1199,7 @@ export default function App() {
                   <span className="line" />
                   <span className="count">{group.matches.length}</span>
                 </div>
-                <div className="list">{group.matches.map(renderCard)}</div>
+                <div className="list">{group.matches.map((match) => renderCard(match))}</div>
               </section>
             ))}
           </>
@@ -1226,7 +1227,7 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="list">{live.map(renderCard)}</div>
+              <div className="list">{live.map((match) => renderCard(match, true))}</div>
             )}
           </>
         )}

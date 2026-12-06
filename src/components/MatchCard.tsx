@@ -11,6 +11,8 @@ interface Props {
   onOpen: (id: string) => void;
   /** Odds come from a feed that has not confirmed for a while. */
   unconfirmed?: boolean;
+  /** The live screen: a match being played shows its score and clock there. */
+  liveDetail?: boolean;
 }
 
 function TeamRow({ match, side, score = true }: { match: Match; side: 'home' | 'away'; score?: boolean }) {
@@ -34,7 +36,7 @@ function TeamRow({ match, side, score = true }: { match: Match; side: 'home' | '
   );
 }
 
-export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Props) {
+export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, liveDetail }: Props) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
   const post = match.state === 'post';
@@ -55,6 +57,12 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
         <span className="lg">{leagueLabel(match)}</span>
         <span className="grow" />
         {post && !live && <span className="chip-ft">{match.detail || 'FT'}</span>}
+        {live && liveDetail && (
+          <span className="chip-live">
+            <i className="dot" />
+            {match.clockText || `${match.minute}'`}
+          </span>
+        )}
         {!live && !post && (
           <span className="chip-time">
             {timeOfDay(match.kickoff)} · {kickoffRelative(match.kickoff)}
@@ -63,13 +71,13 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
       </div>
 
       <div className="m-teams">
-        <TeamRow match={match} side="home" score={!live} />
-        <TeamRow match={match} side="away" score={!live} />
+        <TeamRow match={match} side="home" score={!live || liveDetail} />
+        <TeamRow match={match} side="away" score={!live || liveDetail} />
       </div>
 
-      {/* A match being played shows nothing but that: its score, clock and
-          prices move under the reader and the feed cannot be trusted with them. */}
-      {live && <p className="m-live">Jogo a decorrer.</p>}
+      {/* On the games list a match being played says only that; the live screen
+          asks for it, and there the score and clock are the point. */}
+      {live && !liveDetail && <p className="m-live">Jogo a decorrer.</p>}
 
       {!live && !mk.accepting && !post && <p className="odds-unco">{mk.closedReason}.</p>}
 
