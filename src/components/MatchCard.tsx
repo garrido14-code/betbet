@@ -2,7 +2,7 @@ import { buildMarkets, leagueLabel, marketShort } from '../lib/espn';
 import { kickoffRelative, timeOfDay } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
 import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
-import { Crest, OddButton, ProbBar } from './ui';
+import { Crest, OddButton } from './ui';
 
 interface Props {
   match: Match;
@@ -13,10 +13,10 @@ interface Props {
   unconfirmed?: boolean;
 }
 
-function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
+function TeamRow({ match, side, score = true }: { match: Match; side: 'home' | 'away'; score?: boolean }) {
   const team = match[side];
   const other = side === 'home' ? match.away : match.home;
-  const showScore = match.state !== 'pre' && !match.postponed;
+  const showScore = score && match.state !== 'pre' && !match.postponed;
   const cls =
     showScore && team.score !== null && other.score !== null
       ? team.score > other.score
@@ -54,13 +54,7 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
       <div className="m-top">
         <span className="lg">{leagueLabel(match)}</span>
         <span className="grow" />
-        {live && (
-          <span className="chip-live">
-            <i className="dot" />
-            {match.clockText || `${match.minute}'`}
-          </span>
-        )}
-        {post && <span className="chip-ft">{match.detail || 'FT'}</span>}
+        {post && !live && <span className="chip-ft">{match.detail || 'FT'}</span>}
         {!live && !post && (
           <span className="chip-time">
             {timeOfDay(match.kickoff)} · {kickoffRelative(match.kickoff)}
@@ -69,35 +63,38 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
       </div>
 
       <div className="m-teams">
-        <TeamRow match={match} side="home" />
-        <TeamRow match={match} side="away" />
+        <TeamRow match={match} side="home" score={!live} />
+        <TeamRow match={match} side="away" score={!live} />
       </div>
 
-      {live && mk.probs && <ProbBar probs={mk.probs} />}
+      {/* A match being played shows nothing but that: its score, clock and
+          prices move under the reader and the feed cannot be trusted with them. */}
+      {live && <p className="m-live">Jogo a decorrer.</p>}
 
-      {!mk.accepting && !post && <p className="odds-unco">{mk.closedReason}.</p>}
+      {!live && !mk.accepting && !post && <p className="odds-unco">{mk.closedReason}.</p>}
 
-      {unconfirmed && !post && <p className="odds-unco">{UNCONFIRMED_ODDS_TAG}</p>}
+      {!live && unconfirmed && !post && <p className="odds-unco">{UNCONFIRMED_ODDS_TAG}</p>}
 
-      {hasAny ? (
-        <div className="mkts">
-          {(['home', 'draw', 'away', 'over25', 'under25'] as MarketKey[]).map((market) => (
-            <OddButton
-              key={market}
-              label={marketShort(market)}
-              value={mk[market]}
-              selected={isSelected(market)}
-              disabled={closed(market)}
-              onPick={() => onPick(match, market)}
-              unconfirmed={unconfirmed}
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="muted" style={{ marginTop: 4 }}>
-          {post ? 'Jogo terminado.' : 'Sem mercado disponível para este jogo.'}
-        </p>
-      )}
+      {!live &&
+        (hasAny ? (
+          <div className="mkts">
+            {(['home', 'draw', 'away', 'over25', 'under25'] as MarketKey[]).map((market) => (
+              <OddButton
+                key={market}
+                label={marketShort(market)}
+                value={mk[market]}
+                selected={isSelected(market)}
+                disabled={closed(market)}
+                onPick={() => onPick(match, market)}
+                unconfirmed={unconfirmed}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="muted" style={{ marginTop: 4 }}>
+            {post ? 'Jogo terminado.' : 'Sem mercado disponível para este jogo.'}
+          </p>
+        ))}
     </article>
   );
 }

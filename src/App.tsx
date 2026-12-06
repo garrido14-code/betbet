@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Account } from './components/Account';
 import { BetSlip, type SlipItem } from './components/BetSlip';
 import { BottomNav } from './components/BottomNav';
-import { showsStrip, type Tab } from './lib/tabs';
+import type { Tab } from './lib/tabs';
 import { ConfirmOdds } from './components/ConfirmOdds';
 import { IconBell, IconInfo, IconLive, IconSlip } from './components/Icons';
 import { MatchCard } from './components/MatchCard';
@@ -11,11 +11,10 @@ import { NoticesSheet } from './components/NoticesSheet';
 import { Ranking } from './components/Ranking';
 import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
-import { Ticker, TickerGap } from './components/Ticker';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
-import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn, stripOn } from './lib/filters';
+import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -120,8 +119,6 @@ export default function App() {
   /** The day on screen, for callbacks that must keep a stable identity. */
   const dayRef = useRef(day);
   dayRef.current = day;
-  /** When the feed last refreshed, so reopening throttles its own update. */
-  const lastSync = useRef(0);
   const [league, setLeague] = useState<string | null>(null);
   const [slip, setSlip] = useState<Picked[]>([]);
   const [slipMode, setSlipMode] = useState<'single' | 'multiple'>('single');
@@ -253,25 +250,12 @@ export default function App() {
   const syncFeed = useCallback(
     async (signal?: AbortSignal) => {
       const wanted = [...new Set([todayLocal(), dayRef.current])];
-      const { matches: list, whole } = await loadWindow(wanted, signal);
-      for (const done of wanted) loadedDays.current.add(done);
+      const { matches: list, whole, answered } = await loadWindow(wanted, signal);
+      // Only a day that answered counts as loaded: a day the feed refused must
+      // still be asked for when the player opens it, not painted as empty.
+      for (const done of answered) loadedDays.current.add(done);
       store(list, whole);
       setUpdatedAt(Date.now());
-      lastSync.current = Date.now();
-      setOffline(false);
-      noteOddsRefresh(todayLocal());
-    },
-    [store],
-  );
-
-  /** One pass over a single day: what a return to the app has to refresh. */
-  const syncDay = useCallback(
-    async (target: string) => {
-      const { matches: list, whole } = await loadWindow([target]);
-      loadedDays.current.add(target);
-      store(list, whole);
-      setUpdatedAt(Date.now());
-      lastSync.current = Date.now();
       setOffline(false);
       noteOddsRefresh(todayLocal());
     },
@@ -302,7 +286,12 @@ export default function App() {
         await syncFeed(controller.signal);
       } catch {
         loadedDays.current.delete(todayLocal());
-        if (!controller.signal.aborted) setOffline(true);
+        if (!controller.signal.aborted) {
+          setOffline(true);
+          // Without this the screen would keep the skeleton of a load that
+          // already failed; the day says so and offers another try instead.
+          setDayLoad({ day: todayLocal(), loading: false, failed: true });
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -310,20 +299,17 @@ export default function App() {
     return () => controller.abort();
   }, [syncFeed]);
 
-  // Coming back to the app or the tab is another open: update what is on screen.
+  // Opening the app, or coming back to it, asks the feed again: the screen never
+  // keeps a number it did not just check. Focus and visibilitychange arrive
+  // together, so the two land on a single refresh.
   useEffect(() => {
+    let last = 0;
     const onOpen = () => {
       if (document.hidden) return;
-      if (Date.now() - lastSync.current < 30_000) return;
-      const target = dayRef.current;
-      // Today is already on the 30-second poll, which runs as soon as the app is
-      // visible again; a return only fetches when another day is on screen, so it
-      // costs one day of scoreboards instead of two.
-      if (target === todayLocal()) {
-        lastSync.current = Date.now();
-        return;
-      }
-      void syncDay(target).catch(() => setOffline(true));
+      const now = Date.now();
+      if (now - last < 3_000) return;
+      last = now;
+      void syncFeed().catch(() => setOffline(true));
     };
     document.addEventListener('visibilitychange', onOpen);
     window.addEventListener('focus', onOpen);
@@ -331,7 +317,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onOpen);
       window.removeEventListener('focus', onOpen);
     };
-  }, [syncDay]);
+  }, [syncFeed]);
 
   // A day the player opens is fetched then, once per session; a day that never
   // answered can be asked again.
@@ -381,13 +367,12 @@ export default function App() {
     try {
       const base = todayLocal();
       const wanted = [...new Set([base, day])];
-      const { matches: list, whole } = await loadWindow(wanted);
-      for (const done of wanted) loadedDays.current.add(done);
+      const { matches: list, whole, answered } = await loadWindow(wanted);
+      for (const done of answered) loadedDays.current.add(done);
       store(list, whole);
       setUpdatedAt(Date.now());
       setOffline(false);
       noteOddsRefresh(todayLocal());
-      lastSync.current = Date.now();
       buzz(10);
       notify('Odds atualizadas');
     } catch {
@@ -541,10 +526,6 @@ export default function App() {
     () => (leagueFilter ? liveDay.filter((m) => m.league === leagueFilter) : liveDay),
     [liveDay, leagueFilter],
   );
-  // The strip follows the day on screen, like the list and the words that stand
-  // in for it; the league filter stays out, so a narrow choice cannot empty it.
-  const tickerMatches = useMemo(() => stripOn(dayFixtures, liveDay), [dayFixtures, liveDay]);
-
   // Fixtures win over both the skeleton and the failure: what is on screen is
   // never blanked by a refresh, and only a day that answered with nothing is
   // "no games".
@@ -1041,12 +1022,6 @@ export default function App() {
           </div>
         </div>
       </header>
-
-      {showsStrip(tab) ? (
-        <Ticker matches={tickerMatches} view={dayView} />
-      ) : (
-        <TickerGap />
-      )}
 
       <main
         className="main"

@@ -138,6 +138,10 @@ function parseOdds(comp: any): RawOdds | null {
 const POSTPONED = /POSTPON|CANCEL|ABANDON/i;
 
 function parseState(raw: any): MatchState {
+  // A finished match can still arrive with `state: "in"` while ESPN's own
+  // `completed` flag already says it is over: the flag wins, or the app keeps
+  // painting the result of a match that ended as if it were being played.
+  if (raw?.type?.completed === true) return 'post';
   const state = raw?.type?.state;
   if (state === 'in' || state === 'post') return state;
   return 'pre';
@@ -389,27 +393,47 @@ export async function fetchDay(
   }
   // A round buys at most `FEED_CHUNK` competitions, because that is all one
   // Worker invocation may fetch, so the table needs as many rounds as it has
-  // chunks: eleven for the 220 leagues. Eight was the old ceiling and it left
-  // sixty competitions to be fetched from ESPN one by one — the exact traffic
-  // this endpoint exists to spare.
+  // chunks: eleven for the 220 leagues.
+  //
+  // A round can come back with no competition at all: ESPN refuses a burst for
+  // a moment, and every scoreboard of that invocation fails. That is not a day
+  // without those competitions, and abandoning the rest of the day over it is
+  // how the list ended up empty while the feed was answering a second later.
+  // The same names are asked once more; a second refusal is left for the
+  // Worker's next pass, and the remaining rounds still load.
+  const queue: string[][] = [];
+  for (let i = 0; i < pending.length; i += FEED_CHUNK) queue.push(pending.slice(i, i + FEED_CHUNK));
+  const retried = new Set<string>();
   let rounds = 0;
-  const maxRounds = Math.ceil(LEAGUES.length / FEED_CHUNK);
-  while (pending.length > 0 && rounds < maxRounds) {
+  const maxRounds = Math.ceil(LEAGUES.length / FEED_CHUNK) * 2;
+  while (queue.length > 0 && rounds < maxRounds) {
     rounds += 1;
-    const before = pending.length;
+    const chunk = queue.shift() as string[];
     let reply: FeedReply;
     try {
-      reply = await getFeed({ day: stamp, leagues: pending.slice(0, FEED_CHUNK).join(',') }, signal);
+      reply = await getFeed({ day: stamp, leagues: chunk.join(',') }, signal);
     } catch {
-      break;
+      // The endpoint itself did not answer; the rest of the queue may still.
+      continue;
     }
+    noteHeldBack(reply);
     out.push(...parseFeed(reply));
     const got = new Set(Object.keys(reply.leagues ?? {}));
     pending = pending.filter((slug) => !got.has(slug));
-    // A round that answered nothing would only ask the same names again, so the
-    // rest is left there instead of looping until the rounds run out.
-    if (pending.length === before) break;
+    const missed = chunk.filter((slug) => !got.has(slug));
+    if (missed.length === 0) continue;
+    const key = missed.join(',');
+    if (!retried.has(key)) {
+      retried.add(key);
+      queue.push(missed);
+    }
   }
+  // Nothing answered at all is not a day without games: the Worker may be out
+  // of fetch budget, throttled or refused by ESPN. Returning an empty list here
+  // used to paint "Sem jogos" over a day nobody could read — the chips looked
+  // broken. A day that nobody answered is a failure, and the screen may say so
+  // and offer another try.
+  if (out.length === 0 && pending.length > 0) throw new Error('feed indisponível');
   // Whatever the endpoint could not answer is left for its next pass, and the
   // day stays incomplete: the phone does not become the feed, and an unfinished
   // day may not say a fixture is gone.

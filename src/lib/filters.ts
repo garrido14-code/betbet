@@ -4,9 +4,8 @@
  * The two chips are one filter, not two. A league chosen on one day and kept
  * while the date changes points at fixtures that are not there — a blank screen
  * with no chip lit — so the choice only stands while the league plays the day
- * on screen. And the live strip is part of the page: it obeys the date too,
- * except for a match still running after midnight, which belongs to today as
- * much as to the day it kicked off.
+ * on screen. A match still running after midnight belongs to today as much as
+ * to the day it kicked off.
  */
 
 import { LEAGUES } from './leagues';
@@ -63,22 +62,6 @@ export function liveOn(
   });
 }
 
-/**
- * What the strip scrolls: the day on screen, plus a match still running from
- * before midnight, and nothing from another day.
- *
- * The league filter stays out on purpose: it refines the list, and a narrow
- * choice that emptied the strip would leave a dead line where the day itself
- * still has markets. Day fixtures already carry the live ones that belong to
- * the day, so a match in both lists is listed once.
- */
-export function stripOn(dayFixtures: Match[], liveToday: Match[]): Match[] {
-  const byId = new Map<string, Match>();
-  for (const match of dayFixtures) byId.set(match.id, match);
-  for (const match of liveToday) byId.set(match.id, match);
-  return [...byId.values()].sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
-}
-
 /** How the day on screen is loading, as the app knows it. */
 export interface DayLoad {
   day: string;
@@ -112,45 +95,4 @@ export function dayState(
   if (load.day === day && load.failed && !load.loading) return 'failed';
   if (busy || !loaded) return 'loading';
   return 'empty';
-}
-
-/**
- * The line the strip scrolls when it has nothing to show.
- *
- * The strip scrolls the day on screen, so its idle line speaks for that day.
- * `listed` is what the strip was given; with nothing live and nothing left to
- * start, a non-empty list is a list of fixtures already played. The day's own
- * states come first — a spinner that
- * never ends reads as a feed stuck loading, when the day may have answered with
- * no games or not have answered at all — and only a day still being fetched
- * keeps the loading line.
- */
-export function tickerIdle(view: DayView, listed: number): string {
-  if (view === 'empty') return 'sem partidas neste dia';
-  if (view === 'failed') return 'sem resposta do feed para este dia';
-  if (view === 'ready' && listed > 0) return 'todos os jogos terminaram';
-  return 'a carregar mercados da ESPN…';
-}
-
-/** Entries in one pass of the strip: below this the bar looks half empty. */
-const STRIP_PASS = 8;
-/** Seconds each entry stays in view; the pace the strip had with a full day. */
-const ENTRY_SECONDS = 4.2;
-/** A pass may never take longer than the fixed minute the strip used to take. */
-const MAX_SECONDS = 60;
-
-/**
- * How often the strip repeats the day's fixtures, and how long one pass takes.
- *
- * A day with one or two fixtures would scroll them through the same 60 s and
- * leave the rest of the bar blank, so the fixtures repeat until a pass is wide
- * enough to fill it, at a steady pace rather than one that crawls, and no pass
- * is slower than the minute the strip used to take whatever the day holds. A
- * strip with nothing to scroll gets no copies and no time: the line standing in
- * for the day is read, not chased.
- */
-export function tickerTrack(items: number): { copies: number; seconds: number } {
-  if (items <= 0) return { copies: 0, seconds: 0 };
-  const copies = Math.min(STRIP_PASS, Math.max(1, Math.ceil(STRIP_PASS / items)));
-  return { copies, seconds: Math.min(MAX_SECONDS, Math.round(items * copies * ENTRY_SECONDS)) };
 }

@@ -216,86 +216,6 @@ img {
   color: var(--muted);
 }
 
-/* ----------------------------------------------------------------- ticker */
-.ticker {
-  overflow: hidden;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  background: linear-gradient(180deg, rgba(9, 13, 18, 0.9), rgba(6, 9, 13, 0.9));
-  mask-image: linear-gradient(90deg, transparent, #000 4%, #000 96%, transparent);
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 4%, #000 96%, transparent);
-}
-
-.ticker__track {
-  display: flex;
-  gap: 26px;
-  width: max-content;
-  padding: 7px 0;
-  animation: ticker 60s linear infinite;
-}
-
-.ticker:hover .ticker__track {
-  animation-play-state: paused;
-}
-
-/* No day to scroll: the bar keeps its height, with nothing running behind it. */
-.ticker--gap .ticker__track {
-  animation: none;
-}
-
-/* A line standing in for the day is read, not chased: one item, centred. */
-.ticker--still .ticker__track {
-  width: auto;
-  justify-content: center;
-  padding: 7px 14px;
-  animation: none;
-}
-
-.ticker__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  color: #9dabb8;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.ticker__item b {
-  font-weight: 500;
-  color: #e6eef4;
-}
-
-.ticker__item .up {
-  color: var(--lime);
-}
-
-.ticker__item .down {
-  color: var(--ember);
-}
-
-.ticker__dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--lime);
-  box-shadow: 0 0 8px var(--lime);
-}
-
-@keyframes ticker {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(-50%);
-  }
-}
-
-/* ------------------------------------------------------------------- main */
-.main {
-  padding: 14px 16px calc(108px + env(safe-area-inset-bottom));
-}
 
 .kicker {
   font-family: var(--mono);
@@ -693,18 +613,14 @@ img {
   color: #93a1ad;
 }
 
-.chip-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 7px;
-  border-radius: 6px;
-  background: rgba(201, 251, 75, 0.12);
-  color: var(--lime);
+/* A card for a match being played says only that: no score, clock or prices. */
+.m-live {
+  margin: 8px 0 2px;
   font-family: var(--mono);
-  font-size: 9px;
-  letter-spacing: 0.08em;
-  font-weight: 500;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #9dabb8;
 }
 
 .chip-time {

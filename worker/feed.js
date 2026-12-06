@@ -209,7 +209,9 @@ export function trimEvent(event) {
       displayClock: event.status.displayClock,
       period: event.status.period,
       clock: event.status.clock,
-      type: pick(event.status.type ?? {}, ['name', 'detail', 'state']),
+      // `completed` is the flag that says a match is over even when ESPN still
+      // reports `state: "in"`; the app reads it before the state.
+      type: pick(event.status.type ?? {}, ['name', 'detail', 'state', 'completed']),
     },
     competitions: [
       {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { merge, pruneMatches, readCache, writeCache } from './feed';
+import { closeStaleLive, merge, pruneMatches, readCache, writeCache } from './feed';
 import type { Match } from './types';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
@@ -88,8 +88,15 @@ describe('pruneMatches', () => {
   });
 
   it('keeps what is in play, even from a day already gone', () => {
-    const pruned = pruneMatches({ live: match({ id: 'live', day: '2020-12-23', state: 'in' }) }, TODAY, NOW);
-    expect(pruned.live).toBeDefined();
+    const live = match({ id: 'live', day: '2020-12-23', state: 'in', kickoff: '2026-12-05T11:30:00Z' });
+    expect(pruneMatches({ live }, TODAY, NOW).live).toBeDefined();
+  });
+
+  it('closes a match the feed left in play long after kick-off', () => {
+    const stuck = match({ id: 'stuck', state: 'in', kickoff: '2026-12-05T08:00:00Z' });
+    const pruned = pruneMatches({ stuck }, TODAY, NOW);
+    expect(pruned.stuck.state).toBe('post');
+    expect(pruned.stuck.clockText).toBe('FT');
   });
 
   it('drops a scheduled fixture whose kick-off is long gone', () => {
@@ -139,6 +146,32 @@ describe('a whole day that no longer carries a fixture', () => {
     expect(
       pruneMatches({ m1: match({ state: 'post' }) }, TODAY, NOW, new Set(), whole([])).m1,
     ).toBeDefined();
+  });
+});
+
+describe('closeStaleLive', () => {
+  it('leaves a match that is still playing alone', () => {
+    const live = match({ state: 'in', minute: 67, kickoff: '2026-12-05T11:00:00Z' });
+    expect(closeStaleLive(live, NOW)).toBe(live);
+  });
+
+  it('closes a match three hours after kick-off, whatever the feed still says', () => {
+    const stuck = match({ state: 'in', minute: 63, kickoff: '2026-12-05T08:00:00Z' });
+    const closed = closeStaleLive(stuck, NOW);
+    expect(closed.state).toBe('post');
+    expect(closed.minute).toBe(90);
+  });
+
+  it('does not touch a match that already ended or has not started', () => {
+    const post = match({ state: 'post', kickoff: '2026-12-05T08:00:00Z' });
+    const pre = match({ state: 'pre', kickoff: '2026-12-05T08:00:00Z' });
+    expect(closeStaleLive(post, NOW)).toBe(post);
+    expect(closeStaleLive(pre, NOW)).toBe(pre);
+  });
+
+  it('keeps a match whose kick-off the feed did not give', () => {
+    const live = match({ state: 'in', kickoff: '' });
+    expect(closeStaleLive(live, NOW)).toBe(live);
   });
 });
 

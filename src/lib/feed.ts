@@ -49,6 +49,23 @@ const KEEP_BEFORE = 1;
 const KEEP_AFTER = 3;
 /** A fixture the feed still calls scheduled this long after kick-off is not real. */
 const STALE_KICKOFF_MS = 3 * 60 * 60 * 1000;
+/** No football match is still being played this long after kick-off. */
+const IN_PLAY_MAX_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Closes a match a reply left in play long after any plausible final whistle.
+ *
+ * A feed that never follows a fixture to its end leaves it `in` for good, and
+ * the app paints it as being played days later — the thing a player notices as
+ * `Jogo a decorrer` on a match that finished yesterday. Kick-off is the one
+ * fact every reply carries, and nothing is still running three hours after it.
+ */
+export function closeStaleLive(match: Match, now = Date.now()): Match {
+  if (match.state !== 'in') return match;
+  const kickoff = Date.parse(match.kickoff);
+  if (!Number.isFinite(kickoff) || now - kickoff <= IN_PLAY_MAX_MS) return match;
+  return { ...match, state: 'post', minute: 90, clockText: 'FT', detail: 'FT' };
+}
 
 /**
  * What the app is allowed to keep.
@@ -75,7 +92,10 @@ export function pruneMatches(
   const first = addDays(today, -KEEP_BEFORE);
   const last = addDays(today, KEEP_AFTER);
   const out: MatchMap = {};
-  for (const [id, match] of Object.entries(matches)) {
+  for (const [id, stale] of Object.entries(matches)) {
+    // A match the feed abandoned in play is closed here, before anything else
+    // reads its state: otherwise it is kept for ever as a fixture in progress.
+    const match = closeStaleLive(stale, now);
     if (pinned.has(id) || match.state === 'in') {
       out[id] = match;
       continue;
@@ -109,7 +129,7 @@ export function writeCache(matches: MatchMap) {
 export async function loadWindow(
   days: string[],
   signal?: AbortSignal,
-): Promise<{ matches: Match[]; whole: Map<string, Set<string>> }> {
+): Promise<{ matches: Match[]; whole: Map<string, Set<string>>; answered: Set<string> }> {
   // If the feed has to be read from ESPN directly, the leagues that had a
   // fixture on that day a moment ago are the ones worth the request.
   const cached = readCache();
@@ -128,15 +148,17 @@ export async function loadWindow(
   );
   const out: Match[] = [];
   const whole = new Map<string, Set<string>>();
+  const answered = new Set<string>();
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
+    answered.add(r.value.day);
     out.push(...r.value.feed.matches);
     if (r.value.feed.whole) whole.set(r.value.day, new Set(r.value.feed.matches.map((m) => m.id)));
   }
   if (out.length === 0 && results.every((r) => r.status === 'rejected')) {
     throw new Error('feed indisponível');
   }
-  return { matches: out, whole };
+  return { matches: out, whole, answered };
 }
 
 /** Live refresh: today's scoreboards, narrowed to the leagues that play today. */

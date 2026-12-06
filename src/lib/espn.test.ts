@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Match } from './types';
-import { DIRECT_LIMIT, LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay } from './espn';
+import { DIRECT_LIMIT, LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay, fetchLeagueDay } from './espn';
 import { observeServerNow, resetClock } from './clock';
 
 /**
@@ -153,7 +153,7 @@ describe('fetchDay', () => {
     expect(feed.calls.every((url) => url.startsWith('/api/feed'))).toBe(true);
   });
 
-  it('stops asking when a round answers nothing, and does not become the feed', async () => {
+  it('asks a round that answered nothing once more, then leaves it for the next pass', async () => {
     const feed = endpoint(20, { stalls: true });
     const espn = vi.fn(async () => {
       throw new Error('ESPN indisponível');
@@ -162,14 +162,47 @@ describe('fetchDay', () => {
       String(input).startsWith('/api/feed') ? feed.impl(input) : espn(),
     );
 
-    const { whole } = await fetchDay('20261201');
-
-    // The uncached first request, then a single round that made no progress.
-    expect(feed.calls).toHaveLength(2);
+    // Nobody answered, so the day failed: it is not a day without games.
+    await expect(fetchDay('20261201')).rejects.toThrow('feed indisponível');
+    // The uncached first request, then each round and the one retry it gets.
+    expect(feed.calls).toHaveLength(1 + Math.ceil(LEAGUES.length / 20) * 2);
     // The leftover is left for the endpoint's next pass, not read from ESPN here.
     expect(espn).not.toHaveBeenCalled();
-    // And an unfinished day may not say anything about a missing fixture.
-    expect(whole).toBe(false);
+  });
+
+  it('recovers a day whose round was refused once, instead of losing the day', async () => {
+    const refused = new Set<string>();
+    const impl = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
+      const params = new URL(url, 'https://betbet.example').searchParams;
+      const asked = params.get('leagues')?.split(',').filter(Boolean) ?? [];
+      const key = asked.join(',');
+      // The first invocation naming a whole chunk is refused, as ESPN does in a
+      // burst; the retry of the same names is answered.
+      const refuse = asked.length > 10 && !refused.has(key);
+      if (refuse) refused.add(key);
+      const leagues: Record<string, unknown[]> = {};
+      for (const slug of asked) if (!refuse) leagues[slug] = [];
+      return {
+        ok: true,
+        json: async () => ({
+          day: params.get('day'),
+          at: 1,
+          leagues,
+          unchanged: [],
+          missing: refuse ? asked : [],
+        }),
+      } as unknown as Response;
+    };
+    vi.stubGlobal('fetch', impl);
+
+    const { whole, matches } = await fetchDay('20261201');
+
+    // A refused round is asked again, so the day still comes whole.
+    expect(refused.size).toBeGreaterThan(0);
+    expect(whole).toBe(true);
+    expect(matches).toHaveLength(0);
   });
 
   it('reads only a handful of scoreboards when the endpoint is down', async () => {
@@ -219,6 +252,31 @@ describe('fetchDay', () => {
     // An empty screen would read as "there is nothing to bet on"; it is a failure.
     await expect(fetchDay('20261201')).rejects.toThrow('feed indisponível');
     expect(espn).toHaveBeenCalled();
+  });
+});
+
+describe('a reply that still calls a finished match in play', () => {
+  it('reads ESPN\'s completed flag before the state it carries', async () => {
+    const event = {
+      id: '900',
+      date: '2026-12-01T20:00:00Z',
+      status: { type: { state: 'in', completed: true, detail: 'FT' }, clock: 5400, period: 2 },
+      competitions: [
+        {
+          competitors: [
+            { homeAway: 'home', score: '2', team: { displayName: 'A', abbreviation: 'A' } },
+            { homeAway: 'away', score: '1', team: { displayName: 'B', abbreviation: 'B' } },
+          ],
+        },
+      ],
+    };
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ events: [event] }) }) as unknown as Response);
+
+    const [match] = await fetchLeagueDay({ slug: 'eng.1', name: 'Premier League', abbr: 'ING' }, '2026-12-01');
+
+    expect(match.state).toBe('post');
+    expect(match.clockText).toBe('FT');
+    expect(match.home.score).toBe(2);
   });
 });
 
