@@ -13,8 +13,8 @@ import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, bettingOpen, buildMarkets, feedStale, hasMarket, marketLabel } from './lib/espn';
-import { dayState, fixturesOn, leagueFor, leaguesOn, liveOn } from './lib/filters';
+import { LEAGUES, bettingOpen, buildMarkets, feedStale, marketLabel } from './lib/espn';
+import { dayState, fixturesOn, leagueFor, leaguesOn, listed } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -487,8 +487,9 @@ export default function App() {
     };
   }, [store]);
 
-  // Fixtures ESPN does not price cannot be bet on: they stay out of the list.
-  const all = useMemo(() => sortMatches(Object.values(matches).filter(hasMarket)), [matches]);
+  // A priced fixture is what the list is for. A finished one stays even after
+  // the feed drops its prices: the result is what the list is asked for then.
+  const all = useMemo(() => sortMatches(Object.values(matches).filter(listed)), [matches]);
   const rescueLeft = progress.lastRescue !== today;
   const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);
   const live = useMemo(() => all.filter((m) => m.state === 'in'), [all]);
@@ -519,13 +520,8 @@ export default function App() {
     return [...map.values()];
   }, [visible]);
 
-  // The live strip is part of the page, so the date filters it too; a match
-  // still running from before midnight stays on today's list.
-  const liveDay = useMemo(() => liveOn(live, day, today, null), [live, day, today]);
-  const liveVisible = useMemo(
-    () => (leagueFilter ? liveDay.filter((m) => m.league === leagueFilter) : liveDay),
-    [liveDay, leagueFilter],
-  );
+  // A match being played belongs to the live screen alone: the games list is
+  // for what can still be picked and for what already has a result.
   // Fixtures win over both the skeleton and the failure: what is on screen is
   // never blanked by a refresh, and only a day that answered with nothing is
   // "no games".
@@ -533,7 +529,7 @@ export default function App() {
     day,
     dayLoad,
     loadedDays.current.has(day),
-    visible.length + liveVisible.length,
+    visible.length,
     loading,
   );
 
@@ -968,7 +964,7 @@ export default function App() {
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
-  const renderCard = (match: Match, liveDetail = false) => (
+  const renderCard = (match: Match) => (
     <MatchCard
       key={match.id}
       match={match}
@@ -976,7 +972,6 @@ export default function App() {
       onPick={toggle}
       onOpen={openCard}
       unconfirmed={oddsUnconfirmed}
-      liveDetail={liveDetail}
     />
   );
 
@@ -1154,17 +1149,6 @@ export default function App() {
               </div>
             )}
 
-            {liveVisible.length > 0 && (
-              <>
-                <div className="sec">
-                  <h2>Em direto</h2>
-                  <span className="line" />
-                  <span className="count">{liveVisible.length}</span>
-                </div>
-                <div className="list">{liveVisible.map((match) => renderCard(match))}</div>
-              </>
-            )}
-
             {dayView === 'loading' && (
               <div className="list" style={{ marginTop: 16 }}>
                 <div className="sk" />
@@ -1177,7 +1161,7 @@ export default function App() {
               <div className="empty" style={{ marginTop: 16 }}>
                 <IconInfo />
                 <h3>Sem jogos</h3>
-                <p>Não há partidas com mercado neste dia. Experimenta outro dia.</p>
+                <p>Não há partidas neste dia. Experimenta outro dia.</p>
               </div>
             )}
 
@@ -1227,7 +1211,7 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="list">{live.map((match) => renderCard(match, true))}</div>
+              <div className="list">{live.map((match) => renderCard(match))}</div>
             )}
           </>
         )}

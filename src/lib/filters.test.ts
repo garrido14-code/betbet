@@ -4,7 +4,7 @@ import {
   fixturesOn,
   leagueFor,
   leaguesOn,
-  liveOn,
+  listed,
 } from './filters';
 import type { Match } from './types';
 
@@ -30,6 +30,31 @@ function match(over: Partial<Match> = {}): Match {
     ...over,
   };
 }
+
+describe('listed', () => {
+  const priced = {
+    home: 2.1,
+    draw: 3.2,
+    away: 3.4,
+    totalLine: 2.5,
+    over: 1.9,
+    under: 1.9,
+    provider: 'ESPN BET',
+  };
+
+  it('keeps a finished fixture after the feed drops its prices', () => {
+    expect(listed(match({ state: 'post', raw: null }))).toBe(true);
+  });
+
+  it('keeps a priced fixture before kick-off', () => {
+    expect(listed(match({ raw: priced }))).toBe(true);
+  });
+
+  it('leaves out an unpriced fixture that is not finished', () => {
+    expect(listed(match({ state: 'pre', raw: null }))).toBe(false);
+    expect(listed(match({ state: 'in', raw: null }))).toBe(false);
+  });
+});
 
 describe('fixturesOn', () => {
   it('keeps only the fixtures of the day on screen', () => {
@@ -69,31 +94,6 @@ describe('leagueFor', () => {
 
   it('has no filter when nothing is chosen', () => {
     expect(leagueFor(null, [match({ league: 'eng.1' })])).toBeNull();
-  });
-});
-
-describe('liveOn', () => {
-  const live = [
-    match({ id: 'now', state: 'in', day: TODAY }),
-    match({ id: 'overnight', state: 'in', day: '2026-12-04' }),
-    match({ id: 'later', state: 'in', day: TOMORROW }),
-    match({ id: 'esp', state: 'in', day: TODAY, league: 'esp.1' }),
-  ];
-
-  it('shows the live games of the day on screen only', () => {
-    expect(liveOn(live, TOMORROW, TODAY, null).map((m) => m.id)).toEqual(['later']);
-  });
-
-  it('keeps a match still running after midnight on today', () => {
-    expect(liveOn(live, TODAY, TODAY, null).map((m) => m.id)).toEqual(['now', 'overnight', 'esp']);
-  });
-
-  it('only shows an overnight game on its own day once today has moved on', () => {
-    expect(liveOn(live, '2026-12-04', TODAY, null).map((m) => m.id)).toEqual(['overnight']);
-  });
-
-  it('applies the league to the live strip too', () => {
-    expect(liveOn(live, TODAY, TODAY, 'esp.1').map((m) => m.id)).toEqual(['esp']);
   });
 });
 

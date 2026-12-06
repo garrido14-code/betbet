@@ -461,6 +461,12 @@ img {
 }
 
 /* ------------------------------------------------------------- match card */
+/* The tab bar is fixed over the page: the last card's markets need room
+   underneath or they end up under the buttons. */
+.main {
+  padding-bottom: calc(78px + env(safe-area-inset-bottom));
+}
+
 .list {
   display: grid;
   gap: 9px;
@@ -622,16 +628,6 @@ img {
   font-size: 9.5px;
   letter-spacing: 0.1em;
   color: var(--lime);
-}
-
-/* A card for a match being played says only that: no score, clock or prices. */
-.m-live {
-  margin: 8px 0 2px;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: #9dabb8;
 }
 
 .chip-time {

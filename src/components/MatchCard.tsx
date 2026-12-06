@@ -11,14 +11,14 @@ interface Props {
   onOpen: (id: string) => void;
   /** Odds come from a feed that has not confirmed for a while. */
   unconfirmed?: boolean;
-  /** The live screen: a match being played shows its score and clock there. */
-  liveDetail?: boolean;
 }
 
-function TeamRow({ match, side, score = true }: { match: Match; side: 'home' | 'away'; score?: boolean }) {
+function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
   const team = match[side];
   const other = side === 'home' ? match.away : match.home;
-  const showScore = score && match.state !== 'pre' && !match.postponed;
+  // A match being played only reaches a card on the live screen, so its result
+  // always belongs there; a fixture still to start has no result to show.
+  const showScore = match.state !== 'pre' && !match.postponed;
   const cls =
     showScore && team.score !== null && other.score !== null
       ? team.score > other.score
@@ -36,7 +36,7 @@ function TeamRow({ match, side, score = true }: { match: Match; side: 'home' | '
   );
 }
 
-export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, liveDetail }: Props) {
+export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Props) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
   const post = match.state === 'post';
@@ -57,7 +57,7 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, live
         <span className="lg">{leagueLabel(match)}</span>
         <span className="grow" />
         {post && !live && <span className="chip-ft">{match.detail || 'FT'}</span>}
-        {live && liveDetail && (
+        {live && (
           <span className="chip-live">
             <i className="dot" />
             {match.clockText || `${match.minute}'`}
@@ -71,13 +71,9 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, live
       </div>
 
       <div className="m-teams">
-        <TeamRow match={match} side="home" score={!live || liveDetail} />
-        <TeamRow match={match} side="away" score={!live || liveDetail} />
+        <TeamRow match={match} side="home" />
+        <TeamRow match={match} side="away" />
       </div>
-
-      {/* On the games list a match being played says only that; the live screen
-          asks for it, and there the score and clock are the point. */}
-      {live && !liveDetail && <p className="m-live">Jogo a decorrer.</p>}
 
       {!live && !mk.accepting && !post && <p className="odds-unco">{mk.closedReason}.</p>}
 

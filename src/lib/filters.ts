@@ -8,8 +8,21 @@
  * to the day it kicked off.
  */
 
+import { hasMarket } from './espn';
 import { LEAGUES } from './leagues';
 import type { League, Match } from './types';
+
+/**
+ * Whether the games list carries a fixture.
+ *
+ * A priced fixture is what the list is for. A finished one is carried even with
+ * no prices left: the feed drops the odds at the final whistle, and the result
+ * is exactly what a player comes back to check. Before or during the match, no
+ * market is nothing to show — and nothing to bet.
+ */
+export function listed(match: Match): boolean {
+  return match.state === 'post' || hasMarket(match);
+}
 
 /** The fixtures of one calendar day (Lisbon days, as the feed labels them). */
 export function fixturesOn(matches: Match[], day: string): Match[] {
@@ -38,28 +51,6 @@ export function leagueFor(
   if (!league) return null;
   if (dayFixtures.some((match) => match.league === league)) return league;
   return pending ? league : null;
-}
-
-/**
- * Live games to show under the selected date.
- *
- * A match that is still in play belongs to the day it kicked off; on today it
- * stays visible even when it kicked off before midnight, so it never vanishes
- * from the list while it is being played. `live` is expected to hold in-play
- * matches already.
- */
-export function liveOn(
-  live: Match[],
-  day: string,
-  today: string,
-  league: string | null,
-): Match[] {
-  return live.filter((match) => {
-    if (league && match.league !== league) return false;
-    // Still in play after midnight: it belongs to today as well as to the day
-    // it kicked off. A live match cannot be tomorrow's, so nothing future slips in.
-    return match.day === day || (day === today && match.day < today);
-  });
 }
 
 /** How the day on screen is loading, as the app knows it. */
