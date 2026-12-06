@@ -257,6 +257,8 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
 const FEED = '/api/feed';
 /** Leagues a follow-up request may name; one Worker invocation fetches this many. */
 const FEED_CHUNK = 20;
+/** The smaller round a refused one is split into: what ESPN answers in a burst. */
+const FEED_HALF = 10;
 /**
  * Scoreboards a phone may read straight from ESPN when the endpoint is down.
  *
@@ -399,16 +401,23 @@ export async function fetchDay(
   // a moment, and every scoreboard of that invocation fails. That is not a day
   // without those competitions, and abandoning the rest of the day over it is
   // how the list ended up empty while the feed was answering a second later.
-  // The same names are asked once more; a second refusal is left for the
-  // Worker's next pass, and the remaining rounds still load.
-  const queue: string[][] = [];
-  for (let i = 0; i < pending.length; i += FEED_CHUNK) queue.push(pending.slice(i, i + FEED_CHUNK));
+  //
+  // A refused round is asked once more. A round of twenty refused twice is
+  // split into two of ten — the smaller request is the one ESPN answers —
+  // before those competitions are left for the Worker's next pass. The budget
+  // covers that worst case for the whole table: eleven rounds, the eleven
+  // retries and the twenty-two halves they split into.
+  const queue: Array<{ slugs: string[]; split: boolean }> = [];
+  for (let i = 0; i < pending.length; i += FEED_CHUNK) {
+    queue.push({ slugs: pending.slice(i, i + FEED_CHUNK), split: false });
+  }
   const retried = new Set<string>();
   let rounds = 0;
-  const maxRounds = Math.ceil(LEAGUES.length / FEED_CHUNK) * 2;
+  const maxRounds = Math.ceil(LEAGUES.length / FEED_CHUNK) * 4;
   while (queue.length > 0 && rounds < maxRounds) {
     rounds += 1;
-    const chunk = queue.shift() as string[];
+    const round = queue.shift() as { slugs: string[]; split: boolean };
+    const chunk = round.slugs;
     let reply: FeedReply;
     try {
       reply = await getFeed({ day: stamp, leagues: chunk.join(',') }, signal);
@@ -422,10 +431,20 @@ export async function fetchDay(
     pending = pending.filter((slug) => !got.has(slug));
     const missed = chunk.filter((slug) => !got.has(slug));
     if (missed.length === 0) continue;
+    // A half is already the smaller request: a refusal there is final.
+    if (round.split) continue;
     const key = missed.join(',');
     if (!retried.has(key)) {
       retried.add(key);
-      queue.push(missed);
+      queue.push({ slugs: missed, split: false });
+      continue;
+    }
+    if (missed.length > FEED_HALF) {
+      const half = Math.ceil(missed.length / 2);
+      queue.push(
+        { slugs: missed.slice(0, half), split: true },
+        { slugs: missed.slice(half), split: true },
+      );
     }
   }
   // Nothing answered at all is not a day without games: the Worker may be out

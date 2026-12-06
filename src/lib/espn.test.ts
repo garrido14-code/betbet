@@ -164,10 +164,45 @@ describe('fetchDay', () => {
 
     // Nobody answered, so the day failed: it is not a day without games.
     await expect(fetchDay('20261201')).rejects.toThrow('feed indisponível');
-    // The uncached first request, then each round and the one retry it gets.
-    expect(feed.calls).toHaveLength(1 + Math.ceil(LEAGUES.length / 20) * 2);
+    // The uncached first request, then eleven rounds, their retries and the
+    // twenty-two halves they split into — the whole round budget, and no more.
+    expect(feed.calls).toHaveLength(1 + Math.ceil(LEAGUES.length / 20) * 4);
     // The leftover is left for the endpoint's next pass, not read from ESPN here.
     expect(espn).not.toHaveBeenCalled();
+  });
+
+  it('splits a round refused twice into two of ten before giving up on those leagues', async () => {
+    const sizes: number[] = [];
+    const impl = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
+      const params = new URL(url, 'https://betbet.example').searchParams;
+      const asked = params.get('leagues')?.split(',').filter(Boolean) ?? [];
+      sizes.push(asked.length);
+      // Twenty at a time is refused, every time; ten at a time is answered.
+      const refused = asked.length > 10;
+      const leagues: Record<string, unknown[]> = {};
+      for (const slug of asked) if (!refused) leagues[slug] = [];
+      return {
+        ok: true,
+        json: async () => ({
+          day: params.get('day'),
+          at: 1,
+          leagues,
+          unchanged: [],
+          missing: refused ? asked : [],
+        }),
+      } as unknown as Response;
+    };
+    vi.stubGlobal('fetch', impl);
+
+    const { whole, matches } = await fetchDay('20261201');
+
+    // The day still comes whole, through rounds of ten.
+    expect(whole).toBe(true);
+    expect(matches).toHaveLength(0);
+    expect(sizes.filter((n) => n === 10)).toHaveLength(Math.ceil(LEAGUES.length / 20) * 2);
+    expect(Math.max(...sizes)).toBe(20);
   });
 
   it('recovers a day whose round was refused once, instead of losing the day', async () => {
