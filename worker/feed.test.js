@@ -845,6 +845,20 @@ describe('handleFeed', () => {
     expect(Object.keys(body.leagues)).toHaveLength(2);
   });
 
+  it('keeps a live board for twelve seconds, not half a minute', async () => {
+    const { ask, fetch } = harness();
+    await ask({ day: 'live', leagues: 'eng.1' });
+    const before = fetch.calls.length;
+
+    // Ten seconds is inside the TTL the live tab polls on: still the same board.
+    await ask({ day: 'live', leagues: 'eng.1' }, T0 + 10_000);
+    expect(fetch.calls).toHaveLength(before);
+
+    // Thirteen, and a goal would be waiting behind this one.
+    await ask({ day: 'live', leagues: 'eng.1' }, T0 + 13_000);
+    expect(fetch.calls.length).toBe(before + 1);
+  });
+
   it('keeps a finished day for ten minutes', async () => {
     const { ask, fetch } = harness();
     await ask({ day: DAY, leagues: 'eng.1' });

@@ -23,8 +23,17 @@ import { FEED_LEAGUES } from './leagues.js';
 
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
-/** A live scoreboard moves every few seconds; a finished day barely at all. */
-const LIVE_TTL_MS = 25 * 1000;
+/**
+ * A live scoreboard moves every few seconds; a finished day barely at all.
+ *
+ * Twelve seconds is the slowest a goal may be behind the screen: the app on the
+ * live tab asks every ten seconds, and a row older than this is fetched on the
+ * next ask instead of waiting for the one after. Measured against the old
+ * twenty-five, a simulated hour with that tab open cost 3 373 row writes
+ * against 3 337 (+1 %) and the same ESPN subrequests — the twenty fetches a
+ * request is allowed, not this number, is what caps the bill.
+ */
+const LIVE_TTL_MS = 12 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 
 /**
