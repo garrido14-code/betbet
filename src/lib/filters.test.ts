@@ -51,9 +51,12 @@ describe('listed', () => {
     expect(listed(match({ raw: priced }))).toBe(true);
   });
 
-  it('leaves out an unpriced fixture that is not finished', () => {
+  it('keeps a match being played even when the feed has no prices for it', () => {
+    expect(listed(match({ state: 'in', raw: null }))).toBe(true);
+  });
+
+  it('leaves out a fixture still to start that has no market', () => {
     expect(listed(match({ state: 'pre', raw: null }))).toBe(false);
-    expect(listed(match({ state: 'in', raw: null }))).toBe(false);
   });
 });
 
@@ -64,15 +67,25 @@ describe('splitFixtures', () => {
       match({ id: 'later', state: 'pre' }),
       match({ id: 'now', state: 'in' }),
     ];
-    const { upcoming, finished } = splitFixtures(list);
+    const { upcoming, unplayed, finished } = splitFixtures(list);
     expect(upcoming.map((m) => m.id)).toEqual(['later']);
     expect(finished.map((m) => m.id)).toEqual(['done']);
+    expect(unplayed).toHaveLength(0);
   });
 
-  it('leaves a match being played out of both lists', () => {
-    const { upcoming, finished } = splitFixtures([match({ state: 'in' })]);
+  it('leaves a match being played out of every list', () => {
+    const { upcoming, unplayed, finished } = splitFixtures([match({ state: 'in' })]);
     expect(upcoming).toHaveLength(0);
+    expect(unplayed).toHaveLength(0);
     expect(finished).toHaveLength(0);
+  });
+
+  it('keeps a fixture that was never played out of the results', () => {
+    const postponed = match({ id: 'pp', state: 'post', postponed: true, detail: 'Postponed' });
+    const { upcoming, unplayed, finished } = splitFixtures([postponed, match({ id: 'done', state: 'post' })]);
+    expect(unplayed.map((m) => m.id)).toEqual(['pp']);
+    expect(finished.map((m) => m.id)).toEqual(['done']);
+    expect(upcoming).toHaveLength(0);
   });
 });
 

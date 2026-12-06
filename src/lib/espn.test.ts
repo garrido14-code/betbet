@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Match } from './types';
-import { DIRECT_LIMIT, LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay, fetchLeagueDay } from './espn';
+import { DIRECT_LIMIT, LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay, fetchLeagueDay, unplayedLabel } from './espn';
 import { observeServerNow, resetClock } from './clock';
 
 /**
@@ -34,6 +34,15 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
   };
   return { calls, stored, impl };
 }
+
+describe('unplayedLabel', () => {
+  it('names why a fixture was not played, from the feed’s own detail', () => {
+    expect(unplayedLabel('Postponed')).toBe('ADIADO');
+    expect(unplayedLabel('Canceled')).toBe('CANCELADO');
+    expect(unplayedLabel('Abandoned')).toBe('ABANDONADO');
+    expect(unplayedLabel('')).toBe('ADIADO');
+  });
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();

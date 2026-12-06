@@ -13,26 +13,35 @@ import { LEAGUES } from './leagues';
 import type { League, Match } from './types';
 
 /**
- * Whether the games list carries a fixture.
+ * Whether the feed's list carries a fixture.
  *
- * A priced fixture is what the list is for. A finished one is carried even with
- * no prices left: the feed drops the odds at the final whistle, and the result
- * is exactly what a player comes back to check. Before or during the match, no
- * market is nothing to show — and nothing to bet.
+ * Only a fixture still to start needs a market: it is what can be picked. Once
+ * it is under way or over, the odds stop being the point — the feed drops them
+ * at the final whistle and they may never have come for a competition it does
+ * not price, and the live screen and the result are still worth showing.
  */
 export function listed(match: Match): boolean {
-  return match.state === 'post' || hasMarket(match);
+  return match.state !== 'pre' || hasMarket(match);
 }
 
 /**
- * A day's list in the order it reads: what is still to come first, what has
- * finished below. A match being played belongs to neither — it is the live
- * screen's, and it never sits in the games list.
+ * A day's list in the order it reads: what is still to come first, then the
+ * fixtures that were never played, then what has finished. A match being played
+ * belongs to none of them — it is the live screen's, and it never sits in the
+ * games list.
+ *
+ * A postponed fixture arrives `post` from the feed but has no result: it keeps
+ * its own bucket, or it would read as a final whistle that never happened.
  */
-export function splitFixtures(matches: Match[]): { upcoming: Match[]; finished: Match[] } {
+export function splitFixtures(matches: Match[]): {
+  upcoming: Match[];
+  unplayed: Match[];
+  finished: Match[];
+} {
   return {
-    upcoming: matches.filter((match) => match.state === 'pre'),
-    finished: matches.filter((match) => match.state === 'post'),
+    upcoming: matches.filter((match) => match.state === 'pre' && !match.postponed),
+    unplayed: matches.filter((match) => match.postponed),
+    finished: matches.filter((match) => match.state === 'post' && !match.postponed),
   };
 }
 

@@ -522,8 +522,9 @@ export default function App() {
   // What can still be picked comes first; what already has a result sits in
   // its own section below, so a morning of finished matches does not bury the
   // afternoon's fixtures. A match being played is the live screen's alone.
-  const { upcoming, finished } = useMemo(() => splitFixtures(visible), [visible]);
+  const { upcoming, unplayed, finished } = useMemo(() => splitFixtures(visible), [visible]);
   const groups = useMemo(() => groupByLeague(upcoming), [upcoming]);
+  const unplayedGroups = useMemo(() => groupByLeague(unplayed), [unplayed]);
   const doneGroups = useMemo(() => groupByLeague(finished), [finished]);
 
   // A match being played belongs to the live screen alone: the games list is
@@ -1192,6 +1193,26 @@ export default function App() {
                 <div className="list">{group.matches.map((match) => renderCard(match))}</div>
               </section>
             ))}
+
+            {unplayedGroups.length > 0 && (
+              <>
+                <div className="sec" style={{ marginTop: 18 }}>
+                  <h2>Sem resultado</h2>
+                  <span className="line" />
+                  <span className="count">{unplayed.length}</span>
+                </div>
+                {unplayedGroups.map((group) => (
+                  <section key={`unplayed-${group.name}`}>
+                    <div className="sec">
+                      <h2>{group.name}</h2>
+                      <span className="line" />
+                      <span className="count">{group.matches.length}</span>
+                    </div>
+                    <div className="list">{group.matches.map((match) => renderCard(match))}</div>
+                  </section>
+                ))}
+              </>
+            )}
 
             {doneGroups.length > 0 && (
               <>

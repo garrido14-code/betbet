@@ -1,4 +1,4 @@
-import { buildMarkets, leagueLabel, marketShort } from '../lib/espn';
+import { buildMarkets, leagueLabel, marketShort, unplayedLabel } from '../lib/espn';
 import { kickoffRelative, timeOfDay } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
 import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
@@ -56,7 +56,11 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
       <div className="m-top">
         <span className="lg">{leagueLabel(match)}</span>
         <span className="grow" />
-        {post && !live && <span className="chip-ft">{match.detail || 'FT'}</span>}
+        {post && !live && (
+          <span className="chip-ft">
+            {match.postponed ? unplayedLabel(match.detail) : match.detail || 'FT'}
+          </span>
+        )}
         {live && (
           <span className="chip-live">
             <i className="dot" />
@@ -96,7 +100,11 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed }: Pr
           </div>
         ) : (
           <p className="muted" style={{ marginTop: 4 }}>
-            {post ? 'Jogo terminado.' : 'Sem mercado disponível para este jogo.'}
+            {match.postponed
+              ? 'Este jogo não se realizou.'
+              : post
+                ? 'Jogo terminado.'
+                : 'Sem mercado disponível para este jogo.'}
           </p>
         ))}
     </article>

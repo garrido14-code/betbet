@@ -677,6 +677,14 @@ function pregameValue(
  * bet on — a card that can only say "sem mercado" is noise, so those fixtures
  * never reach the list the player sees.
  */
+/** ESPN's own word for a fixture that never got played, in the app's language. */
+export function unplayedLabel(detail: string): string {
+  const text = (detail || '').toUpperCase();
+  if (text.includes('CANCEL')) return 'CANCELADO';
+  if (text.includes('ABANDON')) return 'ABANDONADO';
+  return 'ADIADO';
+}
+
 export function hasMarket(match: Match): boolean {
   const raw = match.raw;
   if (!raw) return false;
