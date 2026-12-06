@@ -68,7 +68,9 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal
             {goal}
           </span>
         )}
-        {live && (
+        {/* The badge already names the minute: a second clock beside it repeats
+            the same `45'+4'` and reads as two different things. */}
+        {live && !goal && (
           <span className="chip-live">
             <i className="dot" />
             {match.clockText || `${match.minute}'`}

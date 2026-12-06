@@ -27,3 +27,27 @@ export function scoredSince(previous: string | undefined, match: Match): boolean
   if (!Number.isFinite(wasHome) || !Number.isFinite(wasAway)) return false;
   return (match.home.score ?? 0) > wasHome || (match.away.score ?? 0) > wasAway;
 }
+
+/** A goal mark on a card, stamped so a newer one can replace it. */
+export interface GoalMark {
+  label: string;
+  at: number;
+}
+
+/**
+ * Drops the marks whose timer has run out, and only those.
+ *
+ * A card can score twice within the few seconds a mark lives. The older timer
+ * must not take the newer mark with it, so each mark carries the stamp of the
+ * one it replaced and is removed only if it is still the mark on the card.
+ */
+export function clearMarks<T extends { at: number }>(
+  marks: Record<string, T>,
+  fired: Record<string, T>,
+): Record<string, T> {
+  const next = { ...marks };
+  for (const [id, mark] of Object.entries(fired)) {
+    if (next[id]?.at === mark.at) delete next[id];
+  }
+  return next;
+}

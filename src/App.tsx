@@ -15,7 +15,8 @@ import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, marketLabel } from './lib/espn';
 import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
-import { scoreKey, scoredSince } from './lib/live';
+import { clearMarks, scoreKey, scoredSince } from './lib/live';
+import type { GoalMark } from './lib/live';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -512,7 +513,7 @@ export default function App() {
 
   // A goal detected by the alerts below also lights up the card it happened on.
   const goalTimers = useRef<number[]>([]);
-  const [goals, setGoals] = useState<Record<string, string>>({});
+  const [goals, setGoals] = useState<Record<string, GoalMark>>({});
   useEffect(
     () => () => {
       for (const timer of goalTimers.current) window.clearTimeout(timer);
@@ -674,7 +675,7 @@ export default function App() {
   // so a glance at the list is enough even when the toast was missed.
   useEffect(() => {
     const next = new Map<string, string>();
-    const fresh: Record<string, string> = {};
+    const fresh: Record<string, GoalMark> = {};
     for (const match of all) {
       if (match.state !== 'in') continue;
       if (scoredSince(scores.current.get(match.id), match)) {
@@ -683,22 +684,15 @@ export default function App() {
         notify(`Golo · ${line}`, 'win');
         systemNotify('Golo!', `${line} · ${match.leagueAbbr} ${when}`);
         buzz(24);
-        fresh[match.id] = `GOLO ${when}`;
+        fresh[match.id] = { label: `GOLO ${when}`, at: Date.now() };
       }
       next.set(match.id, scoreKey(match));
     }
     scores.current = next;
-    const ids = Object.keys(fresh);
-    if (ids.length === 0) return;
+    if (Object.keys(fresh).length === 0) return;
     setGoals((old) => ({ ...old, ...fresh }));
     goalTimers.current.push(
-      window.setTimeout(() => {
-        setGoals((old) => {
-          const copy = { ...old };
-          for (const id of ids) delete copy[id];
-          return copy;
-        });
-      }, GOAL_FLASH_MS),
+      window.setTimeout(() => setGoals((old) => clearMarks(old, fresh)), GOAL_FLASH_MS),
     );
   }, [all, notify]);
 
@@ -1291,7 +1285,7 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="list">{live.map((match) => renderCard(match, goals[match.id]))}</div>
+              <div className="list">{live.map((match) => renderCard(match, goals[match.id]?.label))}</div>
             )}
           </>
         )}

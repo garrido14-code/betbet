@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Match } from './types';
-import { scoreKey, scoredSince } from './live';
+import { clearMarks, scoreKey, scoredSince } from './live';
 
 function match(over: Partial<Match> = {}): Match {
   return {
@@ -55,5 +55,28 @@ describe('scoredSince', () => {
     expect(scoredSince(undefined, withScore(2, 0))).toBe(false);
     expect(scoredSince('0:0', withScore(1, 0, { state: 'post' }))).toBe(false);
     expect(scoredSince('0:0', withScore(1, 0, { state: 'pre' }))).toBe(false);
+  });
+});
+
+describe('clearMarks', () => {
+  const first = { label: "GOLO 12'", at: 1000 };
+  const second = { label: "GOLO 48'", at: 2000 };
+
+  it('takes the mark its timer was set for', () => {
+    expect(clearMarks({ a: first }, { a: first })).toEqual({});
+  });
+
+  it('leaves a newer mark on the same card alone', () => {
+    expect(clearMarks({ a: second }, { a: first })).toEqual({ a: second });
+  });
+
+  it('ignores a card that no longer has a mark', () => {
+    expect(clearMarks({}, { a: first })).toEqual({});
+  });
+
+  it('does not change the map it was given', () => {
+    const marks = { a: first, b: second };
+    clearMarks(marks, { a: first });
+    expect(marks).toEqual({ a: first, b: second });
   });
 });
