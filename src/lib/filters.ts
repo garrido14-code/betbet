@@ -45,6 +45,16 @@ export function splitFixtures(matches: Match[]): {
   };
 }
 
+/**
+ * The results as they read: the latest first, and only as many as were asked
+ * for. A day can end with eighty of them, which is a tail to skim, not a page
+ * to walk — the caller asks for a handful and opens the rest on request.
+ */
+export function latestResults(matches: Match[], limit?: number): Match[] {
+  const list = [...matches].sort((a, b) => Date.parse(b.kickoff) - Date.parse(a.kickoff));
+  return limit === undefined ? list : list.slice(0, limit);
+}
+
 /** The fixtures of one calendar day (Lisbon days, as the feed labels them). */
 export function fixturesOn(matches: Match[], day: string): Match[] {
   if (!day) return [];

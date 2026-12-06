@@ -14,7 +14,7 @@ import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedStale, marketLabel } from './lib/espn';
-import { dayState, fixturesOn, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
+import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
 import { STALE_WARNING, feedState } from './lib/freshness';
 import {
@@ -92,6 +92,9 @@ const MANUAL_RESOLVE_LIMIT = 40;
  * minute, so the margin absorbs clock and network jitter.
  */
 const SETTLE_POLL_MS = 65 * 1000;
+
+/** How many results the tail of the list shows before it is opened. */
+const RESULTS_PREVIEW = 6;
 
 function groupByLeague(list: Match[]) {
   const map = new Map<string, { name: string; matches: Match[] }>();
@@ -527,6 +530,13 @@ export default function App() {
   // The bottom blocks are flat on purpose: a league with matches in both gets
   // one heading up top and its results below, never the same heading twice —
   // every card already names its own competition.
+  const [allResults, setAllResults] = useState(false);
+  const results = useMemo(
+    () => latestResults(finished, allResults ? undefined : RESULTS_PREVIEW),
+    [finished, allResults],
+  );
+  // A new day starts collapsed: the results are a tail to skim, not the page.
+  useEffect(() => setAllResults(false), [day]);
 
   // A match being played belongs to the live screen alone: the games list is
   // for what can still be picked and for what already has a result.
@@ -1213,7 +1223,17 @@ export default function App() {
                   <span className="line" />
                   <span className="count">{finished.length}</span>
                 </div>
-                <div className="list">{finished.map((match) => renderCard(match))}</div>
+                <div className="list">{results.map((match) => renderCard(match))}</div>
+                {finished.length > RESULTS_PREVIEW && (
+                  <button
+                    type="button"
+                    className="cta ghost"
+                    style={{ marginTop: 10 }}
+                    onClick={() => setAllResults((open) => !open)}
+                  >
+                    {allResults ? 'Ver menos' : `Ver os ${finished.length} terminados`}
+                  </button>
+                )}
               </>
             )}
           </>

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   dayState,
   fixturesOn,
+  latestResults,
   leagueFor,
   leaguesOn,
   listed,
@@ -57,6 +58,26 @@ describe('listed', () => {
 
   it('leaves out a fixture still to start that has no market', () => {
     expect(listed(match({ state: 'pre', raw: null }))).toBe(false);
+  });
+});
+
+describe('latestResults', () => {
+  const early = match({ id: 'early', state: 'post', kickoff: '2026-12-05T13:00:00Z' });
+  const late = match({ id: 'late', state: 'post', kickoff: '2026-12-05T21:00:00Z' });
+  const mid = match({ id: 'mid', state: 'post', kickoff: '2026-12-05T17:00:00Z' });
+
+  it('puts the most recent result first', () => {
+    expect(latestResults([early, late, mid]).map((m) => m.id)).toEqual(['late', 'mid', 'early']);
+  });
+
+  it('shows only as many as asked, keeping the latest', () => {
+    expect(latestResults([early, late, mid], 2).map((m) => m.id)).toEqual(['late', 'mid']);
+  });
+
+  it('leaves the list it was given untouched', () => {
+    const list = [early, late];
+    latestResults(list);
+    expect(list.map((m) => m.id)).toEqual(['early', 'late']);
   });
 });
 
