@@ -13,6 +13,7 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
   const stored = new Set<string>();
   const impl = async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url.startsWith('/api/portugal')) return portugal();
     calls.push(url);
     if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
     const params = new URL(url, 'https://betbet.example').searchParams;
@@ -33,6 +34,23 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
     } as unknown as Response;
   };
   return { calls, stored, impl };
+}
+
+const PORTUGUESE = LEAGUES.filter((league) => league.external).map((league) => league.slug);
+const FED = LEAGUES.filter((league) => !league.external);
+
+/** The second provider, answering both Portuguese competitions (empty by default). */
+function portugal(answer: string[] = PORTUGUESE) {
+  return {
+    ok: true,
+    json: async () => ({
+      day: '20261201',
+      at: 1,
+      leagues: Object.fromEntries(answer.map((slug) => [slug, []])),
+      unchanged: [],
+      missing: [],
+    }),
+  } as unknown as Response;
 }
 
 describe('unplayedLabel', () => {
@@ -156,8 +174,8 @@ describe('fetchDay', () => {
     await fetchDay('20261201');
 
     // One request for everything cached, then 220 / 20 rounds.
-    expect(feed.calls).toHaveLength(1 + Math.ceil(LEAGUES.length / 20));
-    expect(feed.stored.size).toBe(LEAGUES.length);
+    expect(feed.calls).toHaveLength(1 + Math.ceil(FED.length / 20));
+    expect(feed.stored.size).toBe(FED.length);
     // Nothing went to ESPN: the endpoint covered the day.
     expect(feed.calls.every((url) => url.startsWith('/api/feed'))).toBe(true);
   });
@@ -168,14 +186,20 @@ describe('fetchDay', () => {
       throw new Error('ESPN indisponível');
     });
     vi.stubGlobal('fetch', (input: RequestInfo | URL) =>
-      String(input).startsWith('/api/feed') ? feed.impl(input) : espn(),
+      String(input).startsWith('/api/portugal')
+        ? portugal()
+        : String(input).startsWith('/api/feed')
+          ? feed.impl(input)
+          : espn(),
     );
 
     // Nobody answered, so the day failed: it is not a day without games.
     await expect(fetchDay('20261201')).rejects.toThrow('feed indisponível');
-    // The uncached first request, then eleven rounds, their retries and the
-    // twenty-two halves they split into — the whole round budget, and no more.
-    expect(feed.calls).toHaveLength(1 + Math.ceil(LEAGUES.length / 20) * 4);
+    // The uncached first request, then every full round, its retry and the two
+    // halves it splits into; the short last round has no half to split.
+    const full = Math.floor(FED.length / 20);
+    const shortRounds = FED.length % 20 > 0 ? 2 : 0;
+    expect(feed.calls).toHaveLength(1 + full * 4 + shortRounds);
     // The leftover is left for the endpoint's next pass, not read from ESPN here.
     expect(espn).not.toHaveBeenCalled();
   });
@@ -184,6 +208,7 @@ describe('fetchDay', () => {
     const sizes: number[] = [];
     const impl = async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.startsWith('/api/portugal')) return portugal();
       if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
       const params = new URL(url, 'https://betbet.example').searchParams;
       const asked = params.get('leagues')?.split(',').filter(Boolean) ?? [];
@@ -210,7 +235,7 @@ describe('fetchDay', () => {
     // The day still comes whole, through rounds of ten.
     expect(whole).toBe(true);
     expect(matches).toHaveLength(0);
-    expect(sizes.filter((n) => n === 10)).toHaveLength(Math.ceil(LEAGUES.length / 20) * 2);
+    expect(sizes.filter((n) => n === 10)).toHaveLength(Math.floor(FED.length / 20) * 2);
     expect(Math.max(...sizes)).toBe(20);
   });
 
@@ -218,6 +243,7 @@ describe('fetchDay', () => {
     const refused = new Set<string>();
     const impl = async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.startsWith('/api/portugal')) return portugal();
       if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
       const params = new URL(url, 'https://betbet.example').searchParams;
       const asked = params.get('leagues')?.split(',').filter(Boolean) ?? [];
@@ -352,6 +378,7 @@ describe('whether a day came whole', () => {
   function endpoint(skip?: string) {
     return async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.startsWith('/api/portugal')) return portugal();
       if (!url.startsWith('/api/feed')) throw new Error('ESPN indisponível');
       const params = new URL(url, 'https://betbet.example').searchParams;
       const asked = params.get('leagues')?.split(',').filter(Boolean) ?? LEAGUES.map((l) => l.slug);

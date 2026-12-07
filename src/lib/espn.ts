@@ -255,6 +255,10 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
  * whole, so nothing already on screen is dropped from it.
  */
 const FEED = '/api/feed';
+/** The second provider's feed: Liga Portugal 2 and the Taça da Liga. */
+const PORTUGAL_FEED = '/api/portugal';
+/** Competitions the ESPN feed does not serve. */
+const EXTERNAL_SLUGS = new Set(LEAGUES.filter((league) => league.external).map((league) => league.slug));
 /** Leagues a follow-up request may name; one Worker invocation fetches this many. */
 const FEED_CHUNK = 20;
 /** The smaller round a refused one is split into: what ESPN answers in a burst. */
@@ -300,6 +304,17 @@ function noteHeldBack(reply: FeedReply) {
 async function getFeed(params: Record<string, string>, signal?: AbortSignal): Promise<FeedReply> {
   const query = new URLSearchParams(params).toString();
   const res = await fetch(`${FEED}?${query}`, { signal, headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`feed ${res.status}`);
+  return (await res.json()) as FeedReply;
+}
+
+/** The Portuguese competitions' own endpoint, same reply shape. */
+async function getPortugalFeed(
+  params: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<FeedReply> {
+  const query = new URLSearchParams(params).toString();
+  const res = await fetch(`${PORTUGAL_FEED}?${query}`, { signal, headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`feed ${res.status}`);
   return (await res.json()) as FeedReply;
 }
@@ -374,7 +389,9 @@ export async function fetchDay(
   // cached for the day, which is the whole table once anyone has opened the feed.
   // What is still owed is asked for in chunks it can serve in one invocation.
   const out: Match[] = [];
-  let pending = LEAGUES.map((league) => league.slug);
+  // The Portuguese competitions are answered by their own endpoint, so the ESPN
+  // rounds only owe the competitions ESPN actually publishes.
+  let pending = LEAGUES.filter((league) => !league.external).map((league) => league.slug);
   try {
     const first = await getFeed({ day: stamp }, signal);
     noteHeldBack(first);
@@ -390,8 +407,29 @@ export async function fetchDay(
     // is not whole and nothing is dropped from it. Nothing at all is a failure
     // to load, not a day without games.
     const matches = await directMatches(fallbackOrder(prefer).slice(0, DIRECT_LIMIT), day, signal);
-    if (matches.length === 0) throw new Error('feed indisponível');
-    return { matches, whole: false };
+    // The second provider may still answer while ESPN does not: a Portuguese
+    // fixture is better than an empty screen, even when the day is not whole.
+    let portuguese: Match[] = [];
+    try {
+      portuguese = parseFeed(await getPortugalFeed({ day: stamp }, signal));
+    } catch {
+      portuguese = [];
+    }
+    if (matches.length + portuguese.length === 0) throw new Error('feed indisponível');
+    return { matches: [...matches, ...portuguese], whole: false };
+  }
+
+  // A day is whole only when both providers answered. The Portuguese feed is
+  // small enough to ask for on every open, and its failure must not hide the
+  // ESPN fixtures that did land.
+  let portugalWhole = true;
+  try {
+    const portuguese = await getPortugalFeed({ day: stamp }, signal);
+    out.push(...parseFeed(portuguese));
+    const answered = new Set(Object.keys(portuguese.leagues ?? {}));
+    for (const slug of EXTERNAL_SLUGS) if (!answered.has(slug)) portugalWhole = false;
+  } catch {
+    portugalWhole = false;
   }
   // A round buys at most `FEED_CHUNK` competitions, because that is all one
   // Worker invocation may fetch, so the table needs as many rounds as it has
@@ -456,7 +494,7 @@ export async function fetchDay(
   // Whatever the endpoint could not answer is left for its next pass, and the
   // day stays incomplete: the phone does not become the feed, and an unfinished
   // day may not say a fixture is gone.
-  return { matches: out, whole: pending.length === 0 };
+  return { matches: out, whole: pending.length === 0 && portugalWhole };
 }
 
 /**
@@ -466,7 +504,15 @@ export async function fetchDay(
  */
 export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise<Match[]> {
   const only = slugs && slugs.length > 0 ? new Set(slugs) : null;
-  const list = only ? LEAGUES.filter((league) => only.has(league.slug)) : LEAGUES;
+  const list = (only ? LEAGUES.filter((league) => only.has(league.slug)) : LEAGUES).filter(
+    (league) => !league.external,
+  );
+  // Both feeds are asked together: the Portuguese board is small and must not
+  // wait behind the ESPN round trip, nor fail the whole poll when it is down.
+  const portuguese = getPortugalFeed({ day: 'live' }, signal)
+    .then(parseFeed)
+    .catch(() => [] as Match[]);
+  if (list.length === 0) return portuguese;
   try {
     const reply = await getFeed(
       {
@@ -478,10 +524,19 @@ export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise
     );
     noteHeldBack(reply);
     if (typeof reply.at === 'number' && reply.at > liveAt) liveAt = reply.at;
-    return parseFeed(reply);
+    return [...parseFeed(reply), ...(await portuguese)];
   } catch {
-    return inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal));
+    return [...(await inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal))), ...(await portuguese)];
   }
+}
+
+/**
+ * The Portuguese board for one UTC day. Used to settle bets whose match left the
+ * feed window, exactly like `fetchLeagueDay` for the ESPN competitions.
+ */
+export async function fetchPortugalDay(day: string, signal?: AbortSignal): Promise<Match[]> {
+  const stamp = day.replace(/-/g, '');
+  return parseFeed(await getPortugalFeed({ day: stamp }, signal));
 }
 
 // ----------------------------------------------------------- standings / events
@@ -725,6 +780,9 @@ export function buildMarkets(match: Match, now = serverNow()): MarketSet {
 
   const raw = match.raw;
   if (!raw) return base;
+  // Prices built by the second provider's model are a derived market, not a
+  // bookmaker quote: the screen says so and no value edge is claimed from them.
+  const modelled = raw.provider === 'MODELO';
   if (match.state === 'post') return { ...base, closedReason: 'Jogo terminado' };
   const accepting = bettingOpen(match, now);
 
@@ -775,13 +833,13 @@ export function buildMarkets(match: Match, now = serverNow()): MarketSet {
       homeOver15: d(model.home2),
       awayOver15: d(model.away2),
       probs: fair ? { home: fair[0], draw: fair[1], away: fair[2] } : { ...model.oneXtwo },
-      oneXtwo: hasOneXtwo ? 'REAL' : null,
-      totals: totalsTag,
+      oneXtwo: hasOneXtwo ? (modelled ? 'DERIVADO' : 'REAL') : null,
+      totals: modelled ? 'DERIVADO' : totalsTag,
       totalLine,
       closed: false,
       closedReason: accepting ? null : BETTING_CLOSED_AT_KICKOFF,
       accepting,
-      value: pregameValue(raw, totalLine, fair),
+      value: modelled ? {} : pregameValue(raw, totalLine, fair),
     };
   }
 

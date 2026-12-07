@@ -49,6 +49,7 @@ import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
 import { correctionToast, refundToast } from './lib/refund';
 import { observeServerNow } from './lib/clock';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
+import { retireUnlistedBets } from './lib/retire';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
 import { reconcilePush } from './lib/webpush';
@@ -618,6 +619,19 @@ export default function App() {
     }
     return out;
   }, [wallet.bets, byId]);
+
+  // A competition removed from the approved list retires its pending bets on
+  // this load: the stake comes back on a single, and a multiple is re-priced
+  // (or becomes a single when only one selection survives). Watching the bets
+  // also covers a bank restored from the account after the first render; the
+  // second pass over the same bets changes nothing and stops the effect.
+  useEffect(() => {
+    const retired = retireUnlistedBets();
+    if (retired.length === 0) return;
+    const refunded = retired.filter((bet) => bet.status === 'void');
+    if (refunded.length > 0) announce(refunded);
+    else notify('Múltipla ajustada: uma competição saiu da lista');
+  }, [wallet.bets, announce, notify]);
 
   // -------------------------------------------------------------- settlement
   useEffect(() => {

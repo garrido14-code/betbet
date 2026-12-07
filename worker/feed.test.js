@@ -401,12 +401,14 @@ describe('warmFeed', () => {
     };
   };
 
-  it('lists the same competitions as the app', () => {
-    expect(FEED_LEAGUES).toEqual(LEAGUES.map((league) => league.slug));
+  it('lists the same ESPN competitions as the app', () => {
+    const espn = LEAGUES.filter((league) => !league.external);
+    expect(FEED_LEAGUES).toEqual(espn.map((league) => league.slug));
   });
 
-  it('names the slug behind every league code a bet leg may carry', () => {
-    expect(LEAGUE_SLUGS).toEqual(Object.fromEntries(LEAGUES.map((league) => [league.abbr, league.slug])));
+  it('names the slug behind every ESPN league code a bet leg may carry', () => {
+    const espn = LEAGUES.filter((league) => !league.external);
+    expect(LEAGUE_SLUGS).toEqual(Object.fromEntries(espn.map((league) => [league.abbr, league.slug])));
   });
 
   it('knows the day the app opens on', () => {
@@ -817,6 +819,17 @@ describe('handleFeed', () => {
     expect(fetch.calls).toHaveLength(coldCalls);
     expect(Object.keys(body.leagues)).toHaveLength(220);
     expect(body.missing).toEqual([]);
+  });
+
+  it('never sends the second provider competitions to ESPN, nor echoes them back', async () => {
+    const { ask, fetch } = harness();
+    await ask({ day: DAY, leagues: 'por.2,eng.1' });
+
+    expect(fetch.calls.some((url) => url.includes('por.2'))).toBe(false);
+    expect(fetch.calls.some((url) => url.includes('eng.1'))).toBe(true);
+
+    const { body } = await ask({ day: DAY, leagues: 'por.2' });
+    expect(body.leagues).toEqual({});
   });
 
   it('answers with everything it has when the client names no leagues', async () => {

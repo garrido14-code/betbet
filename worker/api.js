@@ -8,7 +8,7 @@
  * keeps it working inside the Android WebView.
  */
 
-import { FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
+import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
 import {
   TEST_KIND,
   flushMorning,
@@ -264,11 +264,16 @@ function payloadOf(value) {
  * guessed.
  */
 function slugOfLeg(leg) {
-  if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) return leg.leagueSlug;
+  if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) {
+    // The second provider's competitions have no ESPN board: indexing one would
+    // only ask ESPN for a league that does not exist.
+    return EXTERNAL_SLUGS.has(leg.leagueSlug) ? null : leg.leagueSlug;
+  }
   if (typeof leg.league !== 'string') return null;
   const raw = leg.league.trim();
   if (raw.length === 0) return null;
   const code = raw.toUpperCase();
+  if (EXTERNAL_SLUGS.has(raw)) return null;
   if (Object.prototype.hasOwnProperty.call(LEAGUE_SLUGS, code)) return LEAGUE_SLUGS[code];
   return FEED_SLUGS.has(raw) ? raw : null;
 }

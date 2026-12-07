@@ -7,7 +7,7 @@
  * finished matches so the normal settlement path can close them.
  */
 
-import { LEAGUES, fetchLeagueDay } from './espn';
+import { LEAGUES, fetchLeagueDay, fetchPortugalDay } from './espn';
 import type { League, Match } from './types';
 import { MATCH_ENDED_AFTER_MS, type Bet } from './wallet';
 
@@ -90,7 +90,11 @@ export async function resolveTargets(
   if (picked.length === 0) return [];
 
   const settled = await Promise.allSettled(
-    picked.map((group) => fetchLeagueDay(group.league, group.date.replace(/-/g, ''), signal)),
+    picked.map((group) =>
+      group.league.external
+        ? fetchPortugalDay(group.date, signal)
+        : fetchLeagueDay(group.league, group.date.replace(/-/g, ''), signal),
+    ),
   );
 
   const out: Match[] = [];

@@ -169,16 +169,21 @@ describe('referee extraction', () => {
   });
 
   it('names a competition the app lists even when it is not one of the big leagues', () => {
-    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'ACL' })])]));
-    expect(parsed[0].league).toBe('afc.champions');
+    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'SCD' })])]));
+    expect(parsed[0].league).toBe('esp.copa_del_rey');
 
-    const women = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'FW3' })])]));
-    expect(women[0].league).toBe('fifa.wworldq.uefa');
+    const qualifier = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'UEC' })])]));
+    expect(qualifier[0].league).toBe('uefa.euro');
   });
 
   it('takes a competition that is already a slug', () => {
-    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'fifa.friendly.w' })])]));
-    expect(parsed[0].league).toBe('fifa.friendly.w');
+    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: undefined, league: 'fifa.world' })])]));
+    expect(parsed[0].league).toBe('fifa.world');
+  });
+
+  it('drops a leg from a competition the ESPN referee cannot read', () => {
+    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: 'por.2', league: 'POR2' })])]));
+    expect(parsed).toEqual([]);
   });
 
   it('still drops a leg whose competition it cannot name', () => {

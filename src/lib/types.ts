@@ -80,6 +80,8 @@ export interface League {
   slug: string;
   name: string;
   abbr: string;
+  /** A competition the ESPN feed cannot serve; the Worker's second provider owns it. */
+  external?: boolean;
 }
 
 export interface Standing {

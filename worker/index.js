@@ -17,6 +17,7 @@ import {
   writeGuard,
   writesFor,
 } from './feed.js';
+import { handlePortugalFeed } from './portugal.js';
 import { pushConfigFromEnv } from './push.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
@@ -268,6 +269,9 @@ export default {
     // D1 is unavailable. Everything below it is the sync API.
     if (pathname === '/api/feed') {
       return handleFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
+    }
+    if (pathname === '/api/portugal') {
+      return handlePortugalFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
     }
 
     if (pathname === '/api' || pathname.startsWith('/api/')) {

@@ -19,7 +19,7 @@
  * extra fetches fail.
  */
 
-import { FEED_LEAGUES } from './leagues.js';
+import { EXTERNAL_SLUGS, FEED_LEAGUES } from './leagues.js';
 
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
@@ -680,7 +680,10 @@ export async function handleFeed(request, ctx, deps = {}) {
   const day = (url.searchParams.get('day') ?? '').trim();
   if (day !== 'live' && !DAY.test(day)) return reply({ error: 'dia inválido' }, 400);
 
-  const asked = parseLeagues(url.searchParams.get('leagues'));
+  // The second provider answers its own competitions; this endpoint never
+  // asks ESPN for a board that does not exist, and never echoes one back.
+  const requested = parseLeagues(url.searchParams.get('leagues'));
+  const asked = requested.filter((slug) => !EXTERNAL_SLUGS.has(slug));
   const since = Number(url.searchParams.get('since') ?? 0) || 0;
   const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
 
@@ -698,8 +701,10 @@ export async function handleFeed(request, ctx, deps = {}) {
   } catch (error) {
     readError = String(error?.message ?? error).slice(0, 200);
   }
-  const known = stored.leagues ?? {};
-  const names = asked.length > 0 ? asked : Object.keys(known);
+  const known = Object.fromEntries(
+    Object.entries(stored.leagues ?? {}).filter(([slug]) => !EXTERNAL_SLUGS.has(slug)),
+  );
+  const names = requested.length > 0 ? asked : Object.keys(known);
 
   // Missing first, then the oldest: a cold start fills the table across calls,
   // and a warm one only tops up what has aged past its TTL.

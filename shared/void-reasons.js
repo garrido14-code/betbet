@@ -13,6 +13,7 @@ export const VOID_CAUSE_TEXT = {
   postponed: 'o jogo foi adiado',
   missing: 'o jogo não apareceu no calendário',
   expired: 'o resultado não chegou a tempo',
+  removed: 'a competição saiu da lista',
 };
 
 /** What a ticket says when the server named no cause: it still must explain itself. */

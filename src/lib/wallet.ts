@@ -21,7 +21,7 @@ export type BetStatus = 'pending' | 'won' | 'lost' | 'cashed' | 'void';
 export type BetType = 'single' | 'multiple';
 export type LegStatus = 'pending' | 'won' | 'lost' | 'void';
 /** Why a leg was annulled, as the server said: without it the app cannot explain the refund. */
-export type VoidReason = 'late' | 'placed' | 'postponed' | 'missing' | 'expired';
+export type VoidReason = 'late' | 'placed' | 'postponed' | 'missing' | 'expired' | 'removed';
 
 export function isVoidReason(value: unknown): value is VoidReason {
   return (
@@ -29,7 +29,8 @@ export function isVoidReason(value: unknown): value is VoidReason {
     value === 'placed' ||
     value === 'postponed' ||
     value === 'missing' ||
-    value === 'expired'
+    value === 'expired' ||
+    value === 'removed'
   );
 }
 
@@ -558,6 +559,89 @@ export function applyVoidCorrections(voidIds: Iterable<string>, reasons?: Map<st
     commit({ ...state, balance, bets, peak: Math.max(state.peak, balance) });
   }
   return corrected;
+}
+
+/**
+ * Removes the selections of competitions the app no longer offers.
+ *
+ * A single on one of them is annulled and its stake refunded. A multiple loses
+ * the selection and is re-priced at the legs that survive; when only one leg
+ * survives it becomes a single, because a one-leg multiple is not a ticket the
+ * app can place again. The removed legs stay as `void` on a multiple so the
+ * history can explain the change; the conversion drops them, keeping the old
+ * odd in `reprice`.
+ */
+export function retireLegs(
+  isRetired: (leg: Leg) => boolean,
+  reason: VoidReason = 'removed',
+): Bet[] {
+  const retired: Bet[] = [];
+  let balance = state.balance;
+  let changed = false;
+
+  const bets = state.bets.map((bet) => {
+    if (bet.status !== 'pending') return bet;
+    const doomed = bet.legs.filter((leg) => leg.status !== 'void' && isRetired(leg));
+    if (doomed.length === 0) return bet;
+
+    const now = Date.now();
+    const gone = new Set(doomed);
+    const legs = bet.legs.map((leg) =>
+      gone.has(leg) ? { ...leg, status: 'void' as const, voidReason: reason } : leg,
+    );
+    const remaining = legs.filter((leg) => leg.status !== 'void');
+
+    if (remaining.length === 0) {
+      const { status, payout } = payment(bet, legs);
+      balance += payout;
+      changed = true;
+      const next: Bet = {
+        ...bet,
+        legs,
+        status,
+        payout,
+        settledAt: now,
+        finalScore: null,
+        reprice: repriceOf(bet, legs, now) ?? bet.reprice,
+      };
+      retired.push(next);
+      return next;
+    }
+
+    const odds = Math.round(remaining.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
+    const next: Bet = {
+      ...bet,
+      type: remaining.length === 1 ? 'single' : 'multiple',
+      legs: remaining.length === 1 ? remaining : legs,
+      odds,
+      potential: Math.round(bet.stake * odds),
+      settledAt: null,
+      finalScore: null,
+      reprice: {
+        before: bet.reprice?.before ?? bet.odds,
+        after: odds,
+        count: Math.max(bet.reprice?.count ?? 0, doomed.length),
+        causes: [...new Set([...(bet.reprice?.causes ?? []), reason])],
+        at: bet.reprice?.at ?? now,
+      },
+    };
+    // A selection that was already decided before the removal can leave the
+    // ticket fully decided: settle it now instead of leaving it pending for a
+    // match no feed will mention again.
+    if (remaining.every((leg) => leg.status !== 'pending')) {
+      const { status, payout } = payment(next, remaining);
+      balance += payout;
+      next.status = status;
+      next.payout = payout;
+      next.settledAt = now;
+    }
+    changed = true;
+    retired.push(next);
+    return next;
+  });
+
+  if (changed) commit({ ...state, balance, bets, peak: Math.max(state.peak, balance) });
+  return retired;
 }
 
 /** What the house would pay right now to close a pending bet, or null if unavailable. */
