@@ -190,6 +190,7 @@ export interface SyncStore {
   resetMonthly(id: string): Promise<void>;
   creditPrizePoints(id: string, points: number): Promise<void>;
   resetLeagueAccount(id: string): Promise<void>;
+  resetXpAccount(id: string): Promise<void>;
   nextPlacementDivision(): Promise<number>;
   getLeagueState(key: string): Promise<string | null>;
   setLeagueState(key: string, value: string): Promise<void>;

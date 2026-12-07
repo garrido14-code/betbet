@@ -15,11 +15,25 @@ import {
 
 const MEDALS = ['🥇', '🥈', '🥉'];
 
+type View = 'weekly' | 'monthly' | 'overall';
+
 function DivChip({ division }: { division: number }) {
   return <span className={`div-chip div-${division}`}>Divisão {division}</span>;
 }
 
-function Row({ row, open, onOpen }: { row: LeaderRow; open: boolean; onOpen: () => void }) {
+function Row({
+  row,
+  open,
+  onOpen,
+  score,
+  scoreLabel,
+}: {
+  row: LeaderRow;
+  open: boolean;
+  onOpen: () => void;
+  score: number;
+  scoreLabel: string;
+}) {
   return (
     <button
       type="button"
@@ -49,8 +63,8 @@ function Row({ row, open, onOpen }: { row: LeaderRow; open: boolean; onOpen: () 
         <small>VIT</small>
       </span>
       <span className="rank-xp">
-        <b>{pts(row.xp)}</b>
-        <small>XP</small>
+        <b>{pts(score)}</b>
+        <small>{scoreLabel}</small>
       </span>
     </button>
   );
@@ -62,6 +76,7 @@ export function Ranking() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openNick, setOpenNick] = useState('');
+  const [view, setView] = useState<View>('weekly');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,6 +101,39 @@ export function Ranking() {
   const weeklyXp = you?.weeklyXp ?? session?.player.weeklyXp ?? 0;
   const monthlyXp = you?.monthlyXp ?? session?.player.monthlyXp ?? 0;
   const trophies = you?.trophies ?? session?.player.trophies ?? 0;
+
+  // Derived views
+  const overallRows = board ? [...board.players].sort((a, b) => (b.xp || 0) - (a.xp || 0)) : [];
+  const monthlyRows = board ? [...board.players].sort((a, b) => (b.monthlyXp || 0) - (a.monthlyXp || 0)) : [];
+  const weeklyByDiv = new Map<number, LeaderRow[]>();
+  if (board) {
+    for (const p of board.players) {
+      const d = p.division || 1;
+      if (!weeklyByDiv.has(d)) weeklyByDiv.set(d, []);
+      weeklyByDiv.get(d)!.push(p);
+    }
+  }
+  const weeklyDivs = [...weeklyByDiv.keys()].sort((a, b) => a - b);
+  for (const d of weeklyDivs) {
+    weeklyByDiv.get(d)!.sort((a, b) => (b.weeklyXp || 0) - (a.weeklyXp || 0) || (b.wins || 0) - (a.wins || 0));
+  }
+
+  const renderRows = (rows: LeaderRow[], score: (r: LeaderRow) => number, label: string) =>
+    rows.map((row, i) => {
+      const r = { ...row, rank: i + 1 };
+      return (
+        <Fragment key={row.nickname}>
+          <Row
+            row={r}
+            open={openNick === row.nickname}
+            onOpen={() => setOpenNick(openNick === row.nickname ? '' : row.nickname)}
+            score={score(row)}
+            scoreLabel={label}
+          />
+          {openNick === row.nickname && <PlayerCard nickname={row.nickname} />}
+        </Fragment>
+      );
+    });
 
   return (
     <div>
@@ -138,6 +186,20 @@ export function Ranking() {
         </button>
       </div>
 
+      <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+        {(['weekly', 'monthly', 'overall'] as View[]).map((v) => (
+          <button
+            key={v}
+            type="button"
+            className={`kicker__btn ${view === v ? 'active' : ''}`}
+            onClick={() => setView(v)}
+            style={{ opacity: view === v ? 1 : 0.6 }}
+          >
+            {v === 'weekly' ? 'SEMANAL' : v === 'monthly' ? 'MENSAL' : 'GERAL'}
+          </button>
+        ))}
+      </div>
+
       {error && <p className="muted">{error}</p>}
 
       {loading && !board && (
@@ -155,18 +217,34 @@ export function Ranking() {
         </div>
       )}
 
-      {board && board.players.length > 0 && (
-        <div className="rank-list">
-          {board.players.map((row) => (
-            <Fragment key={row.nickname}>
-              <Row
-                row={row}
-                open={openNick === row.nickname}
-                onOpen={() => setOpenNick(openNick === row.nickname ? '' : row.nickname)}
-              />
-              {openNick === row.nickname && <PlayerCard nickname={row.nickname} />}
-            </Fragment>
+      {board && board.players.length > 0 && view === 'weekly' && (
+        <div style={{ marginTop: 10 }}>
+          {weeklyDivs.map((d) => (
+            <div key={d} style={{ marginBottom: 14 }}>
+              <div className="row kicker" style={{ marginTop: 8 }}>
+                <span>DIVISÃO {d}</span>
+                <span className="spacer" />
+                <span className="muted" style={{ fontSize: 11 }}>
+                  {weeklyByDiv.get(d)!.length} jogadores
+                </span>
+              </div>
+              <div className="rank-list">
+                {renderRows(weeklyByDiv.get(d)!, (r) => r.weeklyXp, 'XP SEM')}
+              </div>
+            </div>
           ))}
+        </div>
+      )}
+
+      {board && board.players.length > 0 && view === 'monthly' && (
+        <div className="rank-list" style={{ marginTop: 10 }}>
+          {renderRows(monthlyRows, (r) => r.monthlyXp, 'XP MÊS')}
+        </div>
+      )}
+
+      {board && board.players.length > 0 && view === 'overall' && (
+        <div className="rank-list" style={{ marginTop: 10 }}>
+          {renderRows(overallRows, (r) => r.xp, 'XP')}
         </div>
       )}
 
