@@ -65,6 +65,21 @@ describe('betsByMatch', () => {
     expect(grouped.get('m3')).toBeUndefined();
   });
 
+  it('leaves out every ticket that is no longer open', () => {
+    const statuses = ['cashed', 'won', 'lost', 'void'] as const;
+    const closed = statuses.map((status, i) => bet({ id: `c${i}`, status }));
+
+    expect(betsByMatch(closed).size).toBe(0);
+    expect(betsByMatch(closed).get('m1')).toBeUndefined();
+  });
+
+  it('keeps an open ticket next to a closed one on the same match', () => {
+    const open = bet({ id: 'open' });
+    const closed = bet({ id: 'closed', status: 'won' });
+
+    expect(betsByMatch([closed, open]).get('m1')?.map((b) => b.id)).toEqual(['open']);
+  });
+
   it('keeps the wallet order, so the newest ticket reads first', () => {
     const older = bet({ id: 'old', placedAt: 1 });
     const newer = bet({ id: 'new', placedAt: 2 });
