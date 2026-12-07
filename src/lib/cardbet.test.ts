@@ -80,6 +80,43 @@ describe('betsByMatch', () => {
     expect(betsByMatch([closed, open]).get('m1')?.map((b) => b.id)).toEqual(['open']);
   });
 
+  it('drops a match from an open multiple once its leg is decided', () => {
+    const multiple = bet({
+      id: 'b2',
+      type: 'multiple',
+      legs: [leg({ matchId: 'm1', status: 'won' }), leg({ matchId: 'm2' })],
+    });
+    const grouped = betsByMatch([multiple]);
+
+    expect(grouped.get('m1')).toBeUndefined();
+    expect(grouped.get('m2')?.map((b) => b.id)).toEqual(['b2']);
+  });
+
+  it('drops an annulled leg too, and keeps the rest of the ticket', () => {
+    const postponed = bet({
+      id: 'b2',
+      type: 'multiple',
+      legs: [
+        leg({ matchId: 'm1', status: 'void', voidReason: 'postponed' }),
+        leg({ matchId: 'm2' }),
+      ],
+    });
+    const grouped = betsByMatch([postponed]);
+
+    expect(grouped.get('m1')).toBeUndefined();
+    expect(grouped.get('m2')?.map((b) => b.id)).toEqual(['b2']);
+  });
+
+  it('keeps a ticket on its matches while every leg is still to be decided', () => {
+    const multiple = bet({
+      id: 'b2',
+      type: 'multiple',
+      legs: [leg({ matchId: 'm1' }), leg({ matchId: 'm2' })],
+    });
+
+    expect(betsByMatch([multiple]).size).toBe(2);
+  });
+
   it('keeps the wallet order, so the newest ticket reads first', () => {
     const older = bet({ id: 'old', placedAt: 1 });
     const newer = bet({ id: 'new', placedAt: 2 });

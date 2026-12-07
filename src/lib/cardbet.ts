@@ -27,14 +27,16 @@ export function betLine(bet: Bet): BetLine {
 
 /**
  * The player's open tickets per match, in the wallet's order (newest first).
- * A ticket leaves the card as soon as it closes or is settled, so the card only
- * ever shows stakes that can still run.
+ * A ticket leaves the card as soon as it closes or is settled, and a multiple
+ * stops showing on a match once that leg is decided even while the ticket still
+ * runs on its other legs, so a card only ever shows stakes that can still move.
  */
 export function betsByMatch(bets: Bet[]): Map<string, Bet[]> {
   const map = new Map<string, Bet[]>();
   for (const bet of bets) {
     if (bet.status !== 'pending') continue;
     for (const leg of bet.legs) {
+      if (leg.status !== 'pending') continue;
       const list = map.get(leg.matchId);
       if (list) list.push(bet);
       else map.set(leg.matchId, [bet]);
