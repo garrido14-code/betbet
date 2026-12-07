@@ -146,8 +146,9 @@ describe('trimPortugalEvent', () => {
     expect(match.leagueAbbr).toBe('POR2');
     expect(match.state).toBe('pre');
     expect(match.kickoff).toBe('2026-12-07T18:00:00Z');
-    expect(match.raw.provider).toBe('MODELO');
-    expect(match.raw.totalLine).toBe(2.5);
+    // Liga Portugal 2 is priced by the bookmakers now: without a quote there is
+    // no market, rather than the model's guess.
+    expect(match.raw).toBeNull();
   });
 
   it('carries the live score and the minute', () => {
@@ -202,12 +203,23 @@ describe('trimPortugalEvent', () => {
   });
 
   it('shows a model market as derived, with no value edge', () => {
-    const match = parseEvent(trimPortugalEvent(fixture(), LEAGUE, undefined, T0), LEAGUE);
+    // The Taça da Liga has no bookmaker page, so this is where the model still
+    // prices a match.
+    const cup = PORTUGAL_LEAGUES[1];
+    const match = parseEvent(trimPortugalEvent(fixture(), cup, undefined, T0), cup);
     const markets = buildMarkets(match, T0);
 
     expect(markets.oneXtwo).toBe('DERIVADO');
     expect(markets.totals).toBe('DERIVADO');
     expect(markets.value).toEqual({});
+  });
+
+  it('leaves a fixture without a quote out of the market entirely', () => {
+    const match = parseEvent(trimPortugalEvent(fixture(), LEAGUE, undefined, T0), LEAGUE);
+    const markets = buildMarkets(match, T0);
+
+    expect(markets.accepting).toBe(false);
+    expect(markets.closedReason).toBe('Sem mercado');
   });
 });
 

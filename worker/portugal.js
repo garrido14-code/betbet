@@ -3,10 +3,12 @@
  *
  * ESPN publishes neither competition, so the Worker reads them from the
  * official Liga Portugal site. Its public API answers a whole month of fixtures
- * per competition (with live goals and state) and the standings used to price
- * the matches. There are no bookmaker odds in that API, so the prices here come
- * from the app's own model over the league table and are tagged `MODELO`; the
- * app shows them as derived instead of pretending they are a quote.
+ * per competition (with live goals and state) and the standings.
+ *
+ * That API has no prices. Liga Portugal 2 takes its 1X2 and its 2.5 goal line
+ * from OddSafari's bookmaker averages (`oddssafari.js`), so the app shows a real
+ * quote. The Taça da Liga has no league page there and falls back to the app's
+ * own Poisson model over the table, tagged `MODELO` and shown as derived.
  *
  * The feed lives on its own endpoint (`/api/portugal`) so it never competes
  * with the twenty subrequests an ESPN feed invocation is allowed. It keeps the
@@ -15,6 +17,7 @@
  */
 
 import { feedDayKey } from './feed.js';
+import { ODDS_LEAGUES, TOTAL_LINE, fetchOddsBoard, matchOdds, quotedOdds } from './oddssafari.js';
 
 export const PORTUGAL_LEAGUES = [
   {
@@ -37,6 +40,8 @@ const LIVE_TTL_MS = 12 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 /** The table changes once a week; an hour of reuse is plenty. */
 const STANDINGS_TTL_MS = 60 * 60 * 1000;
+/** A price moves in minutes; a minute of reuse keeps the board honest. */
+const ODDS_TTL_MS = 60 * 1000;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -110,6 +115,37 @@ async function standingsFor(fetchImpl, competition, season, now) {
   };
   standingsCache.set(key, { at: now, table: value });
   return value;
+}
+
+// ------------------------------------------------------------------- the odds
+
+const oddsCache = new Map();
+
+/** A league's bookmaker board, reused for a minute so a live tick is cheap. */
+async function oddsBoardFor(fetchImpl, leagueId, now) {
+  const cached = oddsCache.get(leagueId);
+  if (cached && now - cached.at < ODDS_TTL_MS) return cached.board;
+  const board = await fetchOddsBoard(fetchImpl, leagueId);
+  oddsCache.set(leagueId, { at: now, board });
+  return board;
+}
+
+/**
+ * The quoted odds for one fixture, or null when the market has none. The
+ * fixture's own kick-off and both team names identify it: the calendar and the
+ * provider share no ids.
+ */
+function oddsFor(board, fixture) {
+  if (!board) return null;
+  const th = fixture?.homeTeam;
+  const ta = fixture?.awayTeam;
+  const entry = matchOdds(
+    board,
+    th?.fullName ?? th?.name,
+    ta?.fullName ?? ta?.name,
+    fixture?.matchDate ?? fixture?.fixtureDate,
+  );
+  return quotedOdds(entry);
 }
 
 function normalize(value) {
@@ -246,8 +282,34 @@ const teamOf = (team, score) => ({
   },
 });
 
-/** One fixture, cut to the contract `parseEvent` in the app reads. */
-export function trimPortugalEvent(fixture, league, standing = emptyStanding(), now = Date.now()) {
+/**
+ * What goes in `competitions[0].odds`.
+ *
+ * The market's quote when there is one. Otherwise a pre-match fixture of a
+ * competition the odds provider covers stays unpriced — the model was the
+ * thing getting the Liga Portugal 2 prices wrong — while a played match keeps
+ * the model object the app reads before it can price the in-play markets.
+ */
+function pricedOdds(quoted, fixture, league, standing, status) {
+  if (quoted) return [quoted];
+  if (status === STATUS.pre && ODDS_LEAGUES[league?.slug]) return [];
+  return [modelOdds(fixture?.homeTeam, fixture?.awayTeam, standing)];
+}
+
+/**
+ * One fixture, cut to the contract `parseEvent` in the app reads.
+ *
+ * `quoted` is the market's price when there is one; a competition with an odds
+ * page that has not priced the fixture yet travels with no odds at all, and
+ * the screen says there is no market instead of showing a guess.
+ */
+export function trimPortugalEvent(
+  fixture,
+  league,
+  standing = emptyStanding(),
+  now = Date.now(),
+  quoted = null,
+) {
   const status = stateOf(fixture);
   const live = status.state === 'in';
   const minute = live ? minuteOf(fixture, now) : 0;
@@ -285,7 +347,7 @@ export function trimPortugalEvent(fixture, league, standing = emptyStanding(), n
       {
         venue: { fullName: '' },
         competitors: [home, away],
-        odds: [modelOdds(fixture?.homeTeam, fixture?.awayTeam, standing)],
+        odds: pricedOdds(quoted, fixture, league, standing, status),
       },
     ],
   };
@@ -318,7 +380,17 @@ export async function fetchPortugalEvents(fetchImpl, league, day, now = Date.now
 
   if (fixtures.length === 0) return [];
   const standing = await standingsFor(fetchImpl, league.competition, season, now).catch(emptyStanding);
-  return fixtures.map((fixture) => trimPortugalEvent(fixture, league, standing, now));
+
+  // Only a fixture still to kick off needs a price, and only a competition
+  // with a league page has one. The table is still read: it prices whatever
+  // the market leaves out.
+  const leagueId = ODDS_LEAGUES[league.slug];
+  const wantsOdds = leagueId && fixtures.some((fixture) => stateOf(fixture) === STATUS.pre);
+  const board = wantsOdds ? await oddsBoardFor(fetchImpl, leagueId, now).catch(() => null) : null;
+
+  return fixtures.map((fixture) =>
+    trimPortugalEvent(fixture, league, standing, now, oddsFor(board, fixture)),
+  );
 }
 
 // ------------------------------------------------------------------ handler
@@ -394,7 +466,8 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
   });
 }
 
-/** Test helper: forget the standings table between cases. */
+/** Test helper: forget the standings table and the odds board between cases. */
 export function resetPortugalCache() {
   standingsCache.clear();
+  oddsCache.clear();
 }
