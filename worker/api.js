@@ -818,7 +818,7 @@ function adminTokenOf(request) {
 }
 
 /** Whether this request carries the token the environment expects. */
-function adminAuthorised(request, options) {
+export function adminAuthorised(request, options) {
   const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
   const given = adminTokenOf(request);
   return expected.length > 0 && given.length > 0 && sameSecret(given, expected);

@@ -16,6 +16,7 @@
  * the same "only write what changed" rule.
  */
 
+import { adminAuthorised } from './api.js';
 import { feedDayKey } from './feed.js';
 import {
   ODDS_LEAGUES,
@@ -624,6 +625,27 @@ export function mergeCalibrationSamples(stored, fresh) {
   return [...byKey.values()].sort((a, b) => a.at - b.at).slice(-CALIBRATION_SAMPLES);
 }
 
+/**
+ * What the fit reads from a stored sample, without the moment it was seen.
+ *
+ * `at` only orders the list, so a board read again an hour later is the same
+ * sample even though it carries a newer timestamp; comparing the shapes is how
+ * the store knows a write would change nothing.
+ */
+function sampleShape(row) {
+  const sample = row?.homeStats ? row : sampleFromStored(row);
+  if (!sample) return null;
+  const { at: _at, ...rest } = storedSample(sample);
+  return JSON.stringify(rest);
+}
+
+/** Whether the season's row already holds exactly these samples. */
+function sameCalibration(stored, rows) {
+  const before = (Array.isArray(stored) ? stored : []).map(sampleShape);
+  const after = rows.map(sampleShape);
+  return before.length === after.length && after.every((shape, i) => shape === before[i]);
+}
+
 const dampingCache = new Map();
 
 /**
@@ -662,12 +684,12 @@ async function dampingFor(fetchImpl, season, now, store) {
     .flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
     .map((sample) => ({ ...sample, at: now }));
   const samples = mergeCalibrationSamples(stored, fresh);
-  // Only a round that read something new is worth a write: the hourly call that
-  // finds the same board again has nothing to add.
-  if (fresh.length > 0 && store?.writeCalibration) {
-    await store
-      .writeCalibration(season, samples.map(storedSample), now)
-      .catch(() => undefined);
+  // Only a write that would change the samples: the hourly call that finds the
+  // same board again has nothing to add, and rewriting the row would only move
+  // `at` — the very way to tell whether the season is accumulating.
+  const rows = samples.map(storedSample);
+  if (store?.writeCalibration && !sameCalibration(stored, rows)) {
+    await store.writeCalibration(season, rows, now).catch(() => undefined);
   }
 
   const fit = fitDamping(samples);
@@ -975,6 +997,45 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
     unchanged: [],
     missing,
     stale: stale || (day !== 'live' && at > 0 && now - at > ttl),
+  });
+}
+
+/**
+ * What the season's calibration row holds, for confirming in production that
+ * the samples are accumulating: how many there are, when the row was last
+ * written and the damping they choose. Read-only, one D1 read, admin only.
+ *
+ * The row is only rewritten when its samples change, so the newest sample's
+ * `at` is also the last time the calibration actually moved.
+ */
+export async function handleCalibrationReport(request, deps = {}) {
+  if (!adminAuthorised(request, { adminToken: deps.adminToken })) {
+    return reply({ error: 'Sem autorização' }, 401);
+  }
+
+  const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
+  const season = portugalSeason(feedDayKey(now));
+  let stored = [];
+  if (deps.store?.readCalibration) {
+    try {
+      stored = await deps.store.readCalibration(season);
+    } catch {
+      stored = [];
+    }
+  }
+
+  const samples = mergeCalibrationSamples(stored, []);
+  const fit = fitDamping(samples);
+  return reply({
+    ok: true,
+    season,
+    // The rows in D1, and the ones the fit can actually use from them.
+    stored: Array.isArray(stored) ? stored.length : 0,
+    samples: samples.length,
+    at: samples.reduce((last, sample) => Math.max(last, sample.at), 0) || null,
+    damping: fit ? { k0: fit.k0, m0: fit.m0, w: fit.w } : null,
+    widened: samples.length >= DAMPING_WIDEN_AT,
+    now,
   });
 }
 

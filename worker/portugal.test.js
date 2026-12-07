@@ -7,6 +7,7 @@ import {
   DAMPING_WIDEN_AT,
   PORTUGAL_LEAGUES,
   fetchPortugalEvents,
+  handleCalibrationReport,
   handlePortugalFeed,
   calibrationSamples,
   fitDamping,
@@ -88,7 +89,9 @@ function calibrationStore() {
   store.readCalibration = async function readCalibration(season) {
     return this.calibration.get(season) ?? [];
   };
+  store.calibrationWrites = 0;
   store.writeCalibration = async function writeCalibration(season, samples) {
+    this.calibrationWrites += 1;
     this.calibration.set(season, samples);
   };
   return store;
@@ -528,6 +531,111 @@ describe('a calibração do modelo', () => {
     const rows = store.calibration.get('20262027');
     expect(rows).toHaveLength(3);
     expect(rows.map((row) => row.key).sort()).toEqual(['9001', '9002', '9003']);
+  });
+
+  it('só reescreve a linha quando as amostras mudam de facto', async () => {
+    const store = calibrationStore();
+    let moved = false;
+    const impl = async (url) => {
+      const href = String(url);
+      if (href.includes('standings?competition=ligaportugalmeusuper')) return ok({ standingsTable: REAL_TABLE });
+      if (href.includes('standings?competition=ligaportugalbetclic')) return ok({ standingsTable: [] });
+      if (href.includes('MarketTypeID=101')) {
+        // O mesmo cartaz ora com o preço do primeiro dia, ora com um preço novo.
+        const home = moved ? 2.4 : 1.9;
+        return ok({ EventsGroupDate: { d: { Events: [oddsEvent(9001, 'U. Leiria', 'GD Chaves', [home, 3.7, 4.1])] } } });
+      }
+      if (href.includes('MarketTypeID=103')) return ok({ EventsGroupDate: {} });
+      if (href.includes('/v1/calendar/matches/month/')) {
+        return ok([{ date: '2026-12-07', fixtures: [fixture()] }]);
+      }
+      throw new Error(`pedido inesperado: ${href}`);
+    };
+
+    await fetchPortugalEvents(impl, LEAGUE, '20261207', T0, store);
+    expect(store.calibrationWrites).toBe(1);
+    const first = JSON.stringify(store.calibration.get('20262027'));
+
+    // Uma hora depois o mesmo board: nada muda, e a linha não volta a ser escrita.
+    resetPortugalCache();
+    await fetchPortugalEvents(impl, LEAGUE, '20261207', T0 + 60 * 60 * 1000, store);
+    expect(store.calibrationWrites).toBe(1);
+    expect(JSON.stringify(store.calibration.get('20262027'))).toBe(first);
+
+    // Um preço diferente é uma amostra diferente, e a linha é reescrita.
+    moved = true;
+    resetPortugalCache();
+    await fetchPortugalEvents(impl, LEAGUE, '20261207', T0 + 2 * 60 * 60 * 1000, store);
+    expect(store.calibrationWrites).toBe(2);
+    expect(JSON.stringify(store.calibration.get('20262027'))).not.toBe(first);
+  });
+
+  it('dá o número de amostras e o trio escolhido a quem tem o ADMIN_TOKEN', async () => {
+    const primeira = [
+      { team_id: 605, external_id: '157', team_name: 'FC Porto', played: 13, total_goals_for: 31, total_goals_against: 9, home_goals_for: 19, away_goals_for: 12 },
+      { team_id: 606, external_id: '278', team_name: 'SL Benfica', played: 13, total_goals_for: 28, total_goals_against: 11, home_goals_for: 17, away_goals_for: 11 },
+      { team_id: 610, external_id: '141', team_name: 'FC Famalicão', played: 13, total_goals_for: 16, total_goals_against: 18, home_goals_for: 10, away_goals_for: 6 },
+      { team_id: 631, external_id: '125', team_name: 'Marítimo M.', played: 13, total_goals_for: 9, total_goals_against: 26, home_goals_for: 6, away_goals_for: 3 },
+    ];
+    const standing = standingFrom(primeira);
+    // Vinte e quatro amostras, a partir do trio ancorado: já largam a âncora.
+    const rows = [];
+    let n = 0;
+    for (const home of standing.named) {
+      for (const away of standing.named) {
+        if (home === away) continue;
+        for (let copy = 0; copy < 2; copy += 1) {
+          const p = modelProbs(home, away, standing, DAMPING);
+          rows.push(storedSample({
+            key: `k${n += 1}`,
+            at: T0 + n,
+            homeStats: home,
+            awayStats: away,
+            standing,
+            probs: [p.home, p.draw, p.away],
+            over: p.over,
+          }));
+        }
+      }
+    }
+    const store = calibrationStore();
+    store.calibration.set('20262027', rows);
+
+    const url = 'https://betbet.test/api/admin/calibration';
+    const closed = await handleCalibrationReport(new Request(url), { store, adminToken: 'segredo' });
+    expect(closed.status).toBe(401);
+    const wrong = await handleCalibrationReport(new Request(`${url}?token=outro`), { store, adminToken: 'segredo' });
+    expect(wrong.status).toBe(401);
+
+    const res = await handleCalibrationReport(new Request(`${url}?token=segredo`), {
+      store,
+      adminToken: 'segredo',
+      now: T0 + 1000,
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      ok: true,
+      season: portugalSeason('20261207'),
+      stored: rows.length,
+      samples: rows.length,
+      widened: true,
+    });
+    expect(body.at).toBe(T0 + rows.length);
+    // O trio é o mesmo que o ajuste tira da linha guardada.
+    const chosen = fitDamping(rows.map(sampleFromStored));
+    expect(body.damping).toEqual({ k0: chosen.k0, m0: chosen.m0, w: chosen.w });
+    expect(body.damping.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
+    expect(body.damping.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
+
+    // Sem época guardada, o diagnóstico diz zero e um trio nulo.
+    const empty = calibrationStore();
+    const none = await handleCalibrationReport(new Request(`${url}?token=segredo`), {
+      store: empty,
+      adminToken: 'segredo',
+      now: T0,
+    });
+    expect(await none.json()).toMatchObject({ stored: 0, samples: 0, at: null, damping: null });
   });
 
   it('preça a Taça com as amostras guardadas das jornadas anteriores', async () => {

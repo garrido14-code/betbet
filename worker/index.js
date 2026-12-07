@@ -18,7 +18,7 @@ import {
   writesFor,
 } from './feed.js';
 import { handleCupsFeed } from './cups.js';
-import { handlePortugalFeed } from './portugal.js';
+import { handleCalibrationReport, handlePortugalFeed } from './portugal.js';
 import { pushConfigFromEnv } from './push.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
@@ -276,6 +276,14 @@ export default {
     }
     if (pathname === '/api/cups') {
       return handleCupsFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
+    }
+    // The calibration lives in the feed's own table, so it answers here rather
+    // than behind the sync API's store; the ADMIN_TOKEN is the same one.
+    if (pathname === '/api/admin/calibration') {
+      return handleCalibrationReport(request, {
+        store: env.DB ? d1FeedStore(env.DB) : undefined,
+        adminToken: env.ADMIN_TOKEN,
+      });
     }
 
     if (pathname === '/api' || pathname.startsWith('/api/')) {
