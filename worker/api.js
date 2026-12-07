@@ -1431,6 +1431,14 @@ async function releaseFinalizeLock(store) {
 }
 
 export async function finalizeLeagues(store, now) {
+  // One-time: reset all bank balances to 100 (guarded by marker).
+  try {
+    if ((await store.getLeagueState('bankResetV1Done')) !== '1') {
+      await resetBankMigration(store);
+    }
+  } catch {
+    /* migration never breaks finalization */
+  }
   // One-time: assign divisions by current XP ranking (guarded by marker).
   try {
     if ((await store.getLeagueState('divisionsAssignedV1')) !== '1') {
@@ -1482,6 +1490,15 @@ export async function resetLeagueMigration(store) {
   await assignDivisions(store);
   await store.setLeagueState('resetV2Done', '1');
   await store.setLeagueState('divisionsAssignedV1', '1');
+  return { reset: accounts.length };
+}
+
+export async function resetBankMigration(store) {
+  const done = await store.getLeagueState('bankResetV1Done');
+  if (done === '1') return { skipped: true };
+  const accounts = await store.allAccounts();
+  for (const a of accounts) await store.resetBankAccount(a.id);
+  await store.setLeagueState('bankResetV1Done', '1');
   return { reset: accounts.length };
 }
 
@@ -1753,6 +1770,23 @@ export function memoryStore() {
         revision: (Number(row.revision) || 0) + 1,
         updatedAt: Date.now(),
       });
+    },
+    async resetBankAccount(id) {
+      const row = accounts.get(id);
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object') {
+            parsed.wallet.balance = 100;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      accounts.set(id, { ...row, payload, revision: (Number(row.revision) || 0) + 1, updatedAt: Date.now() });
     },
     async nextPlacementDivision() {
       const counts = new Map();
@@ -2400,6 +2434,27 @@ export function d1Store(db) {
         .prepare(
           'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?',
         )
+        .bind(payload, Date.now(), id)
+        .run();
+    },
+    async resetBankAccount(id) {
+      await ensure();
+      const row = await db.prepare('SELECT payload, revision FROM accounts WHERE id = ?').bind(id).first();
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object') {
+            parsed.wallet.balance = 100;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      await db
+        .prepare('UPDATE accounts SET payload = ?, revision = revision + 1, updated_at = ? WHERE id = ?')
         .bind(payload, Date.now(), id)
         .run();
     },
