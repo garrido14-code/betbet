@@ -1485,11 +1485,11 @@ export async function resetLeagueMigration(store) {
 }
 
 export async function resetXpMigration(store) {
-  const done = await store.getLeagueState('xpResetV1Done');
+  const done = await store.getLeagueState('xpResetV2Done');
   if (done === '1') return { skipped: true };
   const accounts = await store.allAccounts();
   for (const a of accounts) await store.resetXpAccount(a.id);
-  await store.setLeagueState('xpResetV1Done', '1');
+  await store.setLeagueState('xpResetV2Done', '1');
   return { reset: accounts.length };
 }
 
@@ -1773,6 +1773,7 @@ export function memoryStore() {
       accounts.set(id, {
         ...row,
         xp: 0,
+        wins: 0,
         weeklyXp: 0,
         monthlyXp: 0,
         weekKey: null,
@@ -2437,7 +2438,7 @@ export function d1Store(db) {
       await ensure();
       await db
         .prepare(
-          'UPDATE accounts SET xp = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
+          'UPDATE accounts SET xp = 0, wins = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
         )
         .bind(Date.now(), id)
         .run();
