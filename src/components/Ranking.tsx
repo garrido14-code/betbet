@@ -254,21 +254,42 @@ export function Ranking() {
       </div>
       <div className="tbl">
         <div className="tbl__row">
-          <b>Bilhete fechado</b>
-          <span>+10 XP</span>
+          <b>XP por bilhete ganho</b>
+          <span>(stake × odd) ÷ 10</span>
         </div>
         <div className="tbl__row">
-          <b>Todas as pernas ganharam</b>
-          <span>+25 XP</span>
+          <b>Bilhetes perdidos/anulados/reembolsados/cash-out</b>
+          <span>0 XP</span>
+        </div>
+        <div className="tbl__row">
+          <b>Quando conta</b>
+          <span>Só quando o servidor fecha com o resultado oficial</span>
         </div>
       </div>
+      <p className="muted" style={{ marginTop: 10 }}>
+        Sem cap nem arredondamento: o XP é exatamente (stake × odd) / 10. Uma perna anulada não perde o
+        bilhete (conta como odd 1), mas pernas perdidas anulam o XP. Editar a banca no dispositivo não
+        mexe no ranking.
+      </p>
 
       <div className="sec">
         <h2>Divisão</h2>
         <span className="line" />
       </div>
       <p className="muted" style={{ marginTop: 10 }}>
-        Estás na <b>Divisão {division}</b>. As divisões são definidas pelo ranking global de XP: posições 1–10 na 1.ª divisão, 11–20 na 2.ª, e assim sucessivamente. No fim de cada semana os primeiros sobem e os últimos descem (se a divisão tiver 10 ou mais jogadores).
+        Estás na <b>Divisão {division}</b>. As divisões são definidas pelo ranking global de XP: posições 1–10 na 1.ª divisão, 11–20 na 2.ª, e assim sucessivamente.
+      </p>
+      <p className="muted" style={{ marginTop: 10 }}>
+        <b>Liga semanal (Seg 00:00 → Dom 23:59, hora de Lisboa):</b> no fim de cada semana os primeiros de
+        cada divisão sobem e os últimos descem (só se a divisão tiver 10 ou mais jogadores). Precisas de ter
+        liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Só vencem prémios quem tiver
+        XP semanal &gt; 0 (top 3 da 1.ª divisão ganham 200/100/50 pts, das restantes 100/50 pts).
+      </p>
+      <p className="muted" style={{ marginTop: 10 }}>
+        <b>Liga mensal (dia 1 → último dia do mês):</b> o XP conta ponderado pela divisão — quanto maior a
+        divisão, menor o peso (peso = max(0,1 ; 1 − (divisão − 1) × 0,1)). Assim, jogar em divisões altas vale
+        mais para o mês. No fim do mês os 3 primeiros do ranking mensal ganham 200/100/50 pts de prémio e um
+        troféu. Os prémios são creditados na banca.
       </p>
       <p className="muted" style={{ marginTop: 10 }}>
         O XP só conta os bilhetes que o servidor fecha com o resultado oficial, por isso não se
