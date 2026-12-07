@@ -322,6 +322,7 @@ export function finalizeWeekIfNeeded(store: SyncStore, now: number): Promise<{ f
 export function finalizeMonth(store: SyncStore, monthKey: string): Promise<void>;
 export function finalizeMonthIfNeeded(store: SyncStore, now: number): Promise<{ finalized: boolean; month?: string }>;
 export function finalizeLeagues(store: SyncStore, now: number): Promise<{ week: unknown; month: unknown }>;
+export function finalizeLeaguesAndNotify(store: SyncStore, now: number, push?: unknown): Promise<{ week: unknown; month: unknown }>;
 export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{ accountId: string; kind: 'promotion' | 'relegation'; division: number }[]>;
 export function creditAllPrizePoints(store: SyncStore): Promise<void>;
 export function resetLeagueMigration(store: SyncStore): Promise<{ skipped?: boolean; reset?: number }>;

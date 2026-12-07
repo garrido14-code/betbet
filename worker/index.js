@@ -4,7 +4,7 @@
  * `/api/*` is the sync API (D1 behind it); everything else is the same Vite
  * bundle the Android WebView already shows.
  */
-import { d1Store, handleApi, sweep, finalizeLeagues, creditAllPrizePoints } from './api.js';
+import { d1Store, handleApi, sweep, finalizeLeaguesAndNotify } from './api.js';
 import { FEED_LEAGUES } from './leagues.js';
 import {
   DAY_TTL_RELAXED_MS,
@@ -367,16 +367,9 @@ export default {
       return;
     }
     const push = pushConfigFromEnv(env);
-    // Finalize leagues (idempotent) and credit prizes on the real schedule,
-    // not only when /tick happens to be pinged.
+    // Finalize leagues (idempotent), credit prizes and send the weekly recap.
     try {
-      const league = await finalizeLeagues(store, Date.now());
-      if (league?.week?.finalized || league?.month?.finalized) await creditAllPrizePoints(store);
-      const recaps = Array.isArray(league?.recaps) ? league.recaps : [];
-      if (league?.week?.finalized && recaps.length > 0 && push) {
-        const { notifyWeeklyRecap } = await import('./push.js');
-        ctx?.waitUntil?.(notifyWeeklyRecap(store, recaps, push, { now: Date.now() }).catch(() => undefined));
-      }
+      await finalizeLeaguesAndNotify(store, Date.now(), push);
     } catch {
       /* finalization never breaks the scheduled run */
     }

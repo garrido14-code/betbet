@@ -590,7 +590,7 @@ export function messageForWeeklyRecap(recap, now = Date.now()) {
  * The push message for a mid-week promotion / relegation warning: where the
  * player stands and what is at stake. One tap opens the ranking.
  */
-export function messageForLeagueWarning(warning, now = Date.now()) {
+export function messageForLeagueWarning(warning) {
   const division = Number(warning?.division) || 1;
   if (warning?.kind === 'promotion') {
     return {
@@ -624,7 +624,7 @@ export async function notifyLeagueWarnings(store, warnings, config, options = {}
   }
   const total = { sent: 0, failed: 0, gone: 0 };
   for (const [accountId, w] of byAccount) {
-    const result = await deliver(store, accountId, messageForLeagueWarning(w, now), config, options, now);
+    const result = await deliver(store, accountId, messageForLeagueWarning(w), config, options, now);
     total.sent += result.sent;
     total.failed += result.failed;
     total.gone += result.gone;

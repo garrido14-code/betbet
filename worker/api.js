@@ -12,8 +12,10 @@ import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
 import {
   TEST_KIND,
   flushMorning,
+  notifyLeagueWarnings,
   notifyOpenVoids,
   notifySettled,
+  notifyWeeklyRecap,
   queueForMorning,
   quietHours,
 } from './push.js';
@@ -945,13 +947,7 @@ async function adminSettle(request, store, origin, options) {
   if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
   const result = await sweep(store, { now: Date.now(), push: options.push });
   try {
-    const league = await finalizeLeagues(store, Date.now());
-    if (league?.week?.finalized || league?.month?.finalized) await creditAllPrizePoints(store);
-    const recaps = Array.isArray(league?.recaps) ? league.recaps : [];
-    if (league?.week?.finalized && recaps.length > 0 && options.push) {
-      const { notifyWeeklyRecap } = await import('./push.js');
-      await notifyWeeklyRecap(store, recaps, options.push, { now: Date.now() }).catch(() => undefined);
-    }
+    await finalizeLeaguesAndNotify(store, Date.now(), options.push);
   } catch {
     /* ignore */
   }
@@ -1034,41 +1030,22 @@ async function tick(store, origin, options) {
     /* the site is alive even when the sweep failed */
   }
   // Run league finalization (idempotent) and credit any accumulated prizes.
-  let leagueRecaps = [];
-  let weekFinalized = false;
   try {
-    const result = await finalizeLeagues(store, Date.now());
-    leagueRecaps = Array.isArray(result?.recaps) ? result.recaps : [];
-    weekFinalized = Boolean(result?.week?.finalized);
-    const monthFinalized = Boolean(result?.month?.finalized);
-    if (weekFinalized || monthFinalized) await creditAllPrizePoints(store);
+    await finalizeLeaguesAndNotify(store, Date.now(), options.push);
   } catch {
     /* finalization never breaks the tick */
   }
-  // Best-effort weekly recap push (only when a week actually closed).
-  if (weekFinalized && leagueRecaps.length > 0 && options.push) {
-    try {
-      const { notifyWeeklyRecap } = await import('./push.js');
-      await notifyWeeklyRecap(store, leagueRecaps, options.push, { now: Date.now() });
-    } catch {
-      /* push never breaks the tick */
-    }
-  }
-  // Mid-week promotion / relegation warnings: once per week, from Wednesday.
+  // Mid-week promotion / relegation warnings: once per week, Wed..Sat (Lisbon).
   if (options.push) {
     try {
       const now = Date.now();
-      const lisbonDay = new Date(lisbonDateStr(now) + 'T12:00:00Z').getUTCDay(); // 0 Sun .. 6 Sat
-      const midWeek = lisbonDay >= 3 && lisbonDay <= 6; // Wed..Sat
-      if (midWeek) {
+      const day = new Date(lisbonDateStr(now) + 'T12:00:00Z').getUTCDay();
+      if (day >= 3 && day <= 6) {
         const currentWeek = weekKeyOf(now);
         const last = await store.getLeagueState('lastWarningWeek');
         if (last !== currentWeek) {
           const warnings = await computeLeagueWarnings(store, now);
-          if (warnings.length > 0) {
-            const { notifyLeagueWarnings } = await import('./push.js');
-            await notifyLeagueWarnings(store, warnings, options.push, { now });
-          }
+          if (warnings.length > 0) await notifyLeagueWarnings(store, warnings, options.push, { now });
           await store.setLeagueState('lastWarningWeek', currentWeek);
         }
       }
@@ -1465,6 +1442,19 @@ export async function finalizeLeagues(store, now) {
   }
 }
 
+/** Finalize leagues, credit prizes, and send the weekly recap. Best-effort. */
+export async function finalizeLeaguesAndNotify(store, now, push) {
+  const result = await finalizeLeagues(store, now);
+  const weekFinalized = Boolean(result?.week?.finalized);
+  const monthFinalized = Boolean(result?.month?.finalized);
+  if (weekFinalized || monthFinalized) await creditAllPrizePoints(store);
+  const recaps = Array.isArray(result?.recaps) ? result.recaps : [];
+  if (weekFinalized && recaps.length > 0 && push) {
+    await notifyWeeklyRecap(store, recaps, push, { now }).catch(() => undefined);
+  }
+  return result;
+}
+
 export async function creditAllPrizePoints(store) {
   const accounts = await store.allAccounts();
   for (const a of accounts) {
@@ -1512,8 +1502,7 @@ export async function computeLeagueWarnings(store, now) {
       for (const w of winners) warnings.push({ accountId: w.id, kind: 'promotion', division: div });
     }
     if (players.length >= 10) {
-      const activeAll = players.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
-      const bottom = [...activeAll]
+      const bottom = [...active]
         .sort(
           (a, b) =>
             (Number(a.weeklyXp) || 0) - (Number(b.weeklyXp) || 0) ||
