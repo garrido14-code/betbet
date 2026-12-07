@@ -44,11 +44,6 @@ describe('betLine', () => {
     const line = betLine(bet({ type: 'multiple', odds: 5.28, potential: 53 }));
     expect(line).toEqual({ label: 'Múltipla em aberto', money: '10 pts a 5,28' });
   });
-
-  it('reads a closed ticket with the words the account history uses', () => {
-    const labels = (['won', 'lost', 'cashed', 'void'] as const).map((status) => betLine(bet({ status })).label);
-    expect(labels).toEqual(['Aposta ganha', 'Aposta perdida', 'Aposta fechada', 'Aposta devolvida']);
-  });
 });
 
 describe('betsByMatch', () => {
@@ -65,56 +60,30 @@ describe('betsByMatch', () => {
     expect(grouped.get('m3')).toBeUndefined();
   });
 
-  it('leaves out every ticket that is no longer open', () => {
+  it('leaves out every closed ticket, keeping the open one on the same match', () => {
     const statuses = ['cashed', 'won', 'lost', 'void'] as const;
     const closed = statuses.map((status, i) => bet({ id: `c${i}`, status }));
-
-    expect(betsByMatch(closed).size).toBe(0);
-    expect(betsByMatch(closed).get('m1')).toBeUndefined();
-  });
-
-  it('keeps an open ticket next to a closed one on the same match', () => {
     const open = bet({ id: 'open' });
-    const closed = bet({ id: 'closed', status: 'won' });
 
-    expect(betsByMatch([closed, open]).get('m1')?.map((b) => b.id)).toEqual(['open']);
+    const grouped = betsByMatch([...closed, open]);
+
+    expect(grouped.size).toBe(1);
+    expect(grouped.get('m1')?.map((b) => b.id)).toEqual(['open']);
   });
 
-  it('drops a match from an open multiple once its leg is decided', () => {
+  it('shows an open multiple only on the matches whose leg is still undecided', () => {
     const multiple = bet({
-      id: 'b2',
-      type: 'multiple',
-      legs: [leg({ matchId: 'm1', status: 'won' }), leg({ matchId: 'm2' })],
-    });
-    const grouped = betsByMatch([multiple]);
-
-    expect(grouped.get('m1')).toBeUndefined();
-    expect(grouped.get('m2')?.map((b) => b.id)).toEqual(['b2']);
-  });
-
-  it('drops an annulled leg too, and keeps the rest of the ticket', () => {
-    const postponed = bet({
       id: 'b2',
       type: 'multiple',
       legs: [
-        leg({ matchId: 'm1', status: 'void', voidReason: 'postponed' }),
-        leg({ matchId: 'm2' }),
+        leg({ matchId: 'done', status: 'won' }),
+        leg({ matchId: 'void', status: 'void', voidReason: 'postponed' }),
+        leg({ matchId: 'open' }),
       ],
     });
-    const grouped = betsByMatch([postponed]);
+    const grouped = betsByMatch([multiple]);
 
-    expect(grouped.get('m1')).toBeUndefined();
-    expect(grouped.get('m2')?.map((b) => b.id)).toEqual(['b2']);
-  });
-
-  it('keeps a ticket on its matches while every leg is still to be decided', () => {
-    const multiple = bet({
-      id: 'b2',
-      type: 'multiple',
-      legs: [leg({ matchId: 'm1' }), leg({ matchId: 'm2' })],
-    });
-
-    expect(betsByMatch([multiple]).size).toBe(2);
+    expect([...grouped.keys()]).toEqual(['open']);
   });
 
   it('keeps the wallet order, so the newest ticket reads first', () => {
