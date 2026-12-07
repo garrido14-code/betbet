@@ -283,7 +283,7 @@ export function Ranking() {
         <b>Liga semanal (Seg 00:00 → Dom 23:59, hora de Lisboa):</b> no fim de cada semana os primeiros de
         cada divisão sobem e os últimos descem (só se a divisão tiver 10 ou mais jogadores). Precisas de ter
         liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Só vencem prémios quem tiver
-        XP semanal &gt; 0 (top 3 da 1.ª divisão ganham 200/100/50 pts, das restantes 100/50 pts).
+        XP semanal &gt; 0 (1.ª divisão 100/50/25 pts, 2.ª divisão 25/12 pts, restantes 12/6 pts).
       </p>
       <p className="muted" style={{ marginTop: 10 }}>
         <b>Liga mensal (dia 1 → último dia do mês):</b> o XP conta ponderado pela divisão — quanto maior a

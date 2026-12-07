@@ -1485,15 +1485,6 @@ export async function resetLeagueMigration(store) {
   return { reset: accounts.length };
 }
 
-export async function resetXpMigration(store) {
-  const done = await store.getLeagueState('xpResetV2Done');
-  if (done === '1') return { skipped: true };
-  const accounts = await store.allAccounts();
-  for (const a of accounts) await store.resetXpAccount(a.id);
-  await store.setLeagueState('xpResetV2Done', '1');
-  return { reset: accounts.length };
-}
-
 /**
  * Mid-week snapshot of who is in the promotion / relegation zone, so the player
  * can be warned while there is still time to change the outcome. Pure read:
@@ -1576,12 +1567,7 @@ export async function handleApi(request, store, options = {}) {
   if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);
   if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
   if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
-  if (method === 'GET' && path === '/tick') {
-    try {
-      if (new URL(request.url).searchParams.get('resetXp') === '1') await resetXpMigration(store);
-    } catch { /* never break tick */ }
-    return tick(store, origin, options);
-  }
+  if (method === 'GET' && path === '/tick') return tick(store, origin, options);
   if (method === 'POST' && path === '/admin/assign-divisions') {
     if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await assignDivisions(store);
@@ -1764,24 +1750,6 @@ export function memoryStore() {
         finalizedMonth: null,
         trophies: 0,
         prizePoints: 0,
-        revision: (Number(row.revision) || 0) + 1,
-        updatedAt: Date.now(),
-      });
-    },
-    async resetXpAccount(id) {
-      const row = accounts.get(id);
-      if (!row) return;
-      accounts.set(id, {
-        ...row,
-        xp: 0,
-        wins: 0,
-        weeklyXp: 0,
-        monthlyXp: 0,
-        weekKey: null,
-        monthKey: null,
-        weeklySettled: 0,
-        finalizedWeek: null,
-        finalizedMonth: null,
         revision: (Number(row.revision) || 0) + 1,
         updatedAt: Date.now(),
       });
@@ -2433,15 +2401,6 @@ export function d1Store(db) {
           'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?',
         )
         .bind(payload, Date.now(), id)
-        .run();
-    },
-    async resetXpAccount(id) {
-      await ensure();
-      await db
-        .prepare(
-          'UPDATE accounts SET xp = 0, wins = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
-        )
-        .bind(Date.now(), id)
         .run();
     },
     async nextPlacementDivision() {
