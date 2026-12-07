@@ -1439,6 +1439,14 @@ export async function finalizeLeagues(store, now) {
   } catch {
     /* migration never breaks finalization */
   }
+  // One-time: delete all closed (settled) bets from every account (guarded by marker).
+  try {
+    if ((await store.getLeagueState('clearSettledBetsV1Done')) !== '1') {
+      await clearSettledBetsMigration(store);
+    }
+  } catch {
+    /* migration never breaks finalization */
+  }
   // One-time: assign divisions by current XP ranking (guarded by marker).
   try {
     if ((await store.getLeagueState('divisionsAssignedV1')) !== '1') {
@@ -1499,6 +1507,15 @@ export async function resetBankMigration(store) {
   const accounts = await store.allAccounts();
   for (const a of accounts) await store.resetBankAccount(a.id);
   await store.setLeagueState('bankResetV1Done', '1');
+  return { reset: accounts.length };
+}
+
+export async function clearSettledBetsMigration(store) {
+  const done = await store.getLeagueState('clearSettledBetsV1Done');
+  if (done === '1') return { skipped: true };
+  const accounts = await store.allAccounts();
+  for (const a of accounts) await store.clearSettledBetsAccount(a.id);
+  await store.setLeagueState('clearSettledBetsV1Done', '1');
   return { reset: accounts.length };
 }
 
@@ -1584,7 +1601,17 @@ export async function handleApi(request, store, options = {}) {
   if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);
   if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
   if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
-  if (method === 'GET' && path === '/tick') return tick(store, origin, options);
+  if (method === 'GET' && path === '/tick') {
+    if (new URL(request.url).searchParams.get('clearBets') === '1') {
+      try {
+        const mig = await clearSettledBetsMigration(store);
+        return respond(200, { ok: true, migration: mig }, origin);
+      } catch (e) {
+        return respond(500, { error: String(e) }, origin);
+      }
+    }
+    return tick(store, origin, options);
+  }
   if (method === 'POST' && path === '/admin/assign-divisions') {
     if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await assignDivisions(store);
@@ -1780,6 +1807,23 @@ export function memoryStore() {
           const parsed = JSON.parse(payload);
           if (parsed?.wallet && typeof parsed.wallet === 'object') {
             parsed.wallet.balance = 100;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      accounts.set(id, { ...row, payload, revision: (Number(row.revision) || 0) + 1, updatedAt: Date.now() });
+    },
+    async clearSettledBetsAccount(id) {
+      const row = accounts.get(id);
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object' && Array.isArray(parsed.wallet.bets)) {
+            parsed.wallet.bets = parsed.wallet.bets.filter((b) => b && b.status === 'pending');
             payload = JSON.stringify(parsed);
           }
         } catch {
@@ -2447,6 +2491,27 @@ export function d1Store(db) {
           const parsed = JSON.parse(payload);
           if (parsed?.wallet && typeof parsed.wallet === 'object') {
             parsed.wallet.balance = 100;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      await db
+        .prepare('UPDATE accounts SET payload = ?, revision = revision + 1, updated_at = ? WHERE id = ?')
+        .bind(payload, Date.now(), id)
+        .run();
+    },
+    async clearSettledBetsAccount(id) {
+      await ensure();
+      const row = await db.prepare('SELECT payload, revision FROM accounts WHERE id = ?').bind(id).first();
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object' && Array.isArray(parsed.wallet.bets)) {
+            parsed.wallet.bets = parsed.wallet.bets.filter((b) => b && b.status === 'pending');
             payload = JSON.stringify(parsed);
           }
         } catch {
