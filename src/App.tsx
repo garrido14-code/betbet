@@ -52,7 +52,7 @@ import { betsByMatch } from './lib/cardbet';
 import { loadInterest } from './lib/interest';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { retireUnlistedBets } from './lib/retire';
-import { flushPush, pushSoon, syncNow } from './lib/sync';
+import { flushPush, keepRemote, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
 import { reconcilePush } from './lib/webpush';
 import {
@@ -185,6 +185,8 @@ export default function App() {
   const matchesRef = useRef<MatchMap>({});
   const syncStarted = useRef(false);
   const bankSeen = useRef(false);
+  const [serverSyncOpen, setServerSyncOpen] = useState(false);
+  const [serverSyncBusy, setServerSyncBusy] = useState(false);
 
   const notify = useCallback((msg: string, kind: ToastState['kind'] = 'ok') => {
     setToast({ msg, kind });
@@ -995,7 +997,7 @@ export default function App() {
         return;
       }
       if (outcome.step === 'conflict') {
-        notify('A banca da conta é diferente · abre Conta para escolher', 'err');
+        setServerSyncOpen(true);
       }
     });
   }, [bankReplaced, notify]);
@@ -1463,6 +1465,40 @@ export default function App() {
             submitBets(true);
           }}
         />
+      )}
+
+      {serverSyncOpen && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="server-sync-title">
+          <div className="backdrop" />
+          <div className="sheet">
+            <div className="grab" />
+            <h3 className="confirm__title" id="server-sync-title">
+              Sincronizar com o servidor?
+            </h3>
+            <p className="confirm__body">
+              A banca da conta é diferente da deste dispositivo. Ao sincronizar, a versão do servidor substitui a local.
+            </p>
+            <button
+              type="button"
+              className="cta"
+              disabled={serverSyncBusy}
+              onClick={async () => {
+                setServerSyncBusy(true);
+                try {
+                  await keepRemote();
+                  bankReplaced();
+                } catch {
+                  /* ignore */
+                } finally {
+                  setServerSyncBusy(false);
+                  setServerSyncOpen(false);
+                }
+              }}
+            >
+              {serverSyncBusy ? 'A sincronizar…' : 'Sim'}
+            </button>
+          </div>
+        </div>
       )}
 
       {receipt && <ReceiptCard data={receipt} onClose={() => setReceipt(null)} />}
