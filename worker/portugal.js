@@ -760,11 +760,20 @@ async function dampingFor(fetchImpl, season, now, store) {
   // same board again has nothing to add, and rewriting the row would only move
   // `at` — the very way to tell whether the season is accumulating.
   const rows = samples.map(storedSample);
-  if (store?.writeCalibration && !sameCalibration(stored, rows)) {
-    await store.writeCalibration(season, rows, now).catch(() => undefined);
+  const changed = Boolean(store?.writeCalibration) && !sameCalibration(stored, rows);
+  // A write is also the only moment the season pays for the out-of-sample
+  // error, and it is kept next to the trio it belongs to: one point per move
+  // of the calibration, which is what makes the trend readable later.
+  let fit = changed ? fitDamping(samples) : null;
+  if (changed) {
+    const looError = leaveOneOutError(samples);
+    const entry = fit
+      ? { at: now, samples: samples.length, k0: fit.k0, m0: fit.m0, w: fit.w, error: fit.error, looError }
+      : { at: now, samples: samples.length, k0: null, m0: null, w: null, error: null, looError };
+    await store.writeCalibration(season, rows, now, entry).catch(() => undefined);
   }
 
-  const fit = fitDamping(samples);
+  fit = fit ?? fitDamping(samples);
   if (!fit) {
     dampingCache.set(season, { at: now, value: cached?.value ?? null });
     return cached?.value ?? null;
@@ -1096,6 +1105,15 @@ export async function handleCalibrationReport(request, deps = {}) {
     }
   }
 
+  let history = [];
+  if (deps.store?.readCalibrationHistory) {
+    try {
+      history = await deps.store.readCalibrationHistory(season);
+    } catch {
+      history = [];
+    }
+  }
+
   const samples = mergeCalibrationSamples(stored, []);
   const fit = fitDamping(samples);
   const looError = leaveOneOutError(samples);
@@ -1129,6 +1147,10 @@ export async function handleCalibrationReport(request, deps = {}) {
     // because the grid got freer, so it is what tells generalising from
     // overfitting when the two errors are read together.
     looError,
+    // One point per write of the row, oldest first: the trio and both errors as
+    // they stood when the samples last changed, so a fall or a rise can be
+    // read against the journey it happened in.
+    history: Array.isArray(history) ? history : [],
     widened: samples.length >= DAMPING_WIDEN_AT,
     now,
   });

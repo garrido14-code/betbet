@@ -91,9 +91,16 @@ function calibrationStore() {
     return this.calibration.get(season) ?? [];
   };
   store.calibrationWrites = 0;
-  store.writeCalibration = async function writeCalibration(season, samples) {
+  store.calibrationHistory = new Map();
+  store.readCalibrationHistory = async function readCalibrationHistory(season) {
+    return this.calibrationHistory.get(season) ?? [];
+  };
+  store.writeCalibration = async function writeCalibration(season, samples, at, entry) {
     this.calibrationWrites += 1;
     this.calibration.set(season, samples);
+    if (!entry) return;
+    const kept = this.calibrationHistory.get(season) ?? [];
+    this.calibrationHistory.set(season, [...kept, entry]);
   };
   return store;
 }
@@ -532,6 +539,18 @@ describe('a calibração do modelo', () => {
     const rows = store.calibration.get('20262027');
     expect(rows).toHaveLength(3);
     expect(rows.map((row) => row.key).sort()).toEqual(['9001', '9002', '9003']);
+
+    // Cada escrita deixa um ponto com o trio e os dois erros daquele momento.
+    const history = store.calibrationHistory.get('20262027');
+    expect(history).toHaveLength(2);
+    const latest = history[1];
+    const chosen = fitDamping(rows.map(sampleFromStored));
+    // O ponto é o ajuste que preçou a jornada, feito sobre as amostras em
+    // precisão cheia: os últimos dígitos diferem do que se relê da linha.
+    expect(latest.samples).toBe(3);
+    expect(latest.error).toBeCloseTo(chosen.error, 5);
+    expect(latest.looError).toBeGreaterThan(0);
+    expect([latest.k0, latest.m0, latest.w]).toEqual([chosen.k0, chosen.m0, chosen.w]);
   });
 
   it('só reescreve a linha quando as amostras mudam de facto', async () => {
@@ -555,6 +574,7 @@ describe('a calibração do modelo', () => {
 
     await fetchPortugalEvents(impl, LEAGUE, '20261207', T0, store);
     expect(store.calibrationWrites).toBe(1);
+    expect(store.calibrationHistory.get('20262027')).toHaveLength(1);
     // A amostra guardada sabe de que board veio.
     expect(store.calibration.get('20262027')[0].competition).toBe(LEAGUE.competition);
     const first = JSON.stringify(store.calibration.get('20262027'));
@@ -564,6 +584,8 @@ describe('a calibração do modelo', () => {
     await fetchPortugalEvents(impl, LEAGUE, '20261207', T0 + 60 * 60 * 1000, store);
     expect(store.calibrationWrites).toBe(1);
     expect(JSON.stringify(store.calibration.get('20262027'))).toBe(first);
+    // Sem amostras novas não há ponto novo: o histórico só cresce quando muda.
+    expect(store.calibrationHistory.get('20262027')).toHaveLength(1);
 
     // Um preço diferente é uma amostra diferente, e a linha é reescrita.
     moved = true;
@@ -571,6 +593,10 @@ describe('a calibração do modelo', () => {
     await fetchPortugalEvents(impl, LEAGUE, '20261207', T0 + 2 * 60 * 60 * 1000, store);
     expect(store.calibrationWrites).toBe(2);
     expect(JSON.stringify(store.calibration.get('20262027'))).not.toBe(first);
+    const history = store.calibrationHistory.get('20262027');
+    expect(history).toHaveLength(2);
+    expect(history[1].at).toBe(T0 + 2 * 60 * 60 * 1000);
+    expect(history[1].samples).toBe(1);
   });
 
   it('mede o fora da amostra refitando sem cada jogo', () => {
@@ -643,6 +669,9 @@ describe('a calibração do modelo', () => {
     }
     const store = calibrationStore();
     store.calibration.set('20262027', rows);
+    store.calibrationHistory.set('20262027', [
+      { at: T0, samples: 2, k0: 0.2, m0: 2, w: 0.4, error: 0.001, looError: 0.002 },
+    ]);
 
     const url = 'https://betbet.test/api/admin/calibration';
     const closed = await handleCalibrationReport(new Request(url), { store, adminToken: 'segredo' });
@@ -681,6 +710,10 @@ describe('a calibração do modelo', () => {
     expect(body.error).toBeGreaterThan(0);
     expect(body.looError).toBe(leaveOneOutError(rows.map(sampleFromStored)));
     expect(body.looError).toBeGreaterThan(0);
+    // O histórico da linha: um ponto por escrita, com o trio e os dois erros.
+    expect(body.history).toEqual([
+      { at: T0, samples: 2, k0: 0.2, m0: 2, w: 0.4, error: 0.001, looError: 0.002 },
+    ]);
     expect(body.damping.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
     expect(body.damping.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
 
@@ -698,6 +731,7 @@ describe('a calibração do modelo', () => {
       damping: null,
       error: null,
       looError: null,
+      history: [],
       competitions: {},
       oldest: null,
       newest: null,

@@ -291,16 +291,41 @@ const ensureTable = (db) =>
     .then(() =>
       db
         .prepare(
-          'CREATE TABLE IF NOT EXISTS feed_calibration (season TEXT PRIMARY KEY, at INTEGER NOT NULL, samples TEXT NOT NULL)',
+          'CREATE TABLE IF NOT EXISTS feed_calibration (season TEXT PRIMARY KEY, at INTEGER NOT NULL, samples TEXT NOT NULL, history TEXT NOT NULL DEFAULT \'[]\')',
         )
         .run()
         .catch(() => undefined),
     )
 
+    // The history column came after the table: an older row gains it empty, and
+    // a deployment that finds it already there is the normal case.
+    .then(() =>
+      db
+        .prepare("ALTER TABLE feed_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'")
+        .run()
+        .catch(() => undefined),
+    )
     // The first store kept the whole day in one row; a table nobody reads would
     // only sit there taking up room.
     .then(() => db.prepare('DROP TABLE IF EXISTS feed_day').run())
     .catch(() => undefined));
+
+/** How many fits the season's row keeps: a journey's worth, not a year's. */
+const CALIBRATION_HISTORY = 200;
+
+/** The fits a season has chosen, oldest first. A bad row is no history. */
+async function readCalibrationHistory(db, season) {
+  try {
+    const { results } = await db
+      .prepare('SELECT history FROM feed_calibration WHERE season = ?')
+      .bind(season)
+      .all();
+    const parsed = JSON.parse(results?.[0]?.history ?? '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export function d1FeedStore(db, options = {}) {
   const clock = typeof options.now === 'function' ? options.now : Date.now;
@@ -379,20 +404,33 @@ export function d1FeedStore(db, options = {}) {
       }
     },
 
+    /** The fits the season's row has kept, oldest first. */
+    async readCalibrationHistory(season) {
+      await ensureTable(db);
+      return readCalibrationHistory(db, season);
+    },
+
     /**
-     * Replaces the season's samples. The newest write wins, so a slow hour
-     * cannot overwrite a fresher calibration with the one it had read before.
+     * Replaces the season's samples and appends the fit it chose to the row's
+     * history. The newest write wins, so a slow hour cannot overwrite a fresher
+     * calibration with the one it had read before.
+     *
+     * The history is read and written in the same statement as the samples: an
+     * append that raced another would lose an entry, and losing the point where
+     * the error moved is the one thing this column exists to avoid.
      */
-    async writeCalibration(season, samples, at) {
+    async writeCalibration(season, samples, at, entry) {
       if (!Array.isArray(samples)) return;
       await ensureTable(db);
+      const kept = await readCalibrationHistory(db, season);
+      const history = entry ? [...kept, entry].slice(-CALIBRATION_HISTORY) : kept;
       await db
         .prepare(
-          'INSERT INTO feed_calibration (season, at, samples) VALUES (?, ?, ?)' +
-            ' ON CONFLICT(season) DO UPDATE SET at = excluded.at, samples = excluded.samples' +
+          'INSERT INTO feed_calibration (season, at, samples, history) VALUES (?, ?, ?, ?)' +
+            ' ON CONFLICT(season) DO UPDATE SET at = excluded.at, samples = excluded.samples, history = excluded.history' +
             ' WHERE excluded.at >= feed_calibration.at',
         )
-        .bind(season, at, JSON.stringify(samples))
+        .bind(season, at, JSON.stringify(samples), JSON.stringify(history))
         .run();
     },
 
