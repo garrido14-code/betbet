@@ -3,6 +3,7 @@ import { parseEvent, buildMarkets } from '../src/lib/espn';
 import {
   DAMPING,
   DAMPING_RANGE,
+  DAMPING_WIDEN_AT,
   PORTUGAL_LEAGUES,
   fetchPortugalEvents,
   handlePortugalFeed,
@@ -340,17 +341,21 @@ describe('a calibração do modelo', () => {
 
   it('não deixa o ajuste horário sair da vizinhança do trio medido', () => {
     const standing = standingFrom(REAL_TABLE);
-    // Doze jogos gerados por um mercado que quer a tabela inteira: um ajuste
+    // Doze jogos gerados por um mercado que pede a tabela inteira: um ajuste
     // livre responderia k0 = 1, fora da âncora. É esta a tentação que a grelha
-    // ancorada tem de recusar, mesmo pagando erro.
-    const wild = [];
+    // ancorada tem de recusar, mesmo pagando erro — enquanto não houver
+    // amostras para a dispensar.
+    const pairs = [];
     for (const home of standing.named) {
       for (const away of standing.named) {
-        if (home === away) continue;
-        const p = modelProbs(home, away, standing, { k0: 1, m0: 1.4, w: 0.1 });
-        wild.push({ standing, homeStats: home, awayStats: away, probs: [p.home, p.draw, p.away], over: null });
+        if (home !== away) pairs.push({ home, away });
       }
     }
+    const wild = Array.from({ length: DAMPING_WIDEN_AT - 1 }, (_, i) => {
+      const { home, away } = pairs[i % pairs.length];
+      const p = modelProbs(home, away, standing, { k0: 1, m0: 1.4, w: 0.1 });
+      return { standing, homeStats: home, awayStats: away, probs: [p.home, p.draw, p.away], over: null };
+    });
     const fit = fitDamping(wild);
 
     expect(fit.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
@@ -376,6 +381,41 @@ describe('a calibração do modelo', () => {
     expect(anchored.m0).toBeLessThanOrEqual(DAMPING_RANGE.m0[1]);
     expect(anchored.w).toBeGreaterThanOrEqual(DAMPING_RANGE.w[0]);
     expect(anchored.w).toBeLessThanOrEqual(DAMPING_RANGE.w[1]);
+  });
+
+  it('larga a âncora quando a calibração já tem amostras para a dispensar', () => {
+    const standing = standingFrom(REAL_TABLE);
+    const pairs = [];
+    for (const home of standing.named) {
+      for (const away of standing.named) {
+        if (home !== away) pairs.push({ home, away });
+      }
+    }
+    // Um mercado com o trio fora da janela (0.5/1.7/0.8), gerado sem ruído.
+    const outside = { k0: 0.5, m0: 1.7, w: 0.8 };
+    const at = (count) =>
+      Array.from({ length: count }, (_, i) => {
+        const { home, away } = pairs[i % pairs.length];
+        const p = modelProbs(home, away, standing, outside);
+        return {
+          standing,
+          homeStats: home,
+          awayStats: away,
+          probs: [p.home, p.draw, p.away],
+          over: p.over,
+        };
+      });
+
+    // Um jogo abaixo do limiar e a âncora ainda manda.
+    const below = fitDamping(at(DAMPING_WIDEN_AT - 1));
+    expect(below.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
+    expect(below.w).toBeGreaterThanOrEqual(DAMPING_RANGE.w[0]);
+
+    // No limiar a grelha alarga e o ajuste recupera o trio inteiro.
+    const wide = fitDamping(at(DAMPING_WIDEN_AT));
+    expect(wide.k0).toBeGreaterThan(DAMPING_RANGE.k0[1]);
+    expect(wide.w).toBeGreaterThan(DAMPING_RANGE.w[1]);
+    expect(wide.error).toBeLessThan(1e-12);
   });
 
   it('amortece as forças sem trocar o favorito', () => {

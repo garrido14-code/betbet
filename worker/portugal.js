@@ -282,7 +282,8 @@ const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / factorial(k);
  * the mean squared error per 1X2+2.5 probability was 0.0046 with this shape,
  * against 0.0068 for the best single number and 0.0171 for the raw table;
  * leaving one fixture out at a time it was 0.0053 against 0.0107. `fitDamping`
- * measures the three numbers instead of assuming them, inside `DAMPING_RANGE`.
+ * measures the three numbers instead of assuming them, inside `DAMPING_RANGE`
+ * until it has `DAMPING_WIDEN_AT` samples to pay for a wider search.
  */
 export const DAMPING = { k0: 0.2, m0: 2.0, w: 0.4 };
 
@@ -296,6 +297,21 @@ export const DAMPING = { k0: 0.2, m0: 2.0, w: 0.4 };
  * only this neighbourhood, and `DAMPING` is both its centre and its fallback.
  */
 export const DAMPING_RANGE = { k0: [0.1, 0.3], m0: [1.8, 2.2], w: [0.2, 0.6] };
+
+/**
+ * From how many real prices the fit stops being anchored.
+ *
+ * The anchor is a bridge over a small sample, not a rule for the season. On
+ * the eleven fixtures of December 2026 the free fit never won a one-out draw
+ * at ten samples, and with the market's own noise — 0.083 on the home
+ * probability, 0.088 on the away, measured against the published trio — it
+ * needs a while to stop chasing it. Simulating a truth on the edge of the
+ * window, the free fit drew level at twelve samples, won 67% of the draws at
+ * fifteen and 75% at twenty-four; with the truth inside the window it was a
+ * tie at twenty-four (0.0051 against 0.0051). Twenty-four fixtures is about
+ * two rounds, which is how long the anchor is meant to hold.
+ */
+export const DAMPING_WIDEN_AT = 24;
 
 /** A number damps every match alike; the trio turns on the ramp over `m`. */
 const dampingShape = (damping) =>
@@ -377,14 +393,22 @@ export function modelProbs(homeStats, awayStats, standing, damping = DAMPING) {
   return outcomeProbs(lambdaHome, lambdaAway);
 }
 
-/** The grids `fitDamping` searches, cut to `DAMPING_RANGE`. */
+/**
+ * The grids `fitDamping` searches: the whole space once there are enough
+ * samples to pay for it, the anchored window before that.
+ */
 const within = (values, [min, max]) => values.filter((value) => value >= min && value <= max);
-const K0_GRID = within([0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5], DAMPING_RANGE.k0);
-const M0_GRID = within(
-  Array.from({ length: 13 }, (_, i) => Math.round((1.4 + i * 0.1) * 10) / 10),
-  DAMPING_RANGE.m0,
-);
-const W_GRID = within([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], DAMPING_RANGE.w);
+const K0_ALL = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1];
+const M0_ALL = Array.from({ length: 13 }, (_, i) => Math.round((1.4 + i * 0.1) * 10) / 10);
+const W_ALL = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+const gridsFor = (count) =>
+  count >= DAMPING_WIDEN_AT
+    ? { k0: K0_ALL, m0: M0_ALL, w: W_ALL }
+    : {
+        k0: within(K0_ALL, DAMPING_RANGE.k0),
+        m0: within(M0_ALL, DAMPING_RANGE.m0),
+        w: within(W_ALL, DAMPING_RANGE.w),
+      };
 
 /**
  * How much of the table's strength the market agrees with, and where it starts
@@ -394,20 +418,22 @@ const W_GRID = within([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], DAMPING_RANGE.w)
  * same match. The grid is coarse on purpose: the fit is eleven fixtures, and
  * the error curve is flat around the answer, so a finer grid would only
  * pretend to a precision the data does not have. It also never leaves
- * `DAMPING_RANGE`, because those eleven fixtures cannot support a fit that
- * wanders; `DAMPING` is the centre it is anchored to, and the fallback when
- * the board says nothing at all.
+ * `DAMPING_RANGE`, because eleven fixtures cannot support a fit that wanders;
+ * `DAMPING` is the centre it is anchored to, and the fallback when the board
+ * says nothing at all. From `DAMPING_WIDEN_AT` samples on, the anchor is a
+ * bridge that has served its purpose and the whole grid is searched.
  */
 export function fitDamping(samples) {
   const usable = (Array.isArray(samples) ? samples : []).filter(
     (sample) => sample?.homeStats && sample?.awayStats && Array.isArray(sample?.probs),
   );
   if (usable.length === 0) return null;
+  const grid = gridsFor(usable.length);
 
   let best = null;
-  for (const k0 of K0_GRID) {
-    for (const m0 of M0_GRID) {
-      for (const w of W_GRID) {
+  for (const k0 of grid.k0) {
+    for (const m0 of grid.m0) {
+      for (const w of grid.w) {
         const damping = { k0, m0, w };
         let error = 0;
         for (const sample of usable) {
