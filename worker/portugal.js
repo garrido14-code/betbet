@@ -760,20 +760,24 @@ async function dampingFor(fetchImpl, season, now, store) {
   // same board again has nothing to add, and rewriting the row would only move
   // `at` — the very way to tell whether the season is accumulating.
   const rows = samples.map(storedSample);
+  // The fit reads exactly what the row keeps: the trio that prices this round,
+  // the one written to the history and the one the diagnostic recomputes from
+  // D1 are then the same numbers, not three readings a rounding apart.
+  const fitted = rows.map(sampleFromStored).filter(Boolean);
   const changed = Boolean(store?.writeCalibration) && !sameCalibration(stored, rows);
   // A write is also the only moment the season pays for the out-of-sample
   // error, and it is kept next to the trio it belongs to: one point per move
   // of the calibration, which is what makes the trend readable later.
-  let fit = changed ? fitDamping(samples) : null;
+  let fit = changed ? fitDamping(fitted) : null;
   if (changed) {
-    const looError = leaveOneOutError(samples);
+    const looError = leaveOneOutError(fitted);
     const entry = fit
-      ? { at: now, samples: samples.length, k0: fit.k0, m0: fit.m0, w: fit.w, error: fit.error, looError }
-      : { at: now, samples: samples.length, k0: null, m0: null, w: null, error: null, looError };
+      ? { at: now, samples: fitted.length, k0: fit.k0, m0: fit.m0, w: fit.w, error: fit.error, looError }
+      : { at: now, samples: fitted.length, k0: null, m0: null, w: null, error: null, looError };
     await store.writeCalibration(season, rows, now, entry).catch(() => undefined);
   }
 
-  fit = fit ?? fitDamping(samples);
+  fit = fit ?? fitDamping(fitted);
   if (!fit) {
     dampingCache.set(season, { at: now, value: cached?.value ?? null });
     return cached?.value ?? null;

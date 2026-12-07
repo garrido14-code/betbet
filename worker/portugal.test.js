@@ -545,11 +545,11 @@ describe('a calibração do modelo', () => {
     expect(history).toHaveLength(2);
     const latest = history[1];
     const chosen = fitDamping(rows.map(sampleFromStored));
-    // O ponto é o ajuste que preçou a jornada, feito sobre as amostras em
-    // precisão cheia: os últimos dígitos diferem do que se relê da linha.
+    // O ponto é o ajuste que preçou a jornada, sobre as mesmas amostras que a
+    // linha guarda: reler a linha dá exactamente o mesmo trio e os mesmos erros.
     expect(latest.samples).toBe(3);
-    expect(latest.error).toBeCloseTo(chosen.error, 5);
-    expect(latest.looError).toBeGreaterThan(0);
+    expect(latest.error).toBe(chosen.error);
+    expect(latest.looError).toBe(leaveOneOutError(rows.map(sampleFromStored)));
     expect([latest.k0, latest.m0, latest.w]).toEqual([chosen.k0, chosen.m0, chosen.w]);
   });
 
