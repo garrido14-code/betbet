@@ -554,6 +554,8 @@ describe('a calibração do modelo', () => {
 
     await fetchPortugalEvents(impl, LEAGUE, '20261207', T0, store);
     expect(store.calibrationWrites).toBe(1);
+    // A amostra guardada sabe de que board veio.
+    expect(store.calibration.get('20262027')[0].competition).toBe(LEAGUE.competition);
     const first = JSON.stringify(store.calibration.get('20262027'));
 
     // Uma hora depois o mesmo board: nada muda, e a linha não volta a ser escrita.
@@ -586,9 +588,12 @@ describe('a calibração do modelo', () => {
         if (home === away) continue;
         for (let copy = 0; copy < 2; copy += 1) {
           const p = modelProbs(home, away, standing, DAMPING);
+          const id = (n += 1);
           rows.push(storedSample({
-            key: `k${n += 1}`,
-            at: T0 + n,
+            key: `k${id}`,
+            // A mais antiga veio de uma versão que ainda não marcava o board.
+            competition: id === 1 ? '' : 'ligaportugalbetclic',
+            at: T0 + id,
             homeStats: home,
             awayStats: away,
             standing,
@@ -622,6 +627,13 @@ describe('a calibração do modelo', () => {
       widened: true,
     });
     expect(body.at).toBe(T0 + rows.length);
+    // De onde vêm as amostras: por competição e as pontas da época.
+    expect(body.competitions).toEqual({
+      ligaportugalbetclic: rows.length - 1,
+      'sem-competicao': 1,
+    });
+    expect(body.oldest).toEqual({ key: 'k1', at: T0 + 1, competition: 'sem-competicao' });
+    expect(body.newest).toEqual({ key: `k${rows.length}`, at: T0 + rows.length, competition: 'ligaportugalbetclic' });
     // O trio é o mesmo que o ajuste tira da linha guardada.
     const chosen = fitDamping(rows.map(sampleFromStored));
     expect(body.damping).toEqual({ k0: chosen.k0, m0: chosen.m0, w: chosen.w });
@@ -635,7 +647,15 @@ describe('a calibração do modelo', () => {
       adminToken: 'segredo',
       now: T0,
     });
-    expect(await none.json()).toMatchObject({ stored: 0, samples: 0, at: null, damping: null });
+    expect(await none.json()).toMatchObject({
+      stored: 0,
+      samples: 0,
+      at: null,
+      damping: null,
+      competitions: {},
+      oldest: null,
+      newest: null,
+    });
   });
 
   it('preça a Taça com as amostras guardadas das jornadas anteriores', async () => {

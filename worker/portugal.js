@@ -322,6 +322,9 @@ export const DAMPING_WIDEN_AT = 24;
  */
 export const CALIBRATION_SAMPLES = 48;
 
+/** A stored sample written before the samples carried their competition. */
+const SEM_COMPETITION = 'sem-competicao';
+
 /** A number damps every match alike; the trio turns on the ramp over `m`. */
 const dampingShape = (damping) =>
   typeof damping === 'number' ? { k0: damping, m0: Infinity, w: 1 } : damping;
@@ -555,6 +558,9 @@ export function storedSample(sample) {
   const round = (value) => Math.round(value * 1e5) / 1e5;
   return {
     key: String(sample.key ?? ''),
+    // Which board taught this sample: a stored row that predates the field has
+    // none, and the diagnostic counts it as unknown rather than guessing.
+    competition: String(sample.competition ?? ''),
     at: Number(sample.at) || 0,
     home: stats(sample.homeStats),
     away: stats(sample.awayStats),
@@ -589,6 +595,7 @@ export function sampleFromStored(row) {
   }
   return {
     key: String(row.key ?? ''),
+    competition: typeof row.competition === 'string' ? row.competition : '',
     at: Number(row.at) || 0,
     homeStats,
     awayStats,
@@ -677,7 +684,10 @@ async function dampingFor(fetchImpl, season, now, store) {
         standingsFor(fetchImpl, source.competition, season, now),
         oddsBoardFor(fetchImpl, source.leagueId, now),
       ]);
-      return calibrationSamples(board, table);
+      return calibrationSamples(board, table).map((sample) => ({
+        ...sample,
+        competition: source.competition,
+      }));
     }),
   );
   const fresh = boards
@@ -1026,6 +1036,18 @@ export async function handleCalibrationReport(request, deps = {}) {
 
   const samples = mergeCalibrationSamples(stored, []);
   const fit = fitDamping(samples);
+  // Samples are oldest first, so the ends are the season's oldest and newest
+  // fixtures — what tells accumulating apart from being overwritten.
+  const edge = (sample) =>
+    sample
+      ? { key: sample.key, at: sample.at, competition: sample.competition || SEM_COMPETITION }
+      : null;
+  const competitions = {};
+  for (const sample of samples) {
+    const name = sample.competition || SEM_COMPETITION;
+    competitions[name] = (competitions[name] ?? 0) + 1;
+  }
+
   return reply({
     ok: true,
     season,
@@ -1033,6 +1055,9 @@ export async function handleCalibrationReport(request, deps = {}) {
     stored: Array.isArray(stored) ? stored.length : 0,
     samples: samples.length,
     at: samples.reduce((last, sample) => Math.max(last, sample.at), 0) || null,
+    competitions,
+    oldest: edge(samples[0]),
+    newest: edge(samples[samples.length - 1]),
     damping: fit ? { k0: fit.k0, m0: fit.m0, w: fit.w } : null,
     widened: samples.length >= DAMPING_WIDEN_AT,
     now,
