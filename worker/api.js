@@ -1430,6 +1430,15 @@ async function releaseFinalizeLock(store) {
 }
 
 export async function finalizeLeagues(store, now) {
+  // One-time: assign divisions by current XP ranking (guarded by marker).
+  try {
+    if ((await store.getLeagueState('divisionsAssignedV1')) !== '1') {
+      await assignDivisions(store);
+      await store.setLeagueState('divisionsAssignedV1', '1');
+    }
+  } catch {
+    /* migration never breaks finalization */
+  }
   if (!(await acquireFinalizeLock(store, now))) {
     return { recaps: [], locked: true };
   }
@@ -1469,7 +1478,9 @@ export async function resetLeagueMigration(store) {
   if (done === '1') return { skipped: true };
   const accounts = await store.allAccounts();
   for (const a of accounts) await store.resetLeagueAccount(a.id);
+  await assignDivisions(store);
   await store.setLeagueState('resetV2Done', '1');
+  await store.setLeagueState('divisionsAssignedV1', '1');
   return { reset: accounts.length };
 }
 
