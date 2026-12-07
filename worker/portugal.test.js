@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parseEvent, buildMarkets } from '../src/lib/espn';
 import {
+  CALIBRATION_SAMPLES,
   DAMPING,
   DAMPING_RANGE,
   DAMPING_WIDEN_AT,
@@ -474,6 +475,19 @@ describe('a calibração do modelo', () => {
     expect(again).toHaveLength(1);
     expect(again[0].probs[0]).toBe(0.5);
     expect(mergeCalibrationSamples([row], [{ ...sample, key: '9002', at: T0 + 2 }])).toHaveLength(2);
+
+    // Um limite só: a época guarda exatamente o que o ajuste lê, e esse limite
+    // tem de deixar o ajuste sair da âncora.
+    expect(CALIBRATION_SAMPLES).toBeGreaterThanOrEqual(DAMPING_WIDEN_AT);
+    const many = Array.from({ length: CALIBRATION_SAMPLES + 12 }, (_, i) => ({
+      ...sample,
+      key: `k${i}`,
+      at: i + 1,
+    }));
+    const kept = mergeCalibrationSamples([], many);
+    expect(kept).toHaveLength(CALIBRATION_SAMPLES);
+    expect(kept[0].key).toBe('k12');
+    expect(kept[kept.length - 1].key).toBe(`k${CALIBRATION_SAMPLES + 11}`);
   });
 
   it('guarda a calibração em D1 para as jornadas seguintes', async () => {

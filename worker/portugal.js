@@ -260,7 +260,6 @@ function statsOf(standing, team) {
 const FACTORIAL = [1];
 for (let i = 1; i <= 8; i += 1) FACTORIAL[i] = FACTORIAL[i - 1] * i;
 
-const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / FACTORIAL[k];
 
 /**
  * The damping the real Portuguese prices support, as a shape rather than a
@@ -312,16 +311,15 @@ export const DAMPING_RANGE = { k0: [0.1, 0.3], m0: [1.8, 2.2], w: [0.2, 0.6] };
 export const DAMPING_WIDEN_AT = 24;
 
 /**
- * What the calibration keeps and what the fit reads.
+ * How many calibration samples the season keeps and the fit reads — the same
+ * number for both, so there is one limit to reason about.
  *
- * A round gives the board about fourteen fixtures, so the anchor would be back
- * at square one every week if the samples were not kept. The season's store
- * holds the last eight rounds (a full grid over more than that costs more than
- * the hourly request can afford), and the fit reads the last three, which is
- * enough to clear `DAMPING_WIDEN_AT` and still reflect the current season.
+ * A round gives the board about fourteen fixtures, so three rounds clear
+ * `DAMPING_WIDEN_AT` with room to spare and still describe the season the
+ * model is pricing. The row the season stores is exactly the list the fit
+ * reads: nothing older is kept that no fit would ever see.
  */
-export const KEEP_SAMPLES = 120;
-export const FIT_SAMPLES = 48;
+export const CALIBRATION_SAMPLES = 48;
 
 /** A number damps every match alike; the trio turns on the ramp over `m`. */
 const dampingShape = (damping) =>
@@ -380,12 +378,31 @@ function lambdasFromStats(homeStats, awayStats, standing, damping = DAMPING) {
 }
 
 /** The three-way and the 2.5 line a Poisson match at these rates produces. */
+/**
+ * The nine probabilities of one rate, reused across calls.
+ *
+ * Synchronous code runs to completion on a worker's single thread, so these
+ * two scratch arrays cannot be seen half-written by another call; the fit makes
+ * tens of thousands of them an hour, and a new array per call was most of the
+ * cost. One exponential per side replaces one per goal count.
+ */
+const PMF_HOME = new Array(9);
+const PMF_AWAY = new Array(9);
+
+const fillPmf = (out, lambda) => {
+  let term = Math.exp(-lambda);
+  out[0] = term;
+  for (let k = 1; k <= 8; k += 1) {
+    term *= lambda;
+    out[k] = term / FACTORIAL[k];
+  }
+};
+
 export function outcomeProbs(lambdaHome, lambdaAway) {
-  // The rates are fixed for the whole grid, so each side's nine probabilities
-  // are computed once instead of once per cell: the wide fit calls this tens of
-  // thousands of times an hour, and the old shape recomputed every cell.
-  const pmfHome = Array.from({ length: 9 }, (_, h) => poisson(lambdaHome, h));
-  const pmfAway = Array.from({ length: 9 }, (_, a) => poisson(lambdaAway, a));
+  fillPmf(PMF_HOME, lambdaHome);
+  fillPmf(PMF_AWAY, lambdaAway);
+  const pmfHome = PMF_HOME;
+  const pmfAway = PMF_AWAY;
   let home = 0;
   let draw = 0;
   let away = 0;
@@ -604,7 +621,7 @@ export function mergeCalibrationSamples(stored, fresh) {
   for (const sample of Array.isArray(fresh) ? fresh : []) {
     if (sample?.key) byKey.set(sample.key, sample);
   }
-  return [...byKey.values()].sort((a, b) => a.at - b.at).slice(-KEEP_SAMPLES);
+  return [...byKey.values()].sort((a, b) => a.at - b.at).slice(-CALIBRATION_SAMPLES);
 }
 
 const dampingCache = new Map();
@@ -653,7 +670,7 @@ async function dampingFor(fetchImpl, season, now, store) {
       .catch(() => undefined);
   }
 
-  const fit = fitDamping(samples.slice(-FIT_SAMPLES));
+  const fit = fitDamping(samples);
   if (!fit) {
     dampingCache.set(season, { at: now, value: cached?.value ?? null });
     return cached?.value ?? null;
