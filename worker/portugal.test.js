@@ -4,7 +4,10 @@ import {
   PORTUGAL_LEAGUES,
   fetchPortugalEvents,
   handlePortugalFeed,
+  calibrationSamples,
+  fitDamping,
   modelOdds,
+  modelProbs,
   portugalSeason,
   resetPortugalCache,
   standingFrom,
@@ -250,6 +253,116 @@ describe('a tabela de cada competição', () => {
   });
 });
 
+describe('a calibração do modelo', () => {
+  const LEIRIA = { id: 629, external_id: '311', name: 'U. Leiria', fullName: 'UDL - União de Leiria - Futebol, SAD' };
+  const CHAVES = { id: 631, external_id: '11', name: 'GD Chaves', fullName: 'Grupo Desportivo de Chaves - Futebol, SAD' };
+  const REAL_TABLE = [
+    { team_id: 629, external_id: '311', team_name: 'U. Leiria', played: 13, total_goals_for: 24, total_goals_against: 12, home_goals_for: 15, away_goals_for: 9 },
+    { team_id: 631, external_id: '11', team_name: 'GD Chaves', played: 13, total_goals_for: 11, total_goals_against: 23, home_goals_for: 7, away_goals_for: 4 },
+    { team_id: 624, external_id: '100', team_name: 'CD Tondela', played: 13, total_goals_for: 18, total_goals_against: 15, home_goals_for: 11, away_goals_for: 7 },
+    { team_id: 628, external_id: '81', team_name: 'CD Feirense', played: 13, total_goals_for: 14, total_goals_against: 18, home_goals_for: 9, away_goals_for: 5 },
+  ];
+
+  it('lê a linha de 2.5 como probabilidade sem margem', () => {
+    const standing = standingFrom(REAL_TABLE);
+    const samples = calibrationSamples(
+      [{ home: 'U. Leiria', away: 'GD Chaves', oneXtwo: { home: 1.9, draw: 3.7, away: 4.1 }, total: { over: 1.8, under: 2 } }],
+      standing,
+    );
+
+    expect(samples).toHaveLength(1);
+    expect(samples[0].probs[0] + samples[0].probs[1] + samples[0].probs[2]).toBeCloseTo(1, 6);
+    expect(samples[0].over).toBeCloseTo(1 / 1.8 / (1 / 1.8 + 1 / 2), 6);
+  });
+
+  it('encontra o amortecimento que gerou os preços', () => {
+    const standing = standingFrom(REAL_TABLE);
+    const homeStats = standing.byExternalId.get('311');
+    const awayStats = standing.byExternalId.get('11');
+    const at = (damping) => {
+      const p = modelProbs(homeStats, awayStats, standing, damping);
+      return [{ standing, homeStats, awayStats, probs: [p.home, p.draw, p.away], over: p.over }];
+    };
+
+    expect(fitDamping(at(0.4)).damping).toBeCloseTo(0.4, 2);
+    expect(fitDamping(at(1)).damping).toBeCloseTo(1, 2);
+    expect(fitDamping([])).toBeNull();
+  });
+
+  it('amortece as forças sem trocar o favorito', () => {
+    const standing = standingFrom(REAL_TABLE);
+    const full = modelOdds(LEIRIA, CHAVES, standing, 1);
+    const damped = modelOdds(LEIRIA, CHAVES, standing, 0.4);
+    const dec = (odds) => decimal(odds.moneyline.draw.close.odds);
+
+    // O empate era o sintoma: 5.3 onde o mercado tinha 3.7.
+    expect(dec(damped)).toBeLessThan(dec(full));
+    expect(decimal(damped.moneyline.home.close.odds)).toBeLessThan(
+      decimal(damped.moneyline.away.close.odds),
+    );
+  });
+
+  it('preça a Taça com o amortecimento que o mercado suporta', async () => {
+    const cup = PORTUGAL_LEAGUES[1];
+    const liga2 = REAL_TABLE;
+    const primeira = [
+      { team_id: 605, external_id: '157', team_name: 'FC Porto', played: 13, total_goals_for: 31, total_goals_against: 9, home_goals_for: 19, away_goals_for: 12 },
+      { team_id: 631, external_id: '125', team_name: 'Marítimo M.', played: 13, total_goals_for: 9, total_goals_against: 26, home_goals_for: 6, away_goals_for: 3 },
+      { team_id: 606, external_id: '278', team_name: 'SL Benfica', played: 13, total_goals_for: 28, total_goals_against: 11, home_goals_for: 17, away_goals_for: 11 },
+      { team_id: 610, external_id: '141', team_name: 'FC Famalicão', played: 13, total_goals_for: 16, total_goals_against: 18, home_goals_for: 10, away_goals_for: 6 },
+    ];
+    // Leiria é muito mais forte na tabela, mas o mercado dá o jogo nivelado:
+    // é esta a informação que ensina o modelo a não exagerar.
+    const flat = {
+      EventsGroupDate: {
+        '2026-12-12': {
+          Events: [{
+            EventID: 1,
+            EventDate: '2026-12-12 14:00:00',
+            EventParticipant1_Name: 'U. Leiria',
+            EventParticipant2_Name: 'GD Chaves',
+            Bets: [
+              { Outcome: '1', Quote: 2, NumOfBookmakers: 5 },
+              { Outcome: 'X', Quote: 3.4, NumOfBookmakers: 5 },
+              { Outcome: '2', Quote: 4, NumOfBookmakers: 5 },
+            ],
+          }],
+        },
+      },
+    };
+    const impl = async (url) => {
+      const href = String(url);
+      if (href.includes('standings?competition=ligaportugalbetclic')) return ok({ standingsTable: primeira });
+      if (href.includes('standings?competition=ligaportugalmeusuper')) return ok({ standingsTable: liga2 });
+      if (href.includes('MarketTypeID=101')) return ok(flat);
+      if (href.includes('MarketTypeID=103')) return ok({ EventsGroupDate: {} });
+      if (href.includes('/v1/calendar/matches/month/')) {
+        return ok([{ date: '2026-12-16', fixtures: [{
+          fixtureCode: '30001',
+          matchDate: '2026-12-16T20:15:00Z',
+          fixtureStateTypeId: 0,
+          fixtureSubStateTypeId: 0,
+          homeTeam: { id: 605, external_id: '157', name: 'FC Porto', fullName: 'Futebol Clube do Porto - Futebol, SAD' },
+          awayTeam: { id: 631, external_id: '125', name: 'Marítimo M.', fullName: 'Club Sport Marítimo - Futebol, SAD' },
+        }] }]);
+      }
+      throw new Error(`pedido inesperado: ${href}`);
+    };
+
+    const events = await fetchPortugalEvents(impl, cup, '20261216', T0);
+    const match = parseEvent(events[0], cup);
+    const full = modelOdds(
+      { id: 605, external_id: '157', name: 'FC Porto' },
+      { id: 631, external_id: '125', name: 'Marítimo M.' },
+      standingFrom(primeira),
+      1,
+    );
+
+    expect(match.raw.provider).toBe('MODELO');
+    expect(match.raw.draw).toBeLessThan(decimal(full.moneyline.draw.close.odds));
+  });
+});
+
 describe('trimPortugalEvent', () => {
   it('maps a future fixture to the same contract the app reads from ESPN', () => {
     const match = parseEvent(trimPortugalEvent(fixture(), LEAGUE, undefined, T0), LEAGUE);
@@ -344,7 +457,9 @@ describe('fetchPortugalEvents', () => {
     expect(events).toHaveLength(1);
     expect(events[0].id).toBe('pt-21102');
     expect(feed.calls.some((url) => url.includes('/month/12?season=20262027&competition=ligaportugalmeusuper'))).toBe(true);
-    expect(feed.calls.filter((url) => url.includes('/v2/competition/standings'))).toHaveLength(1);
+    expect(
+      feed.calls.filter((url) => url.includes('standings?competition=ligaportugalmeusuper')),
+    ).toHaveLength(1);
   });
 
   it('reuses the table for an hour', async () => {
@@ -352,7 +467,9 @@ describe('fetchPortugalEvents', () => {
     await fetchPortugalEvents(feed.impl, LEAGUE, '20261207', T0);
     await fetchPortugalEvents(feed.impl, LEAGUE, '20261207', T0 + 5 * 60 * 1000);
 
-    expect(feed.calls.filter((url) => url.includes('/v2/competition/standings'))).toHaveLength(1);
+    expect(
+      feed.calls.filter((url) => url.includes('standings?competition=ligaportugalmeusuper')),
+    ).toHaveLength(1);
     expect(feed.calls.filter((url) => url.includes('/v1/calendar/'))).toHaveLength(2);
   });
 });
@@ -407,7 +524,9 @@ describe('handlePortugalFeed', () => {
     await ask(T0 + 11 * 60 * 1000);
 
     expect(feed.calls.length).toBeGreaterThan(calls);
-    expect(feed.calls.filter((url) => url.includes('/v2/competition/standings'))).toHaveLength(1);
+    expect(
+      feed.calls.filter((url) => url.includes('standings?competition=ligaportugalmeusuper')),
+    ).toHaveLength(1);
   });
 
   it('keeps the last board, flagged stale, when the provider is down', async () => {

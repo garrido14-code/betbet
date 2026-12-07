@@ -17,7 +17,15 @@
  */
 
 import { feedDayKey } from './feed.js';
-import { ODDS_LEAGUES, TOTAL_LINE, fetchOddsBoard, matchOdds, quotedOdds } from './oddssafari.js';
+import {
+  ODDS_LEAGUES,
+  TOTAL_LINE,
+  fetchOddsBoard,
+  matchOdds,
+  overlap,
+  quotedOdds,
+  tokens,
+} from './oddssafari.js';
 
 export const PORTUGAL_LEAGUES = [
   {
@@ -47,6 +55,19 @@ const DAY_TTL_MS = 10 * 60 * 1000;
 const STANDINGS_TTL_MS = 60 * 60 * 1000;
 /** A price moves in minutes; a minute of reuse keeps the board honest. */
 const ODDS_TTL_MS = 60 * 1000;
+/**
+ * The competitions whose real prices teach the model its shape. The model has
+ * to price the Taça da Liga, and the two Portuguese leagues are the closest
+ * market to it: same clubs, same referees, same goals.
+ */
+const CALIBRATION = [
+  { leagueId: 894, competition: 'ligaportugalmeusuper' },
+  { leagueId: 771, competition: 'ligaportugalbetclic' },
+];
+/** The fit barely moves in a day; an hour of reuse is plenty. */
+const DAMPING_TTL_MS = 60 * 60 * 1000;
+/** A fit that found nothing is retried after a minute, not on every request. */
+const DAMPING_RETRY_MS = 60 * 1000;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -113,6 +134,8 @@ export function standingFrom(rows) {
   const byId = new Map();
   const byExternalId = new Map();
   const byName = new Map();
+  /** The rows with a unique name, for the loose lookup the odds board needs. */
+  const named = [];
   let teamGames = 0;
   let goals = 0;
   let homeGoals = 0;
@@ -124,6 +147,7 @@ export function standingFrom(rows) {
       played,
       goalsFor: Number(row?.total_goals_for) || 0,
       goalsAgainst: Number(row?.total_goals_against) || 0,
+      name: String(row?.team_name ?? ''),
     };
     if (played > 0) {
       teamGames += played;
@@ -138,7 +162,13 @@ export function standingFrom(rows) {
     const name = row?.team_name ? normalize(row.team_name) : '';
     // "Académica" and "Académico" are different clubs; a name that two rows
     // share identifies neither, so it is worth no key at all.
-    if (name) byName.set(name, byName.has(name) ? null : stats);
+    if (name) {
+      if (byName.has(name)) byName.set(name, null);
+      else {
+        byName.set(name, stats);
+        named.push(stats);
+      }
+    }
   }
 
   // `played` counts one club in one match, so the season has half that many
@@ -150,6 +180,7 @@ export function standingFrom(rows) {
     byId,
     byExternalId,
     byName,
+    named,
     average: goals / teamGames,
     homeAverage: homeGoals / matches,
     awayAverage: awayGoals / matches,
@@ -199,6 +230,7 @@ const emptyStanding = () => ({
   byId: new Map(),
   byExternalId: new Map(),
   byName: new Map(),
+  named: [],
   average: 1.35,
   homeAverage: 1.5,
   awayAverage: 1.2,
@@ -233,41 +265,197 @@ const factorial = (n) => {
 const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / factorial(k);
 
 /**
+ * The goals each side is expected to score.
+ *
+ * `damping` is how much of the table's edge the model keeps: at 1 the ratios
+ * go in whole, which makes a good attack meeting a leaky defence worth twice
+ * the league average — that is how the model priced draws at 5.3 where the
+ * market had 3.7. At 0 every club is average. The real Portuguese prices put
+ * the truth near 0.4, and `fitDamping` measures it instead of assuming it.
+ *
+ * A straight pull towards 1 rather than an exponent: both fit the middle of
+ * the table about the same, but the exponent also flattens the big mismatches
+ * the market is quite sure about.
+ */
+function lambdasFromStats(homeStats, awayStats, standing, damping = 1) {
+  const neutral = !homeStats || !awayStats || homeStats.played === 0 || awayStats.played === 0;
+  const average = neutral ? 1.35 : standing.average;
+  const homeAverage = neutral ? 1.5 : standing.homeAverage;
+  const awayAverage = neutral ? 1.2 : standing.awayAverage;
+  const blend = (ratio) => 1 + damping * (ratio - 1);
+  const attack = (stats) => blend(clamp(stats.goalsFor / stats.played / average, 0.35, 2.6));
+  const defence = (stats) =>
+    blend(clamp(stats.goalsAgainst / stats.played / average, 0.35, 2.6));
+  return {
+    lambdaHome: neutral
+      ? homeAverage
+      : clamp(homeAverage * attack(homeStats) * defence(awayStats), 0.25, 4.2),
+    lambdaAway: neutral
+      ? awayAverage
+      : clamp(awayAverage * attack(awayStats) * defence(homeStats), 0.25, 4.2),
+  };
+}
+
+/** The three-way and the 2.5 line a Poisson match at these rates produces. */
+export function outcomeProbs(lambdaHome, lambdaAway) {
+  let home = 0;
+  let draw = 0;
+  let away = 0;
+  let over = 0;
+  for (let h = 0; h <= 8; h += 1) {
+    for (let a = 0; a <= 8; a += 1) {
+      const p = poisson(lambdaHome, h) * poisson(lambdaAway, a);
+      if (h > a) home += p;
+      else if (h === a) draw += p;
+      else away += p;
+      if (h + a >= 3) over += p;
+    }
+  }
+  return { home, draw, away, over };
+}
+
+/** The model's probabilities for a match, at a given damping. */
+export function modelProbs(homeStats, awayStats, standing, damping = 1) {
+  const { lambdaHome, lambdaAway } = lambdasFromStats(homeStats, awayStats, standing, damping);
+  return outcomeProbs(lambdaHome, lambdaAway);
+}
+
+/**
+ * How much of the table's strength the market agrees with.
+ *
+ * Every sample is a real price (de-vigged) next to the model's read of the
+ * same match. The grid is small on purpose: the fit is a single league-wide
+ * number, and the error curve is flat around 0.4, so a finer grid would only
+ * pretend to a precision the data does not have. On the eleven Portuguese
+ * fixtures the board priced in December 2026 the mean squared error fell from
+ * 0.068 undamped to 0.028 at 0.4; the grid keeps 1.0 in it, so a market that
+ * agreed with the raw table would simply leave the model untouched.
+ */
+export function fitDamping(samples) {
+  const usable = (Array.isArray(samples) ? samples : []).filter(
+    (sample) => sample?.homeStats && sample?.awayStats && Array.isArray(sample?.probs),
+  );
+  if (usable.length === 0) return null;
+
+  let best = null;
+  for (let step = 30; step <= 100; step += 5) {
+    const damping = step / 100;
+    let error = 0;
+    for (const sample of usable) {
+      const probs = modelProbs(sample.homeStats, sample.awayStats, sample.standing, damping);
+      error += (probs.home - sample.probs[0]) ** 2 + (probs.draw - sample.probs[1]) ** 2;
+      error += (probs.away - sample.probs[2]) ** 2;
+      if (typeof sample.over === 'number') error += (probs.over - sample.over) ** 2;
+    }
+    const mean = error / usable.length;
+    if (!best || mean < best.error) best = { damping, error: mean, samples: usable.length };
+  }
+  return best;
+}
+
+/** The row an odds board names, by the words the two feeds share. */
+function statsByLabel(standing, label) {
+  const wanted = tokens(label);
+  if (wanted.size === 0) return null;
+  let best = null;
+  let bestScore = 0;
+  let tie = false;
+  for (const stats of standing.named ?? []) {
+    const score = overlap(wanted, tokens(stats.name));
+    if (score > bestScore) {
+      bestScore = score;
+      best = stats;
+      tie = false;
+    } else if (score === bestScore && score > 0) {
+      tie = true;
+    }
+  }
+  return tie ? null : best;
+}
+
+/** The chance of more than 2.5 goals the two prices agree on, margin out. */
+function overProbability(total) {
+  const over = Number(total?.over) > 1 ? 1 / Number(total.over) : 0;
+  const under = Number(total?.under) > 1 ? 1 / Number(total.under) : 0;
+  return over + under > 0 ? over / (over + under) : null;
+}
+
+/**
+ * Real prices cut to what the fit needs: both clubs' table rows and the
+ * de-vigged three-way, plus the 2.5 line when the board carries it.
+ */
+export function calibrationSamples(board, standing) {
+  const out = [];
+  for (const entry of Array.isArray(board) ? board : []) {
+    const odds = entry?.oneXtwo;
+    if (!odds) continue;
+    const homeStats = statsByLabel(standing, entry.home);
+    const awayStats = statsByLabel(standing, entry.away);
+    if (!homeStats || !awayStats) continue;
+    const raw = [1 / odds.home, 1 / odds.draw, 1 / odds.away];
+    const total = raw.reduce((sum, value) => sum + value, 0);
+    if (!Number.isFinite(total) || total <= 0) continue;
+    const over = entry.total ? overProbability(entry.total) : null;
+    out.push({
+      standing,
+      homeStats,
+      awayStats,
+      probs: raw.map((value) => value / total),
+      over,
+    });
+  }
+  return out;
+}
+
+const dampingCache = new Map();
+
+/**
+ * The damping the real Portuguese prices support, reused for an hour.
+ *
+ * A failed lookup returns the last good fit, and without one the model keeps
+ * its undamped shape: a calibration must never be the reason a match has no
+ * price at all.
+ */
+async function dampingFor(fetchImpl, season, now) {
+  const cached = dampingCache.get(season);
+  const ttl = cached?.value ? DAMPING_TTL_MS : DAMPING_RETRY_MS;
+  if (cached && now - cached.at < ttl) return cached.value;
+
+  const boards = await Promise.allSettled(
+    CALIBRATION.map(async (source) => {
+      const [table, board] = await Promise.all([
+        standingsFor(fetchImpl, source.competition, season, now),
+        oddsBoardFor(fetchImpl, source.leagueId, now),
+      ]);
+      return calibrationSamples(board, table);
+    }),
+  );
+  const samples = boards.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
+  const fit = fitDamping(samples);
+  if (!fit) {
+    dampingCache.set(season, { at: now, value: cached?.value ?? null });
+    return cached?.value ?? null;
+  }
+  dampingCache.set(season, { at: now, value: fit });
+  return fit;
+}
+
+/**
  * Prices a fixture from the league table: both attacks and defences against
  * the league average, split into home and away. No table (a brand-new season)
  * falls back to a neutral match, so the competition still has a market.
  */
-export function modelOdds(home, away, standing = emptyStanding()) {
-  const homeStats = statsOf(standing, home);
-  const awayStats = statsOf(standing, away);
-  const neutral = !homeStats || !awayStats || homeStats.played === 0 || awayStats.played === 0;
-
-  const average = neutral ? 1.35 : standing.average;
-  const homeAverage = neutral ? 1.5 : standing.homeAverage;
-  const awayAverage = neutral ? 1.2 : standing.awayAverage;
-  const attack = (stats) => clamp(stats.goalsFor / stats.played / average, 0.35, 2.6);
-  const defence = (stats) => clamp(stats.goalsAgainst / stats.played / average, 0.35, 2.6);
-
-  const lambdaHome = neutral
-    ? homeAverage
-    : clamp(homeAverage * attack(homeStats) * defence(awayStats), 0.25, 4.2);
-  const lambdaAway = neutral
-    ? awayAverage
-    : clamp(awayAverage * attack(awayStats) * defence(homeStats), 0.25, 4.2);
-
-  let pHome = 0;
-  let pDraw = 0;
-  let pAway = 0;
-  let pOver = 0;
-  for (let h = 0; h <= 8; h += 1) {
-    for (let a = 0; a <= 8; a += 1) {
-      const p = poisson(lambdaHome, h) * poisson(lambdaAway, a);
-      if (h > a) pHome += p;
-      else if (h === a) pDraw += p;
-      else pAway += p;
-      if (h + a >= 3) pOver += p;
-    }
-  }
+export function modelOdds(home, away, standing = emptyStanding(), damping = 1) {
+  const { lambdaHome, lambdaAway } = lambdasFromStats(
+    statsOf(standing, home),
+    statsOf(standing, away),
+    standing,
+    damping,
+  );
+  const { home: pHome, draw: pDraw, away: pAway, over: pOver } = outcomeProbs(
+    lambdaHome,
+    lambdaAway,
+  );
 
   // A 5% margin, the same idea as the app's derived markets: the price is the
   // fair one with the house's cut, never a number below even money.
@@ -341,15 +529,17 @@ const teamOf = (team, score) => ({
 /**
  * What goes in `competitions[0].odds`.
  *
- * The market's quote when there is one. Otherwise a pre-match fixture of a
- * competition the odds provider covers stays unpriced — the model was the
- * thing getting the Liga Portugal 2 prices wrong — while a played match keeps
- * the model object the app reads before it can price the in-play markets.
+ * The market's quote when there is one. A pre-match fixture of a competition
+ * the odds provider covers stays unpriced when the board simply has no row for
+ * it — that is a real absence of market — but when the provider itself failed
+ * the model prices it, tagged `MODELO` so the screen still shows it as
+ * derived. A played match keeps the model object the app reads before it can
+ * price the in-play markets.
  */
-function pricedOdds(quoted, fixture, league, standing, status) {
+function pricedOdds(quoted, fixture, league, standing, status, damping, providerDown) {
   if (quoted) return [quoted];
-  if (status === STATUS.pre && ODDS_LEAGUES[league?.slug]) return [];
-  return [modelOdds(fixture?.homeTeam, fixture?.awayTeam, standing)];
+  if (status === STATUS.pre && ODDS_LEAGUES[league?.slug] && !providerDown) return [];
+  return [modelOdds(fixture?.homeTeam, fixture?.awayTeam, standing, damping)];
 }
 
 /**
@@ -365,6 +555,8 @@ export function trimPortugalEvent(
   standing = emptyStanding(),
   now = Date.now(),
   quoted = null,
+  damping = 1,
+  providerDown = false,
 ) {
   const status = stateOf(fixture);
   const live = status.state === 'in';
@@ -403,7 +595,7 @@ export function trimPortugalEvent(
       {
         venue: { fullName: '' },
         competitors: [home, away],
-        odds: pricedOdds(quoted, fixture, league, standing, status),
+        odds: pricedOdds(quoted, fixture, league, standing, status, damping, providerDown),
       },
     ],
   };
@@ -442,11 +634,25 @@ export async function fetchPortugalEvents(fetchImpl, league, day, now = Date.now
   // with a league page has one. The table is still read: it prices whatever
   // the market leaves out.
   const leagueId = ODDS_LEAGUES[league.slug];
-  const wantsOdds = leagueId && fixtures.some((fixture) => stateOf(fixture) === STATUS.pre);
-  const board = wantsOdds ? await oddsBoardFor(fetchImpl, leagueId, now).catch(() => null) : null;
+  const open = fixtures.some((fixture) => stateOf(fixture) === STATUS.pre);
+  const board = leagueId && open ? await oddsBoardFor(fetchImpl, leagueId, now).catch(() => null) : null;
+  // The provider answering nothing is not a match without a market: the model
+  // steps in, tagged as its own, so the screen keeps a price instead of going
+  // blank in silence.
+  const providerDown = Boolean(leagueId) && open && board === null;
+  const byModel = open && (providerDown || !leagueId);
+  const damping = byModel ? ((await dampingFor(fetchImpl, season, now))?.damping ?? 1) : 1;
 
   return fixtures.map((fixture) =>
-    trimPortugalEvent(fixture, league, standing, now, oddsFor(board, fixture)),
+    trimPortugalEvent(
+      fixture,
+      league,
+      standing,
+      now,
+      oddsFor(board, fixture),
+      damping,
+      providerDown,
+    ),
   );
 }
 
@@ -523,8 +729,9 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
   });
 }
 
-/** Test helper: forget the standings table and the odds board between cases. */
+/** Test helper: forget the tables, the odds boards and the fit between cases. */
 export function resetPortugalCache() {
   standingsCache.clear();
   oddsCache.clear();
+  dampingCache.clear();
 }

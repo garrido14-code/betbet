@@ -272,15 +272,16 @@ describe('the Portuguese feed with real odds', () => {
     expect(calls.filter((href) => href.includes('oddssafari'))).toHaveLength(2);
   });
 
-  it('says there is no market when the provider is down', async () => {
+  it('prices with the model, and says so, when the provider is down', async () => {
     const { impl } = providers({ odds: false });
     const events = await fetchPortugalEvents(impl, LEAGUE, '20261212', Date.parse('2026-12-12T10:00:00Z'));
     const match = parseEvent(events[0], LEAGUE);
     const markets = buildMarkets(match, Date.parse('2026-12-12T10:00:00Z'));
 
-    expect(match.raw).toBeNull();
-    expect(markets.closed).toBe(true);
-    expect(markets.accepting).toBe(false);
+    expect(match.raw.provider).toBe('MODELO');
+    expect(markets.oneXtwo).toBe('DERIVADO');
+    expect(markets.totals).toBe('DERIVADO');
+    expect(markets.accepting).toBe(true);
   });
 
   it('asks for no price once the match is in play', async () => {
@@ -308,7 +309,10 @@ describe('the Portuguese feed with real odds', () => {
     expect(ODDS_LEAGUES[cup.slug]).toBeUndefined();
     expect(match.raw.provider).toBe('MODELO');
     expect(match.raw.totalLine).toBe(2.5);
-    expect(calls.filter((href) => href.includes('oddssafari'))).toHaveLength(0);
+    // No league page for the cup itself; the calls are the two Portuguese
+    // boards the model is calibrated against.
+    const asked = calls.filter((href) => href.includes('get_league_page_market_type_markets'));
+    expect(asked.every((href) => /LeagueID=(894|771)\b/.test(href))).toBe(true);
   });
 });
 
