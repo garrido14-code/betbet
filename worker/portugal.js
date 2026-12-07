@@ -279,12 +279,23 @@ const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / factorial(k);
  * A level matchup keeps the old damping of 0.2, a big one (m at 2.4 or above)
  * is priced from the table almost whole, and the ramp between them is 0.4
  * wide. On the eleven Portuguese fixtures the board priced in December 2026
- * the mean squared error per 1X2+2.5 probability was 0.0045 with this shape,
- * against 0.0067 for the best single number and 0.0168 for the raw table;
- * leaving one fixture out at a time it was 0.0059 against 0.0104. `fitDamping`
- * measures the three numbers instead of assuming them.
+ * the mean squared error per 1X2+2.5 probability was 0.0046 with this shape,
+ * against 0.0068 for the best single number and 0.0171 for the raw table;
+ * leaving one fixture out at a time it was 0.0053 against 0.0107. `fitDamping`
+ * measures the three numbers instead of assuming them, inside `DAMPING_RANGE`.
  */
 export const DAMPING = { k0: 0.2, m0: 2.0, w: 0.4 };
+
+/**
+ * How far the hourly fit may wander from that trio.
+ *
+ * Eleven fixtures cannot separate three numbers, and a free grid let the fit
+ * jump between hours: leaving one game out at a time it chose k0 between 0.2
+ * and 0.35, m0 between 1.7 and 2.2 and w between 0.1 and 0.8, which moved the
+ * Taça prices with no new information behind them. The hourly fit searches
+ * only this neighbourhood, and `DAMPING` is both its centre and its fallback.
+ */
+export const DAMPING_RANGE = { k0: [0.1, 0.3], m0: [1.8, 2.2], w: [0.2, 0.6] };
 
 /** A number damps every match alike; the trio turns on the ramp over `m`. */
 const dampingShape = (damping) =>
@@ -366,11 +377,14 @@ export function modelProbs(homeStats, awayStats, standing, damping = DAMPING) {
   return outcomeProbs(lambdaHome, lambdaAway);
 }
 
-/** The grid `fitDamping` searches; 1.0 stays in it, so a market that agreed
- * with the raw table would leave the model untouched. */
-const K0_GRID = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
-const M0_GRID = Array.from({ length: 13 }, (_, i) => Math.round((1.4 + i * 0.1) * 10) / 10);
-const W_GRID = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+/** The grids `fitDamping` searches, cut to `DAMPING_RANGE`. */
+const within = (values, [min, max]) => values.filter((value) => value >= min && value <= max);
+const K0_GRID = within([0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5], DAMPING_RANGE.k0);
+const M0_GRID = within(
+  Array.from({ length: 13 }, (_, i) => Math.round((1.4 + i * 0.1) * 10) / 10),
+  DAMPING_RANGE.m0,
+);
+const W_GRID = within([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], DAMPING_RANGE.w);
 
 /**
  * How much of the table's strength the market agrees with, and where it starts
@@ -379,9 +393,10 @@ const W_GRID = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
  * Every sample is a real price (de-vigged) next to the model's read of the
  * same match. The grid is coarse on purpose: the fit is eleven fixtures, and
  * the error curve is flat around the answer, so a finer grid would only
- * pretend to a precision the data does not have. When a lone sample cannot
- * separate the three numbers the grid still answers a shape that fits it, and
- * `DAMPING` is the fallback when the board says nothing at all.
+ * pretend to a precision the data does not have. It also never leaves
+ * `DAMPING_RANGE`, because those eleven fixtures cannot support a fit that
+ * wanders; `DAMPING` is the centre it is anchored to, and the fallback when
+ * the board says nothing at all.
  */
 export function fitDamping(samples) {
   const usable = (Array.isArray(samples) ? samples : []).filter(

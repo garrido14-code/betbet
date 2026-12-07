@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { parseEvent, buildMarkets } from '../src/lib/espn';
 import {
   DAMPING,
+  DAMPING_RANGE,
   PORTUGAL_LEAGUES,
   fetchPortugalEvents,
   handlePortugalFeed,
@@ -298,11 +299,14 @@ describe('a calibração do modelo', () => {
     expect(refit.home).toBeCloseTo(p.home, 6);
     expect(refit.over).toBeCloseTo(p.over, 6);
 
-    // Um mercado que concordasse com a tabela pura deixa-a toda.
+    // Um mercado que concordasse com a tabela pura pediria k0 = 1; a âncora
+    // não deixa, e o ajuste fica no topo da vizinhança a pagar o erro.
     const raw = modelProbs(homeStats, awayStats, standing, 1);
-    expect(
-      fitDamping([{ ...samples[0], probs: [raw.home, raw.draw, raw.away], over: null }]).k0,
-    ).toBe(1);
+    const rawFit = fitDamping([
+      { ...samples[0], probs: [raw.home, raw.draw, raw.away], over: null },
+    ]);
+    expect(rawFit.k0).toBe(DAMPING_RANGE.k0[1]);
+    expect(rawFit.error).toBeGreaterThan(0);
     expect(fitDamping([])).toBeNull();
   });
 
@@ -332,6 +336,46 @@ describe('a calibração do modelo', () => {
       modelProbs(level, level, standing, flat).home,
       12,
     );
+  });
+
+  it('não deixa o ajuste horário sair da vizinhança do trio medido', () => {
+    const standing = standingFrom(REAL_TABLE);
+    // Doze jogos gerados por um mercado que quer a tabela inteira: um ajuste
+    // livre responderia k0 = 1, fora da âncora. É esta a tentação que a grelha
+    // ancorada tem de recusar, mesmo pagando erro.
+    const wild = [];
+    for (const home of standing.named) {
+      for (const away of standing.named) {
+        if (home === away) continue;
+        const p = modelProbs(home, away, standing, { k0: 1, m0: 1.4, w: 0.1 });
+        wild.push({ standing, homeStats: home, awayStats: away, probs: [p.home, p.draw, p.away], over: null });
+      }
+    }
+    const fit = fitDamping(wild);
+
+    expect(fit.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
+    expect(fit.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
+    expect(fit.m0).toBeGreaterThanOrEqual(DAMPING_RANGE.m0[0]);
+    expect(fit.m0).toBeLessThanOrEqual(DAMPING_RANGE.m0[1]);
+    expect(fit.w).toBeGreaterThanOrEqual(DAMPING_RANGE.w[0]);
+    expect(fit.w).toBeLessThanOrEqual(DAMPING_RANGE.w[1]);
+    // Recusar o extremo custa erro: a âncora não é um ajuste disfarçado.
+    expect(fit.error).toBeGreaterThan(0);
+
+    // A âncora contém a verdade, por isso um mercado gerado por ela continua a
+    // ser reproduzido exatamente.
+    const own = wild.map((sample) => {
+      const p = modelProbs(sample.homeStats, sample.awayStats, standing, DAMPING);
+      return { ...sample, probs: [p.home, p.draw, p.away], over: p.over };
+    });
+    const anchored = fitDamping(own);
+    expect(anchored.error).toBeLessThan(1e-12);
+    expect(anchored.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
+    expect(anchored.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
+    expect(anchored.m0).toBeGreaterThanOrEqual(DAMPING_RANGE.m0[0]);
+    expect(anchored.m0).toBeLessThanOrEqual(DAMPING_RANGE.m0[1]);
+    expect(anchored.w).toBeGreaterThanOrEqual(DAMPING_RANGE.w[0]);
+    expect(anchored.w).toBeLessThanOrEqual(DAMPING_RANGE.w[1]);
   });
 
   it('amortece as forças sem trocar o favorito', () => {
