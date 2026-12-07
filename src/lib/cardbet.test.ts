@@ -86,6 +86,19 @@ describe('betsByMatch', () => {
     expect([...grouped.keys()]).toEqual(['open']);
   });
 
+  it('leaves out an open ticket whose legs are all decided', () => {
+    const allVoid = bet({
+      id: 'b2',
+      type: 'multiple',
+      legs: [
+        leg({ matchId: 'm1', status: 'void', voidReason: 'postponed' }),
+        leg({ matchId: 'm2', status: 'void', voidReason: 'postponed' }),
+      ],
+    });
+
+    expect(betsByMatch([allVoid]).size).toBe(0);
+  });
+
   it('keeps the wallet order, so the newest ticket reads first', () => {
     const older = bet({ id: 'old', placedAt: 1 });
     const newer = bet({ id: 'new', placedAt: 2 });
