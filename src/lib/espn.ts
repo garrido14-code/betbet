@@ -255,10 +255,16 @@ async function inBatches<T>(items: League[], size: number, job: (l: League) => P
  * whole, so nothing already on screen is dropped from it.
  */
 const FEED = '/api/feed';
-/** The second provider's feed: Liga Portugal 2 and the Taça da Liga. */
+/** The Portuguese provider: Liga Portugal 2 and the Taça da Liga. */
 const PORTUGAL_FEED = '/api/portugal';
-/** Competitions the ESPN feed does not serve. */
-const EXTERNAL_SLUGS = new Set(LEAGUES.filter((league) => league.external).map((league) => league.slug));
+/** The cup provider: the Turkish, Belgian and Greek cups and the Saudi Super Cup. */
+const CUPS_FEED = '/api/cups';
+const PORTUGAL_SLUGS = new Set(
+  LEAGUES.filter((league) => league.provider === 'pt').map((league) => league.slug),
+);
+const CUP_SLUGS = new Set(
+  LEAGUES.filter((league) => league.provider === 'cups').map((league) => league.slug),
+);
 /** Leagues a follow-up request may name; one Worker invocation fetches this many. */
 const FEED_CHUNK = 20;
 /** The smaller round a refused one is split into: what ESPN answers in a burst. */
@@ -319,6 +325,17 @@ async function getPortugalFeed(
   return (await res.json()) as FeedReply;
 }
 
+/** The cup provider's endpoint, same reply shape. */
+async function getCupsFeed(
+  params: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<FeedReply> {
+  const query = new URLSearchParams(params).toString();
+  const res = await fetch(`${CUPS_FEED}?${query}`, { signal, headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`feed ${res.status}`);
+  return (await res.json()) as FeedReply;
+}
+
 /** Parses a feed reply with the same event contract ESPN sends. */
 function parseFeed(reply: FeedReply): Match[] {
   const byslug = new Map(LEAGUES.map((league) => [league.slug, league]));
@@ -341,7 +358,9 @@ function parseFeed(reply: FeedReply): Match[] {
  */
 function fallbackOrder(prefer: string[]): League[] {
   const rank = new Map(prefer.map((slug, index) => [slug, index]));
-  return [...LEAGUES].sort((a, b) => (rank.get(a.slug) ?? 1e9) - (rank.get(b.slug) ?? 1e9));
+  return LEAGUES.filter((league) => !league.external).sort(
+    (a, b) => (rank.get(a.slug) ?? 1e9) - (rank.get(b.slug) ?? 1e9),
+  );
 }
 
 /** The moment the live feed last answered, so a poll can ask only for changes. */
@@ -407,29 +426,42 @@ export async function fetchDay(
     // is not whole and nothing is dropped from it. Nothing at all is a failure
     // to load, not a day without games.
     const matches = await directMatches(fallbackOrder(prefer).slice(0, DIRECT_LIMIT), day, signal);
-    // The second provider may still answer while ESPN does not: a Portuguese
+    // The other providers may still answer while ESPN does not: an external
     // fixture is better than an empty screen, even when the day is not whole.
-    let portuguese: Match[] = [];
-    try {
-      portuguese = parseFeed(await getPortugalFeed({ day: stamp }, signal));
-    } catch {
-      portuguese = [];
-    }
-    if (matches.length + portuguese.length === 0) throw new Error('feed indisponível');
-    return { matches: [...matches, ...portuguese], whole: false };
+    const [portuguese, cups] = await Promise.all([
+      getPortugalFeed({ day: stamp }, signal)
+        .then(parseFeed)
+        .catch(() => [] as Match[]),
+      getCupsFeed({ day: stamp }, signal)
+        .then(parseFeed)
+        .catch(() => [] as Match[]),
+    ]);
+    const external = [...portuguese, ...cups];
+    if (matches.length + external.length === 0) throw new Error('feed indisponível');
+    return { matches: [...matches, ...external], whole: false };
   }
 
-  // A day is whole only when both providers answered. The Portuguese feed is
-  // small enough to ask for on every open, and its failure must not hide the
-  // ESPN fixtures that did land.
-  let portugalWhole = true;
-  try {
-    const portuguese = await getPortugalFeed({ day: stamp }, signal);
-    out.push(...parseFeed(portuguese));
-    const answered = new Set(Object.keys(portuguese.leagues ?? {}));
-    for (const slug of EXTERNAL_SLUGS) if (!answered.has(slug)) portugalWhole = false;
-  } catch {
-    portugalWhole = false;
+  // A day is whole only when every provider answered. The external feeds are
+  // small enough to ask for on every open, and a failure there must not hide
+  // the ESPN fixtures that did land.
+  let externalWhole = true;
+  const [portugalReply, cupsReply] = await Promise.allSettled([
+    getPortugalFeed({ day: stamp }, signal),
+    getCupsFeed({ day: stamp }, signal),
+  ]);
+  if (portugalReply.status === 'fulfilled') {
+    out.push(...parseFeed(portugalReply.value));
+    const answered = new Set(Object.keys(portugalReply.value.leagues ?? {}));
+    for (const slug of PORTUGAL_SLUGS) if (!answered.has(slug)) externalWhole = false;
+  } else {
+    externalWhole = false;
+  }
+  if (cupsReply.status === 'fulfilled') {
+    out.push(...parseFeed(cupsReply.value));
+    const answered = new Set(Object.keys(cupsReply.value.leagues ?? {}));
+    for (const slug of CUP_SLUGS) if (!answered.has(slug)) externalWhole = false;
+  } else {
+    externalWhole = false;
   }
   // A round buys at most `FEED_CHUNK` competitions, because that is all one
   // Worker invocation may fetch, so the table needs as many rounds as it has
@@ -494,7 +526,7 @@ export async function fetchDay(
   // Whatever the endpoint could not answer is left for its next pass, and the
   // day stays incomplete: the phone does not become the feed, and an unfinished
   // day may not say a fixture is gone.
-  return { matches: out, whole: pending.length === 0 && portugalWhole };
+  return { matches: out, whole: pending.length === 0 && externalWhole };
 }
 
 /**
@@ -507,12 +539,17 @@ export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise
   const list = (only ? LEAGUES.filter((league) => only.has(league.slug)) : LEAGUES).filter(
     (league) => !league.external,
   );
-  // Both feeds are asked together: the Portuguese board is small and must not
-  // wait behind the ESPN round trip, nor fail the whole poll when it is down.
-  const portuguese = getPortugalFeed({ day: 'live' }, signal)
-    .then(parseFeed)
-    .catch(() => [] as Match[]);
-  if (list.length === 0) return portuguese;
+  // Every feed is asked together: the external boards are small and must not
+  // wait behind the ESPN round trip, nor fail the whole poll when one is down.
+  const external = Promise.all([
+    getPortugalFeed({ day: 'live' }, signal)
+      .then(parseFeed)
+      .catch(() => [] as Match[]),
+    getCupsFeed({ day: 'live' }, signal)
+      .then(parseFeed)
+      .catch(() => [] as Match[]),
+  ]).then(([portuguese, cups]) => [...portuguese, ...cups]);
+  if (list.length === 0) return external;
   try {
     const reply = await getFeed(
       {
@@ -524,9 +561,9 @@ export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise
     );
     noteHeldBack(reply);
     if (typeof reply.at === 'number' && reply.at > liveAt) liveAt = reply.at;
-    return [...parseFeed(reply), ...(await portuguese)];
+    return [...parseFeed(reply), ...(await external)];
   } catch {
-    return [...(await inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal))), ...(await portuguese)];
+    return [...(await inBatches(list, 8, (l) => fetchLeagueDay(l, undefined, signal))), ...(await external)];
   }
 }
 
@@ -537,6 +574,12 @@ export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise
 export async function fetchPortugalDay(day: string, signal?: AbortSignal): Promise<Match[]> {
   const stamp = day.replace(/-/g, '');
   return parseFeed(await getPortugalFeed({ day: stamp }, signal));
+}
+
+/** The cup board for one UTC day, for bets whose match left the feed window. */
+export async function fetchCupsDay(day: string, signal?: AbortSignal): Promise<Match[]> {
+  const stamp = day.replace(/-/g, '');
+  return parseFeed(await getCupsFeed({ day: stamp }, signal));
 }
 
 // ----------------------------------------------------------- standings / events

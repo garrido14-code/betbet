@@ -19,7 +19,7 @@ export const FEED_LEAGUES = [
   'global.finalissima', 'global.u20.intercontinental_cup', 'conmebol.america', 'arg.copa', 'bra.copa_do_brazil', 'ita.coppa_italia', 'caf.cosafa', 'fra.coupe_de_france',
   'ned.supercup', 'ned.cup', 'eng.league_cup', 'eng.trophy', 'eng.charity', 'eng.fa', 'fifa.cwc', 'fifa.intercontinental_cup',
   'fifa.world.u17', 'fifa.world.u20', 'fifa.world', 'fifa.worldq.afc', 'fifa.worldq.caf', 'fifa.worldq.concacaf', 'fifa.worldq.conmebol', 'fifa.worldq.ofc',
-  'fifa.wcq.ply', 'fra.super_cup', 'ger.dfb_pokal', 'ger.super_cup', 'fifa.intercontinental.cup', 'fifa.friendly', 'ita.super_cup', 'fifa.concacaf.olympicsq',
+  'fifa.wcq.ply', 'fra.super_cup', 'ger.dfb_pokal', 'ger.super_cup', 'fifa.friendly', 'ita.super_cup', 'fifa.concacaf.olympicsq',
   'fifa.olympics', 'afc.saff.championship', 'ksa.kings.cup', 'ksa.1', 'esp.copa_del_rey', 'esp.super_cup', 'por.taca.portugal', 'uefa.champions_qual',
   'uefa.europa.conf_qual', 'uefa.europa_qual', 'uefa.euro', 'uefa.euro.u19', 'uefa.euro_u21', 'uefa.euro_u21_qual', 'uefa.super_cup', 'fifa.friendly_u21', 'conmebol.america_qual',
 ];
@@ -48,7 +48,7 @@ export const LEAGUE_SLUGS = {
   FU1: 'fifa.world.u17', FU2: 'fifa.world.u20', FIW: 'fifa.world', FW5: 'fifa.worldq.afc',
   FW6: 'fifa.worldq.caf', FW4: 'fifa.worldq.concacaf', FW7: 'fifa.worldq.conmebol', FW8: 'fifa.worldq.ofc',
   FWQ: 'fifa.wcq.ply', FTD: 'fra.super_cup', GER: 'ger.dfb_pokal', GES: 'ger.super_cup',
-  INI: 'fifa.intercontinental.cup', INF: 'fifa.friendly', ITS: 'ita.super_cup', MS2: 'fifa.concacaf.olympicsq',
+  INF: 'fifa.friendly', ITS: 'ita.super_cup', MS2: 'fifa.concacaf.olympicsq',
   MSO: 'fifa.olympics', SAC: 'afc.saff.championship', SKS: 'ksa.kings.cup', SPL: 'ksa.1',
   SCD: 'esp.copa_del_rey', SPA: 'esp.super_cup', TAP: 'por.taca.portugal', UC2: 'uefa.champions_qual',
   UC3: 'uefa.europa.conf_qual', UE2: 'uefa.europa_qual', UEC: 'uefa.euro', UE4: 'uefa.euro.u19',
@@ -61,4 +61,11 @@ export const LEAGUE_SLUGS = {
  * Indexing one would ask ESPN for a board that does not exist and, at best,
  * expire a ticket the app could still settle correctly.
  */
-export const EXTERNAL_SLUGS = new Set(['por.2', 'por.taca.liga']);
+export const EXTERNAL_SLUGS = new Set([
+  'por.2',
+  'por.taca.liga',
+  'tur.turkiye_cup',
+  'bel.cup',
+  'gre.cup',
+  'ksa.super_cup',
+]);

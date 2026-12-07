@@ -7,6 +7,7 @@
     { "name": "worker/push.js", "type": "esm", "path": "./worker/push.js" },
     { "name": "worker/feed.js", "type": "esm", "path": "./worker/feed.js" },
     { "name": "worker/portugal.js", "type": "esm", "path": "./worker/portugal.js" },
+    { "name": "worker/cups.js", "type": "esm", "path": "./worker/cups.js" },
     { "name": "worker/leagues.js", "type": "esm", "path": "./worker/leagues.js" },
     { "name": "shared/void-reasons.js", "type": "esm", "path": "./shared/void-reasons.js" }
   ],

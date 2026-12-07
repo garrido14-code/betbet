@@ -14,6 +14,7 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
   const impl = async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.startsWith('/api/portugal')) return portugal();
+    if (url.startsWith('/api/cups')) return cups();
     calls.push(url);
     if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
     const params = new URL(url, 'https://betbet.example').searchParams;
@@ -36,11 +37,12 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
   return { calls, stored, impl };
 }
 
-const PORTUGUESE = LEAGUES.filter((league) => league.external).map((league) => league.slug);
+const PORTUGUESE = LEAGUES.filter((league) => league.provider === 'pt').map((league) => league.slug);
+const CUPS = LEAGUES.filter((league) => league.provider === 'cups').map((league) => league.slug);
 const FED = LEAGUES.filter((league) => !league.external);
 
-/** The second provider, answering both Portuguese competitions (empty by default). */
-function portugal(answer: string[] = PORTUGUESE) {
+/** An external provider answering its competitions (empty by default). */
+function external(slugs: string[], answer: string[] = slugs) {
   return {
     ok: true,
     json: async () => ({
@@ -52,6 +54,9 @@ function portugal(answer: string[] = PORTUGUESE) {
     }),
   } as unknown as Response;
 }
+
+const portugal = (answer: string[] = PORTUGUESE) => external(PORTUGUESE, answer);
+const cups = (answer: string[] = CUPS) => external(CUPS, answer);
 
 describe('unplayedLabel', () => {
   it('names why a fixture was not played, from the feed’s own detail', () => {
@@ -188,9 +193,11 @@ describe('fetchDay', () => {
     vi.stubGlobal('fetch', (input: RequestInfo | URL) =>
       String(input).startsWith('/api/portugal')
         ? portugal()
-        : String(input).startsWith('/api/feed')
-          ? feed.impl(input)
-          : espn(),
+        : String(input).startsWith('/api/cups')
+          ? cups()
+          : String(input).startsWith('/api/feed')
+            ? feed.impl(input)
+            : espn(),
     );
 
     // Nobody answered, so the day failed: it is not a day without games.
@@ -209,6 +216,7 @@ describe('fetchDay', () => {
     const impl = async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith('/api/portugal')) return portugal();
+      if (url.startsWith('/api/cups')) return cups();
       if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
       const params = new URL(url, 'https://betbet.example').searchParams;
       const asked = params.get('leagues')?.split(',').filter(Boolean) ?? [];
@@ -244,6 +252,7 @@ describe('fetchDay', () => {
     const impl = async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith('/api/portugal')) return portugal();
+      if (url.startsWith('/api/cups')) return cups();
       if (!url.startsWith('/api/feed')) throw new Error(`pedido directo à ESPN: ${url}`);
       const params = new URL(url, 'https://betbet.example').searchParams;
       const asked = params.get('leagues')?.split(',').filter(Boolean) ?? [];
@@ -297,6 +306,8 @@ describe('fetchDay', () => {
         ({ ok: true, json: async () => ({ events: [event] }) }) as unknown as Response,
     );
     vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      if (String(input).startsWith('/api/portugal')) return portugal();
+      if (String(input).startsWith('/api/cups')) return cups();
       if (String(input).startsWith('/api/feed')) return Promise.reject(new Error('feed 503'));
       return espn(input);
     });
@@ -315,6 +326,8 @@ describe('fetchDay', () => {
   it('says the day failed to load when neither the endpoint nor ESPN answers', async () => {
     const espn = vi.fn(async (_input: RequestInfo | URL) => ({ ok: false, status: 500 }) as unknown as Response);
     vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      if (String(input).startsWith('/api/portugal')) return portugal();
+      if (String(input).startsWith('/api/cups')) return cups();
       if (String(input).startsWith('/api/feed')) return Promise.reject(new Error('feed 503'));
       return espn(input);
     });
@@ -379,6 +392,7 @@ describe('whether a day came whole', () => {
     return async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith('/api/portugal')) return portugal();
+      if (url.startsWith('/api/cups')) return cups();
       if (!url.startsWith('/api/feed')) throw new Error('ESPN indisponível');
       const params = new URL(url, 'https://betbet.example').searchParams;
       const asked = params.get('leagues')?.split(',').filter(Boolean) ?? LEAGUES.map((l) => l.slug);

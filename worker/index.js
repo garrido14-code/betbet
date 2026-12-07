@@ -17,6 +17,7 @@ import {
   writeGuard,
   writesFor,
 } from './feed.js';
+import { handleCupsFeed } from './cups.js';
 import { handlePortugalFeed } from './portugal.js';
 import { pushConfigFromEnv } from './push.js';
 
@@ -272,6 +273,9 @@ export default {
     }
     if (pathname === '/api/portugal') {
       return handlePortugalFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
+    }
+    if (pathname === '/api/cups') {
+      return handleCupsFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
     }
 
     if (pathname === '/api' || pathname.startsWith('/api/')) {

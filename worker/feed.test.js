@@ -411,6 +411,11 @@ describe('warmFeed', () => {
     expect(LEAGUE_SLUGS).toEqual(Object.fromEntries(espn.map((league) => [league.abbr, league.slug])));
   });
 
+  it('does not list the Intercontinental Cup in India nor any women competition', () => {
+    expect(FEED_LEAGUES).not.toContain('fifa.intercontinental.cup');
+    expect(FEED_LEAGUES.some((slug) => /\.w(\.|$)|wworld|wchamp/.test(slug))).toBe(false);
+  });
+
   it('knows the day the app opens on', () => {
     expect(feedDayKey(Date.UTC(2026, 11, 1, 22, 30))).toBe('20261201');
     expect(feedDayKey(Date.UTC(2026, 11, 2, 0, 30))).toBe('20261202');

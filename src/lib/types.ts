@@ -80,8 +80,10 @@ export interface League {
   slug: string;
   name: string;
   abbr: string;
-  /** A competition the ESPN feed cannot serve; the Worker's second provider owns it. */
+  /** A competition the ESPN feed cannot serve; another Worker provider owns it. */
   external?: boolean;
+  /** Which external endpoint answers it: the Portuguese feed or the cup feed. */
+  provider?: 'pt' | 'cups';
 }
 
 export interface Standing {
