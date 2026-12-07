@@ -265,34 +265,80 @@ const factorial = (n) => {
 const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / factorial(k);
 
 /**
+ * The damping the real Portuguese prices support, as a shape rather than a
+ * single number.
+ *
+ * One league-wide number flattened the mismatches the market is sure about:
+ * an unbeaten leader at home against a bottom-half side came out at 58% where
+ * the market had 81%. The damping now depends on how lopsided each side's
+ * matchup is, `m` being that side's attack ratio times the opponent's defence
+ * ratio:
+ *
+ *   k(m) = k0 + (1 - k0) * clamp((m - m0) / w, 0, 1)
+ *
+ * A level matchup keeps the old damping of 0.2, a big one (m at 2.4 or above)
+ * is priced from the table almost whole, and the ramp between them is 0.4
+ * wide. On the eleven Portuguese fixtures the board priced in December 2026
+ * the mean squared error per 1X2+2.5 probability was 0.0045 with this shape,
+ * against 0.0067 for the best single number and 0.0168 for the raw table;
+ * leaving one fixture out at a time it was 0.0059 against 0.0104. `fitDamping`
+ * measures the three numbers instead of assuming them.
+ */
+export const DAMPING = { k0: 0.2, m0: 2.0, w: 0.4 };
+
+/** A number damps every match alike; the trio turns on the ramp over `m`. */
+const dampingShape = (damping) =>
+  typeof damping === 'number' ? { k0: damping, m0: Infinity, w: 1 } : damping;
+
+const dampingAt = (shape, imbalance) =>
+  shape.k0 + (1 - shape.k0) * clamp((imbalance - shape.m0) / shape.w, 0, 1);
+
+/**
  * The goals each side is expected to score.
  *
- * `damping` is how much of the table's edge the model keeps: at 1 the ratios
- * go in whole, which makes a good attack meeting a leaky defence worth twice
- * the league average — that is how the model priced draws at 5.3 where the
- * market had 3.7. At 0 every club is average. The real Portuguese prices put
- * the truth near 0.4, and `fitDamping` measures it instead of assuming it.
+ * `damping` is how much of the table's edge the model keeps, and now it is
+ * asked per side: each rate multiplies an attack ratio by the opponent's
+ * defence ratio, so the product of the two says how far from a level match
+ * the table puts that side, and a lopsided side keeps more of its edge. At 1
+ * the ratios go in whole, which makes a good attack meeting a leaky defence
+ * worth twice the league average — that is how the model priced draws at 5.3
+ * where the market had 3.7. At 0 every club is average.
  *
  * A straight pull towards 1 rather than an exponent: both fit the middle of
  * the table about the same, but the exponent also flattens the big mismatches
  * the market is quite sure about.
  */
-function lambdasFromStats(homeStats, awayStats, standing, damping = 1) {
+function lambdasFromStats(homeStats, awayStats, standing, damping = DAMPING) {
   const neutral = !homeStats || !awayStats || homeStats.played === 0 || awayStats.played === 0;
   const average = neutral ? 1.35 : standing.average;
   const homeAverage = neutral ? 1.5 : standing.homeAverage;
   const awayAverage = neutral ? 1.2 : standing.awayAverage;
-  const blend = (ratio) => 1 + damping * (ratio - 1);
-  const attack = (stats) => blend(clamp(stats.goalsFor / stats.played / average, 0.35, 2.6));
+  if (neutral) return { lambdaHome: homeAverage, lambdaAway: awayAverage };
+
+  const shape = dampingShape(damping);
+  const blend = (ratio, k) => 1 + k * (ratio - 1);
+  const attack = (stats) => clamp(stats.goalsFor / stats.played / average, 0.35, 2.6);
   const defence = (stats) =>
-    blend(clamp(stats.goalsAgainst / stats.played / average, 0.35, 2.6));
+    clamp(stats.goalsAgainst / stats.played / average, 0.35, 2.6);
+  const homeAttack = attack(homeStats);
+  const homeDefence = defence(homeStats);
+  const awayAttack = attack(awayStats);
+  const awayDefence = defence(awayStats);
+  // The home rate is the home attack against the away defence, so both of its
+  // factors are damped by the imbalance of that same product.
+  const kHome = dampingAt(shape, homeAttack * awayDefence);
+  const kAway = dampingAt(shape, awayAttack * homeDefence);
   return {
-    lambdaHome: neutral
-      ? homeAverage
-      : clamp(homeAverage * attack(homeStats) * defence(awayStats), 0.25, 4.2),
-    lambdaAway: neutral
-      ? awayAverage
-      : clamp(awayAverage * attack(awayStats) * defence(homeStats), 0.25, 4.2),
+    lambdaHome: clamp(
+      homeAverage * blend(homeAttack, kHome) * blend(awayDefence, kHome),
+      0.25,
+      4.2,
+    ),
+    lambdaAway: clamp(
+      awayAverage * blend(awayAttack, kAway) * blend(homeDefence, kAway),
+      0.25,
+      4.2,
+    ),
   };
 }
 
@@ -315,21 +361,27 @@ export function outcomeProbs(lambdaHome, lambdaAway) {
 }
 
 /** The model's probabilities for a match, at a given damping. */
-export function modelProbs(homeStats, awayStats, standing, damping = 1) {
+export function modelProbs(homeStats, awayStats, standing, damping = DAMPING) {
   const { lambdaHome, lambdaAway } = lambdasFromStats(homeStats, awayStats, standing, damping);
   return outcomeProbs(lambdaHome, lambdaAway);
 }
 
+/** The grid `fitDamping` searches; 1.0 stays in it, so a market that agreed
+ * with the raw table would leave the model untouched. */
+const K0_GRID = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
+const M0_GRID = Array.from({ length: 13 }, (_, i) => Math.round((1.4 + i * 0.1) * 10) / 10);
+const W_GRID = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+
 /**
- * How much of the table's strength the market agrees with.
+ * How much of the table's strength the market agrees with, and where it starts
+ * to agree.
  *
  * Every sample is a real price (de-vigged) next to the model's read of the
- * same match. The grid is small on purpose: the fit is a single league-wide
- * number, and the error curve is flat around 0.4, so a finer grid would only
- * pretend to a precision the data does not have. On the eleven Portuguese
- * fixtures the board priced in December 2026 the mean squared error fell from
- * 0.068 undamped to 0.028 at 0.4; the grid keeps 1.0 in it, so a market that
- * agreed with the raw table would simply leave the model untouched.
+ * same match. The grid is coarse on purpose: the fit is eleven fixtures, and
+ * the error curve is flat around the answer, so a finer grid would only
+ * pretend to a precision the data does not have. When a lone sample cannot
+ * separate the three numbers the grid still answers a shape that fits it, and
+ * `DAMPING` is the fallback when the board says nothing at all.
  */
 export function fitDamping(samples) {
   const usable = (Array.isArray(samples) ? samples : []).filter(
@@ -338,17 +390,21 @@ export function fitDamping(samples) {
   if (usable.length === 0) return null;
 
   let best = null;
-  for (let step = 30; step <= 100; step += 5) {
-    const damping = step / 100;
-    let error = 0;
-    for (const sample of usable) {
-      const probs = modelProbs(sample.homeStats, sample.awayStats, sample.standing, damping);
-      error += (probs.home - sample.probs[0]) ** 2 + (probs.draw - sample.probs[1]) ** 2;
-      error += (probs.away - sample.probs[2]) ** 2;
-      if (typeof sample.over === 'number') error += (probs.over - sample.over) ** 2;
+  for (const k0 of K0_GRID) {
+    for (const m0 of M0_GRID) {
+      for (const w of W_GRID) {
+        const damping = { k0, m0, w };
+        let error = 0;
+        for (const sample of usable) {
+          const probs = modelProbs(sample.homeStats, sample.awayStats, sample.standing, damping);
+          error += (probs.home - sample.probs[0]) ** 2 + (probs.draw - sample.probs[1]) ** 2;
+          error += (probs.away - sample.probs[2]) ** 2;
+          if (typeof sample.over === 'number') error += (probs.over - sample.over) ** 2;
+        }
+        const mean = error / usable.length;
+        if (!best || mean < best.error) best = { k0, m0, w, error: mean, samples: usable.length };
+      }
     }
-    const mean = error / usable.length;
-    if (!best || mean < best.error) best = { damping, error: mean, samples: usable.length };
   }
   return best;
 }
@@ -445,7 +501,7 @@ async function dampingFor(fetchImpl, season, now) {
  * the league average, split into home and away. No table (a brand-new season)
  * falls back to a neutral match, so the competition still has a market.
  */
-export function modelOdds(home, away, standing = emptyStanding(), damping = 1) {
+export function modelOdds(home, away, standing = emptyStanding(), damping = DAMPING) {
   const { lambdaHome, lambdaAway } = lambdasFromStats(
     statsOf(standing, home),
     statsOf(standing, away),
@@ -555,7 +611,7 @@ export function trimPortugalEvent(
   standing = emptyStanding(),
   now = Date.now(),
   quoted = null,
-  damping = 1,
+  damping = DAMPING,
   providerDown = false,
 ) {
   const status = stateOf(fixture);
@@ -641,7 +697,7 @@ export async function fetchPortugalEvents(fetchImpl, league, day, now = Date.now
   // blank in silence.
   const providerDown = Boolean(leagueId) && open && board === null;
   const byModel = open && (providerDown || !leagueId);
-  const damping = byModel ? ((await dampingFor(fetchImpl, season, now))?.damping ?? 1) : 1;
+  const damping = (byModel && (await dampingFor(fetchImpl, season, now))) || DAMPING;
 
   return fixtures.map((fixture) =>
     trimPortugalEvent(

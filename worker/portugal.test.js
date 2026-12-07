@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parseEvent, buildMarkets } from '../src/lib/espn';
 import {
+  DAMPING,
   PORTUGAL_LEAGUES,
   fetchPortugalEvents,
   handlePortugalFeed,
@@ -279,20 +280,64 @@ describe('a calibração do modelo', () => {
     const standing = standingFrom(REAL_TABLE);
     const homeStats = standing.byExternalId.get('311');
     const awayStats = standing.byExternalId.get('11');
-    const at = (damping) => {
-      const p = modelProbs(homeStats, awayStats, standing, damping);
-      return [{ standing, homeStats, awayStats, probs: [p.home, p.draw, p.away], over: p.over }];
-    };
+    const p = modelProbs(homeStats, awayStats, standing, DAMPING);
+    const samples = [{
+      standing,
+      homeStats,
+      awayStats,
+      probs: [p.home, p.draw, p.away],
+      over: p.over,
+    }];
 
-    expect(fitDamping(at(0.4)).damping).toBeCloseTo(0.4, 2);
-    expect(fitDamping(at(1)).damping).toBeCloseTo(1, 2);
+    // Uma amostra só não separa os três números, mas o ajuste tem de a
+    // reproduzir: o erro zero é a prova de que o formato a que chegou é o que
+    // gerou os preços.
+    const fit = fitDamping(samples);
+    expect(fit.error).toBeLessThan(1e-12);
+    const refit = modelProbs(homeStats, awayStats, standing, fit);
+    expect(refit.home).toBeCloseTo(p.home, 6);
+    expect(refit.over).toBeCloseTo(p.over, 6);
+
+    // Um mercado que concordasse com a tabela pura deixa-a toda.
+    const raw = modelProbs(homeStats, awayStats, standing, 1);
+    expect(
+      fitDamping([{ ...samples[0], probs: [raw.home, raw.draw, raw.away], over: null }]).k0,
+    ).toBe(1);
     expect(fitDamping([])).toBeNull();
+  });
+
+  it('amortece menos o lado muito desequilibrado e não toca no nivelado', () => {
+    const standing = {
+      byId: new Map(),
+      byExternalId: new Map(),
+      byName: new Map(),
+      average: 1.3,
+      homeAverage: 1.4,
+      awayAverage: 1.1,
+    };
+    // 2.0 golos por jogo contra uma defesa de 1.69: o produto dá 3.38, bem
+    // acima do limiar, e é aqui que o amortecimento tem de sair da frente.
+    const strong = { name: 'Forte', played: 10, goalsFor: 26, goalsAgainst: 8 };
+    const leaky = { name: 'Frágil', played: 10, goalsFor: 7, goalsAgainst: 22 };
+    const flat = { k0: 0.2, m0: 99, w: 0.4 };
+    const lopsided = modelProbs(strong, leaky, standing, DAMPING);
+    const damped = modelProbs(strong, leaky, standing, flat);
+
+    expect(lopsided.home).toBeGreaterThan(damped.home);
+    expect(lopsided.away).toBeLessThan(damped.away);
+
+    // Um clube exatamente na média tem m = 1.0: fica com o k0 de sempre.
+    const level = { name: 'Médio', played: 10, goalsFor: 13, goalsAgainst: 13 };
+    expect(modelProbs(level, level, standing, DAMPING).home).toBeCloseTo(
+      modelProbs(level, level, standing, flat).home,
+      12,
+    );
   });
 
   it('amortece as forças sem trocar o favorito', () => {
     const standing = standingFrom(REAL_TABLE);
     const full = modelOdds(LEIRIA, CHAVES, standing, 1);
-    const damped = modelOdds(LEIRIA, CHAVES, standing, 0.4);
+    const damped = modelOdds(LEIRIA, CHAVES, standing, DAMPING);
     const dec = (odds) => decimal(odds.moneyline.draw.close.odds);
 
     // O empate era o sintoma: 5.3 onde o mercado tinha 3.7.
