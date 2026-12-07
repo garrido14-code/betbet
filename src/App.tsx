@@ -517,8 +517,14 @@ export default function App() {
   // the feed drops its prices: the result is what the list is asked for then.
   const all = useMemo(() => sortMatches(Object.values(matches).filter(listed)), [matches]);
 
-  /** The games on the list, asked about together so one request covers them. */
-  const watched = useMemo(() => all.map((match) => match.id), [all]);
+  /**
+   * The games still to come, asked about together so one request covers them.
+   * A match under way is left out: the server drops it from the count anyway.
+   */
+  const watched = useMemo(
+    () => all.filter((match) => bettingOpen(match)).map((match) => match.id),
+    [all, Math.floor(clock / 60000)],
+  );
   useEffect(() => {
     let alive = true;
     loadInterest(watched)
@@ -1086,7 +1092,7 @@ export default function App() {
       goal={goal}
       bets={mine.get(match.id)}
       onOpenBet={(bet) => setReceipt(receiptOf(bet))}
-      people={interest[match.id]}
+      people={bettingOpen(match) ? interest[match.id] : undefined}
     />
   );
 
