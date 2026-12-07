@@ -182,6 +182,8 @@ export interface SyncStore {
   claimScores(accountId: string): Promise<Map<string, number>>;
   accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
+  /** People with an open ticket per game, counting only games that have not started. */
+  matchInterest(ids: string[], now: number): Promise<{ matchId: string; people: number }[]>;
   /** Pending legs that only reached the server after their own kick-off. */
   lateArrivals(
     grace: number,

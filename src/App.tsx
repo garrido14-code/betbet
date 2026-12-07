@@ -49,6 +49,7 @@ import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
 import { correctionToast, refundToast } from './lib/refund';
 import { observeServerNow } from './lib/clock';
 import { betsByMatch } from './lib/cardbet';
+import { loadInterest } from './lib/interest';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { retireUnlistedBets } from './lib/retire';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
@@ -158,6 +159,8 @@ export default function App() {
   const [heartbeatFailed, setHeartbeatFailed] = useState(false);
   /** Ages the relative label ("há 3 min") without re-fetching anything. */
   const [clock, setClock] = useState(() => Date.now());
+  /** How many people hold an open ticket on each game on screen. */
+  const [interest, setInterest] = useState<Record<string, number>>({});
   /** The confirmation step before a bet is accepted with unconfirmed odds. */
   const [askOdds, setAskOdds] = useState(false);
   /** The odds on screen come from a feed the server has not confirmed. */
@@ -513,6 +516,20 @@ export default function App() {
   // A priced fixture is what the list is for. A finished one stays even after
   // the feed drops its prices: the result is what the list is asked for then.
   const all = useMemo(() => sortMatches(Object.values(matches).filter(listed)), [matches]);
+
+  /** The games on the list, asked about together so one request covers them. */
+  const watched = useMemo(() => all.map((match) => match.id), [all]);
+  useEffect(() => {
+    let alive = true;
+    loadInterest(watched)
+      .then((counts) => {
+        if (alive) setInterest(counts);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [watched, Math.floor(clock / 60000)]);
   const rescueLeft = progress.lastRescue !== today;
   const days = useMemo(() => [-1, 0, 1, 2, 3].map((n) => addDays(today, n)), [today]);
   const live = useMemo(() => all.filter((m) => m.state === 'in'), [all]);
@@ -1069,6 +1086,7 @@ export default function App() {
       goal={goal}
       bets={mine.get(match.id)}
       onOpenBet={(bet) => setReceipt(receiptOf(bet))}
+      people={interest[match.id]}
     />
   );
 

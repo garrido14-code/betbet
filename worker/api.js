@@ -141,6 +141,11 @@ const CHAT_PER_MINUTE = 6;
  */
 const CHAT_KEEP = 200;
 
+/** One card list asks about a screenful of games at a time, never more. */
+const INTEREST_MAX = 60;
+/** Below this a count names a person instead of a crowd, so it never leaves. */
+export const INTEREST_MIN = 3;
+
 /**
  * PBKDF2 cost for the PIN. Deliberately modest: a hosted Worker has a tight CPU
  * budget per request, so the throttling below — not a slow hash — is what stops
@@ -1127,6 +1132,36 @@ async function deleteAccount(request, store, origin) {
 }
 
 /** Routes `/api/*`; anything else is not this API's business. */
+/**
+ * How many people hold an open ticket on each of the games on screen.
+ *
+ * Only a count leaves the server, and only once it reaches INTEREST_MIN: a
+ * smaller number would name the player instead of the crowd. Only games that
+ * have not kicked off yet count: a leg still open on a match already under way
+ * — or long finished, waiting for the sweep — is not an active bet on a card a
+ * player can still back. The answer is cacheable for a minute, so a card list
+ * costs one query per minute.
+ */
+async function matchInterest(request, store, origin) {
+  const raw = new URL(request.url).searchParams.get('ids') ?? '';
+  const ids = [
+    ...new Set(
+      raw
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => /^[A-Za-z0-9_-]{1,40}$/.test(id)),
+    ),
+  ].slice(0, INTEREST_MAX);
+  if (ids.length === 0) return respond(400, { error: 'ids inválidos' }, origin);
+
+  const rows = await store.matchInterest(ids, Date.now());
+  const counts = {};
+  for (const row of rows) {
+    if (row.people >= INTEREST_MIN) counts[row.matchId] = row.people;
+  }
+  return respond(200, { at: Date.now(), counts }, origin, { 'cache-control': 'public, max-age=60' });
+}
+
 export async function handleApi(request, store, options = {}) {
   const origin = request.headers.get('origin');
   const path = new URL(request.url).pathname.replace(/^\/api/, '') || '/';
@@ -1164,6 +1199,7 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'DELETE' && path === '/push') return pushUnsubscribe(request, store, origin);
   if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);
   if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
+  if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
   if (method === 'GET' && path === '/tick') return tick(origin, options);
   if (method === 'POST' && path === '/admin/player/delete') {
     return adminDeletePlayer(request, store, origin, options);
@@ -1406,6 +1442,17 @@ export function memoryStore() {
           indexedAt: indexedAt ?? 0,
         }));
     },
+    async matchInterest(ids, now) {
+      const wanted = new Set(ids);
+      const people = new Map();
+      for (const leg of legs.values()) {
+        if (leg.status !== 'pending' || !wanted.has(leg.matchId) || leg.kickoff <= now) continue;
+        const crowd = people.get(leg.matchId) ?? new Set();
+        crowd.add(leg.accountId);
+        people.set(leg.matchId, crowd);
+      }
+      return [...people].map(([matchId, crowd]) => ({ matchId, people: crowd.size }));
+    },
     async settleLeg({ accountId, betId, matchId, status, score, now, realKickoff, reason }) {
       const leg = legs.get(legKey(accountId, betId, matchId));
       if (!leg || leg.status !== 'pending') return false;
@@ -1538,6 +1585,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, reason TEXT, PRIMARY KEY (account_id, bet_id, match_id))',
   'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
+  'CREATE INDEX IF NOT EXISTS bet_legs_match ON bet_legs (match_id, status)',
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
@@ -1941,6 +1989,18 @@ export function d1Store(db) {
           "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, market, kickoff, indexed_at AS indexedAt FROM bet_legs WHERE status = 'pending' AND league = ? AND day = ? AND kickoff <= ? LIMIT ?",
         )
         .bind(league, day, cutoff, limit)
+        .all();
+      return rows?.results ?? [];
+    },
+    async matchInterest(ids, now) {
+      await ensure();
+      if (ids.length === 0) return [];
+      const holes = ids.map(() => '?').join(', ');
+      const rows = await db
+        .prepare(
+          `SELECT match_id AS matchId, COUNT(DISTINCT account_id) AS people FROM bet_legs WHERE status = 'pending' AND kickoff > ? AND match_id IN (${holes}) GROUP BY match_id`,
+        )
+        .bind(now, ...ids)
         .all();
       return rows?.results ?? [];
     },

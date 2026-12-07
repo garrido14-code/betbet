@@ -135,7 +135,7 @@ export async function removeAccount(): Promise<void> {
 }
 
 /** Same-origin on the website; the Android shell points this at the site. */
-function endpoint(path: string): string {
+export function apiUrl(path: string): string {
   const raw = import.meta.env.VITE_API_BASE;
   const base = typeof raw === 'string' ? raw.replace(/\/+$/, '') : '';
   return `${base}/api${path}`;
@@ -144,7 +144,7 @@ function endpoint(path: string): string {
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(endpoint(path), {
+    response = await fetch(apiUrl(path), {
       ...init,
       headers: { 'content-type': 'application/json', ...(init.headers as Record<string, string> | undefined) },
     });

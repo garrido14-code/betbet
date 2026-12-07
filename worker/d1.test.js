@@ -660,6 +660,19 @@ describe('D1 attempts cleanup', () => {
   });
 });
 
+describe('D1 matchInterest', () => {
+  it('counts people only on games that have not kicked off', async () => {
+    const soon = NOW + HOUR;
+    const past = NOW - HOUR;
+    await store.syncLegs(ACCOUNT, [indexed('b-1', 'soon', soon), indexed('b-2', 'past', past)], NOW);
+    await store.syncLegs('acc-2', [indexed('b-1', 'soon', soon), indexed('b-2', 'past', past)], NOW);
+    await store.syncLegs('acc-3', [indexed('b-3', 'soon', soon), indexed('b-3', 'past', past)], NOW);
+
+    // The same three people on both; only the game still to come is reported.
+    expect(await store.matchInterest(['soon', 'past'], NOW)).toEqual([{ matchId: 'soon', people: 3 }]);
+  });
+});
+
 describe('D1 deleteAccount', () => {
   const count = (sql, ...args) => db.prepare(sql).get(...args).n;
 

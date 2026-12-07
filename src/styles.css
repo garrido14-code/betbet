@@ -2910,6 +2910,15 @@ textarea.backup-box::placeholder {
   color: #cfd9e2;
 }
 
+.m-mine__people {
+  margin: 0;
+  padding: 0 2px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
 .stamp.open {
   color: #b3a8ff;
   border-color: #b3a8ff;

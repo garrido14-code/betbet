@@ -19,6 +19,8 @@ interface Props {
   bets?: Bet[];
   /** Opening one shows its receipt instead of the match sheet. */
   onOpenBet?: (bet: Bet) => void;
+  /** People holding an open ticket here, once there are enough to be a crowd. */
+  people?: number;
 }
 
 function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
@@ -44,7 +46,17 @@ function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
   );
 }
 
-export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal, bets, onOpenBet }: Props) {
+export function MatchCard({
+  match,
+  isSelected,
+  onPick,
+  onOpen,
+  unconfirmed,
+  goal,
+  bets,
+  onOpenBet,
+  people,
+}: Props) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
   const post = match.state === 'post';
@@ -123,9 +135,9 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal
           </p>
         ))}
 
-      {bets && bets.length > 0 && (
+      {(bets?.length || people) && (
         <div className="m-mine">
-          {bets.map((bet) => {
+          {bets?.map((bet) => {
             const line = betLine(bet);
             return (
               <button
@@ -143,6 +155,9 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal
               </button>
             );
           })}
+          {people ? (
+            <p className="m-mine__people">{people} pessoas com aposta em aberto</p>
+          ) : null}
         </div>
       )}
     </article>
