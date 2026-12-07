@@ -23,12 +23,17 @@ export const PORTUGAL_LEAGUES = [
   {
     slug: 'por.2',
     competition: 'ligaportugalmeusuper',
+    standings: 'ligaportugalmeusuper',
     name: 'Liga Portugal 2',
     abbr: 'POR2',
   },
   {
     slug: 'por.taca.liga',
     competition: 'allianzcup',
+    // A cup has no league table of its own: the API answers a group table with
+    // one match per club, which prices every side from a single result. The
+    // Taça is played by the Primeira Liga clubs, so theirs is the table read.
+    standings: 'ligaportugalbetclic',
     name: 'Taça da Liga',
     abbr: 'PTL',
   },
@@ -71,7 +76,16 @@ async function getJson(fetchImpl, url) {
 
 const standingsCache = new Map();
 
-/** The table of one competition, reused for an hour. */
+/**
+ * The table of one competition, reused for an hour.
+ *
+ * The address is asked for the season as it stands. It used to carry
+ * `round=1`, and the API answered the table *after the first round*: every
+ * club had one match of history, so the model priced a whole season out of a
+ * single result and put the wrong side favourite. A cup competition has no
+ * table of its own — `allianzcup` answers a one-match group table — so the
+ * caller names the league whose table should price it.
+ */
 async function standingsFor(fetchImpl, competition, season, now) {
   const key = `${competition}:${season}`;
   const cached = standingsCache.get(key);
@@ -79,16 +93,32 @@ async function standingsFor(fetchImpl, competition, season, now) {
 
   const json = await getJson(
     fetchImpl,
-    `${BASE}/v2/competition/standings?competition=${competition}&season=${season}&live=false&round=1`,
+    `${BASE}/v2/competition/standings?competition=${competition}&season=${season}&live=false`,
   );
   const rows = Array.isArray(json?.standingsTable) ? json.standingsTable : [];
-  const table = new Map();
-  let matches = 0;
+  const value = standingFrom(rows);
+  standingsCache.set(key, { at: now, table: value });
+  return value;
+}
+
+/**
+ * A table as the model reads it, from the rows the API answers.
+ *
+ * A club is found by the `external_id` the calendar uses first, then by its
+ * `team_id`, and only then by a name that is unique in the table. The three
+ * keys live apart: one map for both ids would let a fixture's `team_id` land
+ * on another club's `external_id` and price the match with the wrong team.
+ */
+export function standingFrom(rows) {
+  const byId = new Map();
+  const byExternalId = new Map();
+  const byName = new Map();
+  let teamGames = 0;
   let goals = 0;
   let homeGoals = 0;
   let awayGoals = 0;
 
-  for (const row of rows) {
+  for (const row of Array.isArray(rows) ? rows : []) {
     const played = Number(row?.played ?? row?.number_matches) || 0;
     const stats = {
       played,
@@ -96,25 +126,34 @@ async function standingsFor(fetchImpl, competition, season, now) {
       goalsAgainst: Number(row?.total_goals_against) || 0,
     };
     if (played > 0) {
-      matches += played;
+      teamGames += played;
       goals += stats.goalsFor;
       homeGoals += Number(row?.home_goals_for) || 0;
       awayGoals += Number(row?.away_goals_for) || 0;
     }
-    for (const id of [row?.team_id, row?.external_id]) {
-      if (id !== undefined && id !== null) table.set(String(id), stats);
+    if (row?.team_id !== undefined && row?.team_id !== null) byId.set(String(row.team_id), stats);
+    if (row?.external_id !== undefined && row?.external_id !== null) {
+      byExternalId.set(String(row.external_id), stats);
     }
-    if (row?.team_name) table.set(`name:${normalize(row.team_name)}`, stats);
+    const name = row?.team_name ? normalize(row.team_name) : '';
+    // "Académica" and "Académico" are different clubs; a name that two rows
+    // share identifies neither, so it is worth no key at all.
+    if (name) byName.set(name, byName.has(name) ? null : stats);
   }
 
-  const value = {
-    table,
-    average: matches > 0 ? goals / (matches * 2) : 1.35,
-    homeAverage: matches > 0 ? homeGoals / matches : 1.5,
-    awayAverage: matches > 0 ? awayGoals / matches : 1.2,
+  // `played` counts one club in one match, so the season has half that many
+  // matches. The averages are goals per match: dividing them by the team-match
+  // count halved the home and away baselines and doubled every price.
+  const matches = teamGames / 2;
+  if (teamGames <= 0) return emptyStanding();
+  return {
+    byId,
+    byExternalId,
+    byName,
+    average: goals / teamGames,
+    homeAverage: homeGoals / matches,
+    awayAverage: awayGoals / matches,
   };
-  standingsCache.set(key, { at: now, table: value });
-  return value;
 }
 
 // ------------------------------------------------------------------- the odds
@@ -156,16 +195,33 @@ function normalize(value) {
     .replace(/[^a-z0-9]/g, '');
 }
 
-const emptyStanding = () => ({ table: new Map(), average: 1.35, homeAverage: 1.5, awayAverage: 1.2 });
+const emptyStanding = () => ({
+  byId: new Map(),
+  byExternalId: new Map(),
+  byName: new Map(),
+  average: 1.35,
+  homeAverage: 1.5,
+  awayAverage: 1.2,
+});
 
-function statsOf(table, team) {
+/**
+ * A club's row in the table: by the id the calendar uses, then by its name.
+ * The name is the last resort because it is the only thing two feeds agree on,
+ * and an ambiguous one was never stored.
+ */
+function statsOf(standing, team) {
   if (!team) return null;
-  for (const id of [team.external_id, team.id]) {
-    if (id !== undefined && id !== null && table.table.has(String(id))) {
-      return table.table.get(String(id));
-    }
+  const external = team.external_id;
+  if (external !== undefined && external !== null) {
+    const found = standing.byExternalId.get(String(external));
+    if (found) return found;
   }
-  return table.table.get(`name:${normalize(team.name ?? team.fullName)}`) ?? null;
+  const id = team.id;
+  if (id !== undefined && id !== null) {
+    const found = standing.byId.get(String(id));
+    if (found) return found;
+  }
+  return standing.byName.get(normalize(team.name ?? team.fullName)) ?? null;
 }
 
 const factorial = (n) => {
@@ -379,7 +435,8 @@ export async function fetchPortugalEvents(fetchImpl, league, day, now = Date.now
     .sort((a, b) => Date.parse(a?.matchDate ?? '') - Date.parse(b?.matchDate ?? ''));
 
   if (fixtures.length === 0) return [];
-  const standing = await standingsFor(fetchImpl, league.competition, season, now).catch(emptyStanding);
+  const table = league.standings ?? league.competition;
+  const standing = await standingsFor(fetchImpl, table, season, now).catch(emptyStanding);
 
   // Only a fixture still to kick off needs a price, and only a competition
   // with a league page has one. The table is still read: it prices whatever

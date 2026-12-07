@@ -7,6 +7,7 @@ import {
   modelOdds,
   portugalSeason,
   resetPortugalCache,
+  standingFrom,
   trimPortugalEvent,
 } from './portugal.js';
 
@@ -118,11 +119,13 @@ describe('modelOdds', () => {
 
   it('makes the stronger attack the favourite without ever pricing below even money', () => {
     const standing = {
-      table: new Map(TABLE.map((row) => [row.external_id, {
+      byId: new Map(),
+      byExternalId: new Map(TABLE.map((row) => [row.external_id, {
         played: row.played,
         goalsFor: row.total_goals_for,
         goalsAgainst: row.total_goals_against,
       }])),
+      byName: new Map(),
       average: 1.75,
       homeAverage: 1.8,
       awayAverage: 0.2,
@@ -134,6 +137,116 @@ describe('modelOdds', () => {
     expect(home).toBeLessThan(away);
     expect(home).toBeGreaterThanOrEqual(1.01);
     expect(decimal(odds.total.over.close.odds)).toBeGreaterThanOrEqual(1.01);
+  });
+});
+
+describe('a tabela que o modelo lê', () => {
+  // A tabela real da Liga Portugal 2 ao fim de 13 jornadas, com os dois nomes
+  // que as fontes usam: a classificação escreve "U. Leiria" e o calendário
+  // "UDL - União de Leiria - Futebol, SAD".
+  const REAL_TABLE = [
+    { team_id: 629, external_id: '311', team_name: 'U. Leiria', played: 13, total_goals_for: 24, total_goals_against: 12, home_goals_for: 15, away_goals_for: 9 },
+    { team_id: 631, external_id: '11', team_name: 'GD Chaves', played: 13, total_goals_for: 11, total_goals_against: 23, home_goals_for: 7, away_goals_for: 4 },
+    { team_id: 624, external_id: '100', team_name: 'CD Tondela', played: 13, total_goals_for: 18, total_goals_against: 15, home_goals_for: 11, away_goals_for: 7 },
+    { team_id: 628, external_id: '81', team_name: 'CD Feirense', played: 13, total_goals_for: 14, total_goals_against: 18, home_goals_for: 9, away_goals_for: 5 },
+  ];
+  const LEIRIA = { id: 629, external_id: '311', name: 'U. Leiria', fullName: 'UDL - União de Leiria - Futebol, SAD' };
+  const CHAVES = { id: 631, external_id: '11', name: 'GD Chaves', fullName: 'Grupo Desportivo de Chaves - Futebol, SAD' };
+
+  it('lê as médias por jogo, não por jogo-equipa', () => {
+    const standing = standingFrom(REAL_TABLE);
+
+    // 67 golos em 26 jogos; 42 em casa e 25 fora.
+    expect(standing.average).toBeCloseTo(67 / 52, 4);
+    expect(standing.homeAverage).toBeCloseTo(42 / 26, 4);
+    expect(standing.awayAverage).toBeCloseTo(25 / 26, 4);
+  });
+
+  it('dá como favorita a equipa que está melhor na tabela', () => {
+    const odds = modelOdds(LEIRIA, CHAVES, standingFrom(REAL_TABLE));
+    const home = decimal(odds.moneyline.home.close.odds);
+    const draw = decimal(odds.moneyline.draw.close.odds);
+    const away = decimal(odds.moneyline.away.close.odds);
+
+    expect(home).toBeLessThan(away);
+    expect(home).toBeGreaterThan(1.01);
+    // O empate era preçado a 1.6 quando a tabela tinha um jogo por clube.
+    expect(draw).toBeGreaterThan(3);
+  });
+
+  it('não casa a equipa do calendário com a linha de outro espaço de ids', () => {
+    // O `team_id` de um clube e o `external_id` de outro podem ser o mesmo
+    // número; a tabela guarda-os em separado.
+    const rows = [
+      { team_id: 656, external_id: '40', team_name: 'Sporting CP B', played: 13, total_goals_for: 26, total_goals_against: 10, home_goals_for: 15, away_goals_for: 11 },
+      { team_id: 40, external_id: '999', team_name: 'CD Mafra', played: 13, total_goals_for: 8, total_goals_against: 30, home_goals_for: 5, away_goals_for: 3 },
+      ...REAL_TABLE.slice(1),
+    ];
+    const sporting = { id: 656, external_id: '40', name: 'Sporting CP B', fullName: 'Sporting Clube de Portugal - Futebol, SAD' };
+    const odds = modelOdds(sporting, CHAVES, standingFrom(rows));
+    const home = decimal(odds.moneyline.home.close.odds);
+
+    // Com a linha do Mafra (8 golos marcados, 30 sofridos) o Sporting seria
+    // outsider em casa; com a sua própria é favorito.
+    expect(home).toBeLessThan(2);
+  });
+
+  it('não empresta à Académica a linha do Académico', () => {
+    const rows = [
+      { team_id: 626, external_id: '60', team_name: 'Académico', played: 13, total_goals_for: 45, total_goals_against: 3, home_goals_for: 24, away_goals_for: 21 },
+      ...REAL_TABLE,
+    ];
+    const academica = { id: 647, external_id: '59', name: 'Académica', fullName: 'Associação Académica de Coimbra/OAF, SDUQ, Lda' };
+    const odds = modelOdds(academica, CHAVES, standingFrom(rows));
+    const home = decimal(odds.moneyline.home.close.odds);
+
+    // Nenhuma linha é dela: o preço é o neutro, não o de um clube com 45 golos.
+    expect(home).toBeGreaterThan(1.5);
+  });
+});
+
+describe('a tabela de cada competição', () => {
+  it('pede a classificação da época e nunca a da primeira jornada', async () => {
+    const feed = board();
+    await fetchPortugalEvents(feed.impl, LEAGUE, '20261207', T0);
+    const url = feed.calls.find((href) => href.includes('/v2/competition/standings'));
+
+    expect(url).toContain('competition=ligaportugalmeusuper');
+    expect(url).not.toContain('round=');
+  });
+
+  it('preça a Taça da Liga pela tabela da Primeira', async () => {
+    const cup = PORTUGAL_LEAGUES[1];
+    const calls = [];
+    const primeira = [
+      { team_id: 605, external_id: '157', team_name: 'FC Porto', played: 13, total_goals_for: 31, total_goals_against: 9, home_goals_for: 19, away_goals_for: 12 },
+      { team_id: 631, external_id: '125', team_name: 'Marítimo M.', played: 13, total_goals_for: 9, total_goals_against: 26, home_goals_for: 6, away_goals_for: 3 },
+      { team_id: 606, external_id: '278', team_name: 'SL Benfica', played: 13, total_goals_for: 28, total_goals_against: 11, home_goals_for: 17, away_goals_for: 11 },
+      { team_id: 610, external_id: '141', team_name: 'FC Famalicão', played: 13, total_goals_for: 16, total_goals_against: 18, home_goals_for: 10, away_goals_for: 6 },
+    ];
+    const impl = async (url) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.includes('/v2/competition/standings')) return ok({ standingsTable: primeira });
+      if (href.includes('/v1/calendar/matches/month/')) {
+        return ok([{ date: '2026-12-16', fixtures: [{
+          fixtureCode: '30001',
+          matchDate: '2026-12-16T20:15:00Z',
+          fixtureStateTypeId: 0,
+          fixtureSubStateTypeId: 0,
+          homeTeam: { id: 605, external_id: '157', name: 'FC Porto', fullName: 'Futebol Clube do Porto - Futebol, SAD' },
+          awayTeam: { id: 631, external_id: '125', name: 'Marítimo M.', fullName: 'Club Sport Marítimo - Futebol, SAD' },
+        }] }]);
+      }
+      throw new Error(`pedido inesperado: ${href}`);
+    };
+
+    const events = await fetchPortugalEvents(impl, cup, '20261216', T0);
+    const match = parseEvent(events[0], cup);
+
+    expect(calls.find((href) => href.includes('standings'))).toContain('competition=ligaportugalbetclic');
+    expect(match.raw.provider).toBe('MODELO');
+    expect(match.raw.home).toBeLessThan(match.raw.away);
   });
 });
 
