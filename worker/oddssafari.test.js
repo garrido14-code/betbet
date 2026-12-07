@@ -269,7 +269,11 @@ describe('the Portuguese feed with real odds', () => {
     expect(match.raw.totalLine).toBe(2.5);
     expect(markets.oneXtwo).toBe('REAL');
     expect(markets.totals).toBe('REAL');
-    expect(calls.filter((href) => href.includes('oddssafari'))).toHaveLength(2);
+    // O board da Liga 2 é pedido uma vez: a calibração reusa-o e só acrescenta
+    // o da Primeira, cujos preços passam a ser amostras da jornada.
+    const boards = calls.filter((href) => href.includes('oddssafari'));
+    expect(boards.filter((href) => href.includes('LeagueID=894'))).toHaveLength(2);
+    expect(boards.filter((href) => href.includes('LeagueID=771'))).toHaveLength(2);
   });
 
   it('prices with the model, and says so, when the provider is down', async () => {

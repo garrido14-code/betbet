@@ -9,11 +9,14 @@ import {
   handlePortugalFeed,
   calibrationSamples,
   fitDamping,
+  mergeCalibrationSamples,
   modelOdds,
   modelProbs,
   portugalSeason,
   resetPortugalCache,
+  sampleFromStored,
   standingFrom,
+  storedSample,
   trimPortugalEvent,
 } from './portugal.js';
 
@@ -76,6 +79,32 @@ function memoryStore() {
     },
   };
 }
+
+/** The feed store plus the season's calibration row, as D1 keeps it. */
+function calibrationStore() {
+  const store = memoryStore();
+  store.calibration = new Map();
+  store.readCalibration = async function readCalibration(season) {
+    return this.calibration.get(season) ?? [];
+  };
+  store.writeCalibration = async function writeCalibration(season, samples) {
+    this.calibration.set(season, samples);
+  };
+  return store;
+}
+
+/** One 1X2 row the odds provider would answer. */
+const oddsEvent = (id, home, away, [h, d, a]) => ({
+  EventID: id,
+  EventDate: '2026-12-07 18:00:00',
+  EventParticipant1_Name: home,
+  EventParticipant2_Name: away,
+  Bets: [
+    { Outcome: '1', Quote: h, NumOfBookmakers: 5 },
+    { Outcome: 'X', Quote: d, NumOfBookmakers: 5 },
+    { Outcome: '2', Quote: a, NumOfBookmakers: 5 },
+  ],
+});
 
 function board({ fail = () => false } = {}) {
   const calls = [];
@@ -416,6 +445,138 @@ describe('a calibração do modelo', () => {
     expect(wide.k0).toBeGreaterThan(DAMPING_RANGE.k0[1]);
     expect(wide.w).toBeGreaterThan(DAMPING_RANGE.w[1]);
     expect(wide.error).toBeLessThan(1e-12);
+  });
+
+  it('guarda uma amostra por jogo e junta as jornadas na mesma época', () => {
+    const standing = standingFrom(REAL_TABLE);
+    const [sample] = calibrationSamples(
+      [{ id: 9001, home: 'U. Leiria', away: 'GD Chaves', oneXtwo: { home: 1.9, draw: 3.7, away: 4.1 }, total: { over: 1.8, under: 2 } }],
+      standing,
+    );
+    expect(sample.key).toBe('9001');
+
+    // O que vai para D1 volta a preçar como antes.
+    const row = storedSample({ ...sample, at: T0 });
+    expect(JSON.parse(JSON.stringify(row))).toEqual(row);
+    const back = sampleFromStored(row);
+    expect(back.homeStats.name).toBe('U. Leiria');
+    expect(back.standing.average).toBeCloseTo(standing.average, 5);
+    const before = modelProbs(sample.homeStats, sample.awayStats, standing, DAMPING);
+    const after = modelProbs(back.homeStats, back.awayStats, back.standing, DAMPING);
+    expect(after.home).toBeCloseTo(before.home, 4);
+    expect(after.over).toBeCloseTo(before.over, 4);
+    expect(sampleFromStored({ ...row, probs: [0.5, 0.5] })).toBeNull();
+
+    // O mesmo evento substitui a sua amostra; um jogo novo soma-se.
+    const again = mergeCalibrationSamples([row], [
+      { ...sample, at: T0 + 1, probs: [0.5, 0.3, 0.2] },
+    ]);
+    expect(again).toHaveLength(1);
+    expect(again[0].probs[0]).toBe(0.5);
+    expect(mergeCalibrationSamples([row], [{ ...sample, key: '9002', at: T0 + 2 }])).toHaveLength(2);
+  });
+
+  it('guarda a calibração em D1 para as jornadas seguintes', async () => {
+    const store = calibrationStore();
+    const primeira = [
+      { team_id: 605, external_id: '157', team_name: 'FC Porto', played: 13, total_goals_for: 31, total_goals_against: 9, home_goals_for: 19, away_goals_for: 12 },
+      { team_id: 606, external_id: '278', team_name: 'SL Benfica', played: 13, total_goals_for: 28, total_goals_against: 11, home_goals_for: 17, away_goals_for: 11 },
+      { team_id: 610, external_id: '141', team_name: 'FC Famalicão', played: 13, total_goals_for: 16, total_goals_against: 18, home_goals_for: 10, away_goals_for: 6 },
+      { team_id: 631, external_id: '125', team_name: 'Marítimo M.', played: 13, total_goals_for: 9, total_goals_against: 26, home_goals_for: 6, away_goals_for: 3 },
+    ];
+    let secondRound = false;
+    const impl = async (url) => {
+      const href = String(url);
+      if (href.includes('standings?competition=ligaportugalmeusuper')) return ok({ standingsTable: REAL_TABLE });
+      if (href.includes('standings?competition=ligaportugalbetclic')) return ok({ standingsTable: primeira });
+      if (href.includes('MarketTypeID=101')) {
+        const events = [
+          oddsEvent(9001, 'U. Leiria', 'GD Chaves', [1.9, 3.7, 4.1]),
+          oddsEvent(9002, 'FC Porto', 'SL Benfica', [2.1, 3.5, 3.4]),
+        ];
+        if (secondRound) events.push(oddsEvent(9003, 'CD Tondela', 'CD Feirense', [2.5, 3.2, 2.9]));
+        return ok({ EventsGroupDate: { d: { Events: events } } });
+      }
+      if (href.includes('MarketTypeID=103')) return ok({ EventsGroupDate: {} });
+      if (href.includes('/v1/calendar/matches/month/')) {
+        return ok([{ date: '2026-12-07', fixtures: [fixture()] }]);
+      }
+      throw new Error(`pedido inesperado: ${href}`);
+    };
+
+    await fetchPortugalEvents(impl, LEAGUE, '20261207', T0, store);
+    expect(store.calibration.get('20262027')).toHaveLength(2);
+
+    // Duas horas depois, sem as caches, outra jornada: as amostras somam.
+    secondRound = true;
+    resetPortugalCache();
+    await fetchPortugalEvents(impl, LEAGUE, '20261207', T0 + 2 * 60 * 60 * 1000, store);
+    const rows = store.calibration.get('20262027');
+    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.key).sort()).toEqual(['9001', '9002', '9003']);
+  });
+
+  it('preça a Taça com as amostras guardadas das jornadas anteriores', async () => {
+    const cup = PORTUGAL_LEAGUES[1];
+    const primeira = [
+      { team_id: 605, external_id: '157', team_name: 'FC Porto', played: 13, total_goals_for: 31, total_goals_against: 9, home_goals_for: 19, away_goals_for: 12 },
+      { team_id: 606, external_id: '278', team_name: 'SL Benfica', played: 13, total_goals_for: 28, total_goals_against: 11, home_goals_for: 17, away_goals_for: 11 },
+      { team_id: 610, external_id: '141', team_name: 'FC Famalicão', played: 13, total_goals_for: 16, total_goals_against: 18, home_goals_for: 10, away_goals_for: 6 },
+      { team_id: 631, external_id: '125', team_name: 'Marítimo M.', played: 13, total_goals_for: 9, total_goals_against: 26, home_goals_for: 6, away_goals_for: 3 },
+    ];
+    const standing = standingFrom(primeira);
+    const outside = { k0: 0.5, m0: 1.7, w: 0.8 };
+    // Vinte e quatro preços de jornadas passadas, todos fora da janela.
+    const rows = [];
+    let n = 0;
+    for (const home of standing.named) {
+      for (const away of standing.named) {
+        if (home === away) continue;
+        for (let copy = 0; copy < 2; copy += 1) {
+          const p = modelProbs(home, away, standing, outside);
+          rows.push(storedSample({
+            key: `seed-${n += 1}`,
+            at: T0 + n,
+            homeStats: home,
+            awayStats: away,
+            standing,
+            probs: [p.home, p.draw, p.away],
+            over: p.over,
+          }));
+        }
+      }
+    }
+    const store = calibrationStore();
+    store.calibration.set('20262027', rows);
+
+    const impl = async (url) => {
+      const href = String(url);
+      if (href.includes('standings?competition=ligaportugalbetclic')) return ok({ standingsTable: primeira });
+      if (href.includes('/v1/calendar/matches/month/')) {
+        return ok([{ date: '2027-01-05', fixtures: [{
+          fixtureCode: '30001',
+          matchDate: '2027-01-05T20:15:00Z',
+          fixtureStateTypeId: 0,
+          fixtureSubStateTypeId: 0,
+          homeTeam: { id: 605, external_id: '157', name: 'FC Porto', fullName: 'Futebol Clube do Porto - Futebol, SAD' },
+          awayTeam: { id: 606, external_id: '278', name: 'SL Benfica', fullName: 'Sport Lisboa e Benfica - Futebol, SAD' },
+        }] }]);
+      }
+      throw new Error(`pedido inesperado: ${href}`);
+    };
+
+    const events = await fetchPortugalEvents(impl, cup, '20270105', T0, store);
+    const priced = events[0].competitions[0].odds[0];
+    const home = { id: 605, external_id: '157', name: 'FC Porto' };
+    const away = { id: 606, external_id: '278', name: 'SL Benfica' };
+    const anchored = modelOdds(home, away, standing, DAMPING);
+    const fitted = modelOdds(home, away, standing, fitDamping(rows.map(sampleFromStored)));
+
+    expect(priced.provider.name).toBe('MODELO');
+    // Fora da janela a grelha completa responde: o preço é o do ajuste, não o
+    // que o trio de dezembro daria.
+    expect(priced.moneyline.home.close.odds).not.toBe(anchored.moneyline.home.close.odds);
+    expect(priced).toEqual(fitted);
   });
 
   it('amortece as forças sem trocar o favorito', () => {

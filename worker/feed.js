@@ -285,6 +285,18 @@ const ensureTable = (db) =>
         .run()
         .catch(() => undefined),
     )
+    // The model's calibration, one row a season: the de-vigged prices of the
+    // fixtures the board priced, kept across rounds so the fit can outgrow the
+    // trio it was anchored to.
+    .then(() =>
+      db
+        .prepare(
+          'CREATE TABLE IF NOT EXISTS feed_calibration (season TEXT PRIMARY KEY, at INTEGER NOT NULL, samples TEXT NOT NULL)',
+        )
+        .run()
+        .catch(() => undefined),
+    )
+
     // The first store kept the whole day in one row; a table nobody reads would
     // only sit there taking up room.
     .then(() => db.prepare('DROP TABLE IF EXISTS feed_day').run())
@@ -346,6 +358,42 @@ export function d1FeedStore(db, options = {}) {
         )
         .run()
         .catch(() => undefined);
+    },
+
+    /**
+     * The calibration samples kept for a season, or none. A row that cannot be
+     * read is an empty season, never an error: a bad row must not be the reason
+     * a match goes unpriced.
+     */
+    async readCalibration(season) {
+      await ensureTable(db);
+      try {
+        const { results } = await db
+          .prepare('SELECT samples FROM feed_calibration WHERE season = ?')
+          .bind(season)
+          .all();
+        const parsed = JSON.parse(results?.[0]?.samples ?? '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    },
+
+    /**
+     * Replaces the season's samples. The newest write wins, so a slow hour
+     * cannot overwrite a fresher calibration with the one it had read before.
+     */
+    async writeCalibration(season, samples, at) {
+      if (!Array.isArray(samples)) return;
+      await ensureTable(db);
+      await db
+        .prepare(
+          'INSERT INTO feed_calibration (season, at, samples) VALUES (?, ?, ?)' +
+            ' ON CONFLICT(season) DO UPDATE SET at = excluded.at, samples = excluded.samples' +
+            ' WHERE excluded.at >= feed_calibration.at',
+        )
+        .bind(season, at, JSON.stringify(samples))
+        .run();
     },
 
     /**

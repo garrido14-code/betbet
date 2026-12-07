@@ -256,13 +256,11 @@ function statsOf(standing, team) {
   return standing.byName.get(normalize(team.name ?? team.fullName)) ?? null;
 }
 
-const factorial = (n) => {
-  let out = 1;
-  for (let i = 2; i <= n; i += 1) out *= i;
-  return out;
-};
+/** 0! to 8!, so the grid below costs one exponential per goal count. */
+const FACTORIAL = [1];
+for (let i = 1; i <= 8; i += 1) FACTORIAL[i] = FACTORIAL[i - 1] * i;
 
-const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / factorial(k);
+const poisson = (lambda, k) => (Math.exp(-lambda) * lambda ** k) / FACTORIAL[k];
 
 /**
  * The damping the real Portuguese prices support, as a shape rather than a
@@ -312,6 +310,18 @@ export const DAMPING_RANGE = { k0: [0.1, 0.3], m0: [1.8, 2.2], w: [0.2, 0.6] };
  * two rounds, which is how long the anchor is meant to hold.
  */
 export const DAMPING_WIDEN_AT = 24;
+
+/**
+ * What the calibration keeps and what the fit reads.
+ *
+ * A round gives the board about fourteen fixtures, so the anchor would be back
+ * at square one every week if the samples were not kept. The season's store
+ * holds the last eight rounds (a full grid over more than that costs more than
+ * the hourly request can afford), and the fit reads the last three, which is
+ * enough to clear `DAMPING_WIDEN_AT` and still reflect the current season.
+ */
+export const KEEP_SAMPLES = 120;
+export const FIT_SAMPLES = 48;
 
 /** A number damps every match alike; the trio turns on the ramp over `m`. */
 const dampingShape = (damping) =>
@@ -371,13 +381,18 @@ function lambdasFromStats(homeStats, awayStats, standing, damping = DAMPING) {
 
 /** The three-way and the 2.5 line a Poisson match at these rates produces. */
 export function outcomeProbs(lambdaHome, lambdaAway) {
+  // The rates are fixed for the whole grid, so each side's nine probabilities
+  // are computed once instead of once per cell: the wide fit calls this tens of
+  // thousands of times an hour, and the old shape recomputed every cell.
+  const pmfHome = Array.from({ length: 9 }, (_, h) => poisson(lambdaHome, h));
+  const pmfAway = Array.from({ length: 9 }, (_, a) => poisson(lambdaAway, a));
   let home = 0;
   let draw = 0;
   let away = 0;
   let over = 0;
   for (let h = 0; h <= 8; h += 1) {
     for (let a = 0; a <= 8; a += 1) {
-      const p = poisson(lambdaHome, h) * poisson(lambdaAway, a);
+      const p = pmfHome[h] * pmfAway[a];
       if (h > a) home += p;
       else if (h === a) draw += p;
       else away += p;
@@ -494,6 +509,9 @@ export function calibrationSamples(board, standing) {
     if (!Number.isFinite(total) || total <= 0) continue;
     const over = entry.total ? overProbability(entry.total) : null;
     out.push({
+      // The provider's event id follows the fixture from round to round, so a
+      // stored sample can be replaced by a fresher price of the same match.
+      key: String(entry.id ?? `${normalize(entry.home)}|${normalize(entry.away)}`),
       standing,
       homeStats,
       awayStats,
@@ -504,19 +522,115 @@ export function calibrationSamples(board, standing) {
   return out;
 }
 
+/**
+ * A sample in the shape D1 keeps: only the numbers the model reads, so a whole
+ * season's calibration stays a small row. The standings maps are not stored;
+ * the three league averages are all `lambdasFromStats` asks of them.
+ */
+export function storedSample(sample) {
+  const stats = (row) => ({
+    name: String(row?.name ?? ''),
+    played: Number(row?.played) || 0,
+    goalsFor: Number(row?.goalsFor) || 0,
+    goalsAgainst: Number(row?.goalsAgainst) || 0,
+  });
+  const round = (value) => Math.round(value * 1e5) / 1e5;
+  return {
+    key: String(sample.key ?? ''),
+    at: Number(sample.at) || 0,
+    home: stats(sample.homeStats),
+    away: stats(sample.awayStats),
+    average: round(sample.standing.average),
+    homeAverage: round(sample.standing.homeAverage),
+    awayAverage: round(sample.standing.awayAverage),
+    probs: sample.probs.map(round),
+    over: typeof sample.over === 'number' ? round(sample.over) : null,
+  };
+}
+
+/** The reverse, or null for a row that cannot be a sample. */
+export function sampleFromStored(row) {
+  if (!row || !row.home || !row.away || !Array.isArray(row.probs) || row.probs.length !== 3) {
+    return null;
+  }
+  const stats = (value) => ({
+    name: String(value?.name ?? ''),
+    played: Number(value?.played) || 0,
+    goalsFor: Number(value?.goalsFor) || 0,
+    goalsAgainst: Number(value?.goalsAgainst) || 0,
+  });
+  const homeStats = stats(row.home);
+  const awayStats = stats(row.away);
+  if (homeStats.played <= 0 || awayStats.played <= 0) return null;
+  if (!row.probs.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) return null;
+  const average = Number(row.average);
+  const homeAverage = Number(row.homeAverage);
+  const awayAverage = Number(row.awayAverage);
+  if (![average, homeAverage, awayAverage].every((value) => Number.isFinite(value) && value > 0)) {
+    return null;
+  }
+  return {
+    key: String(row.key ?? ''),
+    at: Number(row.at) || 0,
+    homeStats,
+    awayStats,
+    standing: {
+      average,
+      homeAverage,
+      awayAverage,
+      byId: new Map(),
+      byExternalId: new Map(),
+      byName: new Map(),
+      named: [],
+    },
+    probs: row.probs.map(Number),
+    over: row.over === null || row.over === undefined ? null : Number(row.over),
+  };
+}
+
+/**
+ * The season's samples plus this round's, one per fixture.
+ *
+ * A board seen again an hour later, or after a postponement, replaces its own
+ * sample instead of adding a second one for the same match. The list is oldest
+ * first and capped, so the newest rounds are the ones the fit reads.
+ */
+export function mergeCalibrationSamples(stored, fresh) {
+  const byKey = new Map();
+  for (const row of Array.isArray(stored) ? stored : []) {
+    const sample = sampleFromStored(row);
+    if (sample && sample.key) byKey.set(sample.key, sample);
+  }
+  for (const sample of Array.isArray(fresh) ? fresh : []) {
+    if (sample?.key) byKey.set(sample.key, sample);
+  }
+  return [...byKey.values()].sort((a, b) => a.at - b.at).slice(-KEEP_SAMPLES);
+}
+
 const dampingCache = new Map();
 
 /**
  * The damping the real Portuguese prices support, reused for an hour.
  *
- * A failed lookup returns the last good fit, and without one the model keeps
- * its undamped shape: a calibration must never be the reason a match has no
- * price at all.
+ * The samples are kept in the store for the season: one round prices about
+ * fourteen fixtures, so without them the fit would be back inside the anchor
+ * every week and the Taça would never see a wider window. A failed lookup
+ * returns the last good fit, and without one the model keeps its undamped
+ * shape: a calibration must never be the reason a match has no price at all.
  */
-async function dampingFor(fetchImpl, season, now) {
+async function dampingFor(fetchImpl, season, now, store) {
   const cached = dampingCache.get(season);
   const ttl = cached?.value ? DAMPING_TTL_MS : DAMPING_RETRY_MS;
   if (cached && now - cached.at < ttl) return cached.value;
+
+  let stored = [];
+  if (store?.readCalibration) {
+    try {
+      stored = await store.readCalibration(season);
+    } catch {
+      stored = [];
+    }
+  }
 
   const boards = await Promise.allSettled(
     CALIBRATION.map(async (source) => {
@@ -527,8 +641,19 @@ async function dampingFor(fetchImpl, season, now) {
       return calibrationSamples(board, table);
     }),
   );
-  const samples = boards.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
-  const fit = fitDamping(samples);
+  const fresh = boards
+    .flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
+    .map((sample) => ({ ...sample, at: now }));
+  const samples = mergeCalibrationSamples(stored, fresh);
+  // Only a round that read something new is worth a write: the hourly call that
+  // finds the same board again has nothing to add.
+  if (fresh.length > 0 && store?.writeCalibration) {
+    await store
+      .writeCalibration(season, samples.map(storedSample), now)
+      .catch(() => undefined);
+  }
+
+  const fit = fitDamping(samples.slice(-FIT_SAMPLES));
   if (!fit) {
     dampingCache.set(season, { at: now, value: cached?.value ?? null });
     return cached?.value ?? null;
@@ -705,7 +830,13 @@ export function trimPortugalEvent(
  * offers, and the only way to see a live score without one request per match.
  * `day` is a `YYYYMMDD` key (or today, for the live board).
  */
-export async function fetchPortugalEvents(fetchImpl, league, day, now = Date.now()) {
+export async function fetchPortugalEvents(
+  fetchImpl,
+  league,
+  day,
+  now = Date.now(),
+  store = null,
+) {
   const key = day === 'live' ? feedDayKey(now) : day;
   const season = portugalSeason(key);
   if (!season) throw new Error('dia inválido');
@@ -738,7 +869,11 @@ export async function fetchPortugalEvents(fetchImpl, league, day, now = Date.now
   // blank in silence.
   const providerDown = Boolean(leagueId) && open && board === null;
   const byModel = open && (providerDown || !leagueId);
-  const damping = (byModel && (await dampingFor(fetchImpl, season, now))) || DAMPING;
+  // The fit is refreshed whenever there is a fixture still to price, not only
+  // when the model needs it: this round's real prices are the next one's
+  // calibration, and the Taça is priced weeks before it has a board of its own.
+  const fit = open ? await dampingFor(fetchImpl, season, now, store).catch(() => null) : null;
+  const damping = (byModel && fit) || DAMPING;
 
   return fixtures.map((fixture) =>
     trimPortugalEvent(
@@ -795,7 +930,7 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
       continue;
     }
     try {
-      const events = await fetchPortugalEvents(fetchImpl, league, day, now);
+      const events = await fetchPortugalEvents(fetchImpl, league, day, now, store);
       leagues[league.slug] = events;
       at = Math.max(at, now);
       if (!entry || JSON.stringify(entry.events) !== JSON.stringify(events)) {
