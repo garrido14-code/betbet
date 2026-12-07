@@ -472,18 +472,80 @@ export function fitDamping(samples) {
       for (const w of grid.w) {
         const damping = { k0, m0, w };
         let error = 0;
-        for (const sample of usable) {
-          const probs = modelProbs(sample.homeStats, sample.awayStats, sample.standing, damping);
-          error += (probs.home - sample.probs[0]) ** 2 + (probs.draw - sample.probs[1]) ** 2;
-          error += (probs.away - sample.probs[2]) ** 2;
-          if (typeof sample.over === 'number') error += (probs.over - sample.over) ** 2;
-        }
+        for (const sample of usable) error += sampleError(sample, damping);
         const mean = error / usable.length;
         if (!best || mean < best.error) best = { k0, m0, w, error: mean, samples: usable.length };
       }
     }
   }
   return best;
+}
+
+/** One sample's squared error at a damping: the fit's unit of cost. */
+function sampleError(sample, damping) {
+  const probs = modelProbs(sample.homeStats, sample.awayStats, sample.standing, damping);
+  let error = (probs.home - sample.probs[0]) ** 2 + (probs.draw - sample.probs[1]) ** 2;
+  error += (probs.away - sample.probs[2]) ** 2;
+  if (typeof sample.over === 'number') error += (probs.over - sample.over) ** 2;
+  return error;
+}
+
+/**
+ * The error of the fit with one fixture left out at a time, averaged.
+ *
+ * `fitDamping`'s own error is in-sample: it falls by construction as the grid
+ * gains freedom, so it cannot tell a better shape from a tighter bend around
+ * the samples the trio was chosen on. This one chooses the trio again without
+ * each sample and scores it on the one it never saw.
+ *
+ * One pass over the grid, not one fit per fold: the residuals of every grid
+ * point on every sample are kept, so a fold's best point is the grid argmin of
+ * the total minus its own residual — the same answer a refit without that
+ * sample gives, at the cost of a single fit.
+ */
+export function leaveOneOutError(samples) {
+  const usable = (Array.isArray(samples) ? samples : []).filter(
+    (sample) => sample?.homeStats && sample?.awayStats && Array.isArray(sample?.probs),
+  );
+  if (usable.length < 2) return null;
+  const grid = gridsFor(usable.length);
+  const count = usable.length;
+
+  const totals = [];
+  const residuals = [];
+  for (const k0 of grid.k0) {
+    for (const m0 of grid.m0) {
+      for (const w of grid.w) {
+        const damping = { k0, m0, w };
+        const row = new Float64Array(count);
+        let sum = 0;
+        for (let i = 0; i < count; i += 1) {
+          const error = sampleError(usable[i], damping);
+          row[i] = error;
+          sum += error;
+        }
+        totals.push(sum);
+        residuals.push(row);
+      }
+    }
+  }
+
+  // Each fold refits on the others (total minus its residual) and is scored on
+  // the one left out; the first grid point wins a tie, as in `fitDamping`.
+  let held = 0;
+  for (let i = 0; i < count; i += 1) {
+    let best = Infinity;
+    let bestError = 0;
+    for (let g = 0; g < totals.length; g += 1) {
+      const error = totals[g] - residuals[g][i];
+      if (error < best) {
+        best = error;
+        bestError = residuals[g][i];
+      }
+    }
+    held += bestError;
+  }
+  return held / count;
 }
 
 /** The row an odds board names, by the words the two feeds share. */
@@ -1036,6 +1098,7 @@ export async function handleCalibrationReport(request, deps = {}) {
 
   const samples = mergeCalibrationSamples(stored, []);
   const fit = fitDamping(samples);
+  const looError = leaveOneOutError(samples);
   // Samples are oldest first, so the ends are the season's oldest and newest
   // fixtures — what tells accumulating apart from being overwritten.
   const edge = (sample) =>
@@ -1062,6 +1125,10 @@ export async function handleCalibrationReport(request, deps = {}) {
     // Mean squared error of that trio over the stored prices: it should fall as
     // the season accumulates, and a jump means the window stopped fitting.
     error: fit ? fit.error : null,
+    // The same fit leaving one fixture out at a time: it does not fall just
+    // because the grid got freer, so it is what tells generalising from
+    // overfitting when the two errors are read together.
+    looError,
     widened: samples.length >= DAMPING_WIDEN_AT,
     now,
   });

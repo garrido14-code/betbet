@@ -11,6 +11,7 @@ import {
   handlePortugalFeed,
   calibrationSamples,
   fitDamping,
+  leaveOneOutError,
   mergeCalibrationSamples,
   modelOdds,
   modelProbs,
@@ -572,6 +573,43 @@ describe('a calibração do modelo', () => {
     expect(JSON.stringify(store.calibration.get('20262027'))).not.toBe(first);
   });
 
+  it('mede o fora da amostra refitando sem cada jogo', () => {
+    const standing = standingFrom(REAL_TABLE);
+    const truth = { k0: 0.35, m0: 1.9, w: 0.3 };
+    const samples = [];
+    let n = 0;
+    for (const home of standing.named) {
+      for (const away of standing.named) {
+        if (home === away) continue;
+        const p = modelProbs(home, away, standing, truth);
+        const id = (n += 1);
+        // Um desvio por jogo, para nenhum fold ter a resposta exata à mão.
+        samples.push({
+          key: `f${id}`,
+          at: T0 + id,
+          homeStats: home,
+          awayStats: away,
+          standing,
+          probs: [p.home + 0.01 * id, p.draw, p.away],
+          over: p.over,
+        });
+      }
+    }
+
+    // O caminho caro: um ajuste por fold, avaliado no jogo que ficou de fora.
+    let held = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const fit = fitDamping(samples.filter((_, j) => j !== i));
+      const p = modelProbs(samples[i].homeStats, samples[i].awayStats, standing, fit);
+      held += (p.home - samples[i].probs[0]) ** 2 + (p.draw - samples[i].probs[1]) ** 2;
+      held += (p.away - samples[i].probs[2]) ** 2 + (p.over - samples[i].over) ** 2;
+    }
+
+    expect(leaveOneOutError(samples)).toBeCloseTo(held / samples.length, 9);
+    // Com um jogo só não há fold que deixe outro de fora.
+    expect(leaveOneOutError(samples.slice(0, 1))).toBeNull();
+  });
+
   it('dá o número de amostras e o trio escolhido a quem tem o ADMIN_TOKEN', async () => {
     const primeira = [
       { team_id: 605, external_id: '157', team_name: 'FC Porto', played: 13, total_goals_for: 31, total_goals_against: 9, home_goals_for: 19, away_goals_for: 12 },
@@ -637,9 +675,12 @@ describe('a calibração do modelo', () => {
     // O trio é o mesmo que o ajuste tira da linha guardada.
     const chosen = fitDamping(rows.map(sampleFromStored));
     expect(body.damping).toEqual({ k0: chosen.k0, m0: chosen.m0, w: chosen.w });
-    // O erro médio do ajuste, o mesmo que o torno deixa no trio escolhido.
+    // O erro médio do ajuste, o mesmo que o torno deixa no trio escolhido, e o
+    // erro deixando um jogo de fora de cada vez.
     expect(body.error).toBe(chosen.error);
     expect(body.error).toBeGreaterThan(0);
+    expect(body.looError).toBe(leaveOneOutError(rows.map(sampleFromStored)));
+    expect(body.looError).toBeGreaterThan(0);
     expect(body.damping.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
     expect(body.damping.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
 
@@ -656,6 +697,7 @@ describe('a calibração do modelo', () => {
       at: null,
       damping: null,
       error: null,
+      looError: null,
       competitions: {},
       oldest: null,
       newest: null,
