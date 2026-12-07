@@ -9,7 +9,7 @@
 
 import { useEffect, useState } from 'react';
 import { pts } from '../lib/format';
-import { divisionOf, loadPlayer, type PlayerCard as Card, type PublicBet } from '../lib/ranking';
+import { loadPlayer, type PlayerCard as Card, type PublicBet } from '../lib/ranking';
 
 const STATUS: Record<PublicBet['status'], string> = {
   pending: 'EM ABERTO',
@@ -107,17 +107,16 @@ export function PlayerCard({ nickname }: { nickname: string }) {
   if (loading) return <p className="muted" style={{ margin: '8px 0' }}>A abrir o perfil…</p>;
   if (error || !card) return <p className="muted" style={{ margin: '8px 0' }}>{error || 'Perfil indisponível.'}</p>;
 
-  const division = divisionOf(card.player.xp);
   return (
     <div style={{ padding: '10px 12px 12px', marginBottom: 8, background: 'rgba(255,255,255,.03)', borderRadius: 12 }}>
       <div className="row" style={{ gap: 8 }}>
         <b>@{card.player.nickname}</b>
         <span className="muted">{card.player.name}</span>
         <span className="spacer" />
-        <span className={`div-chip div-${division.id}`}>{division.label}</span>
+        <span className={`div-chip div-${card.player.division}`}>Divisão {card.player.division}</span>
       </div>
       <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-        {pts(card.player.xp)} XP · {card.player.wins} vitórias em {card.player.settled} bilhetes
+        {pts(card.player.xp)} XP · {card.player.wins} vitórias em {card.player.settled} bilhetes · {card.player.trophies} troféus
       </div>
 
       <Line label="APOSTAS EM ABERTO" bets={card.open} empty="Sem apostas em aberto." />

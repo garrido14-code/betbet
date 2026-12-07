@@ -49,8 +49,8 @@ const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 /** Ceilings for one sweep, so a single run cannot hammer ESPN or D1. */
 const SWEEP = { groups: 8, legs: 400, late: 50, delivered: 300, keepSettledMs: 30 * 24 * 60 * 60 * 1000 };
 
-/** XP a ticket carries once the referee closes it: 10 for the ticket, 25 more if every leg won. */
-const TICKET_XP = { closed: 10, won: 25 };
+/** XP a ticket carries once the referee closes it: (stake × odd) / 10, only when won. */
+// (No constant: computed from stake and odds in ticketScore.)
 
 /** A bet already settled on the device is still indexed this long, so the referee can decide it. */
 const SETTLED_INDEX_MS = 7 * 24 * 60 * 60 * 1000;
@@ -357,6 +357,14 @@ function playerOf(row) {
     xp: Number(row.xp) || 0,
     wins: Number(row.wins) || 0,
     settled: Number(row.settled) || 0,
+    division: Number(row.division) || 1,
+    weeklyXp: Number(row.weeklyXp) || 0,
+    monthlyXp: Number(row.monthlyXp) || 0,
+    weekKey: row.weekKey ?? null,
+    monthKey: row.monthKey ?? null,
+    weeklySettled: Number(row.weeklySettled) || 0,
+    trophies: Number(row.trophies) || 0,
+    prizePoints: Number(row.prizePoints) || 0,
   };
 }
 
@@ -374,17 +382,21 @@ function profileOf(body) {
 }
 
 /**
- * XP a ticket is worth once the referee closes it: 10 for the ticket, 25 more
- * when every leg won. Nothing here reads the bank the device uploads, so a
- * hand-edited backup cannot buy ranking points.
+ * XP a ticket is worth once the referee closes it: (stake × odd) / 10, only
+ * when every decided leg won. Nothing here reads the bank the device uploads
+ * beyond the stake/odds the caller passes (verified by the referee), so a
+ * hand-edited backup cannot buy ranking points on its own.
  */
-export function ticketScore(statuses) {
+export function ticketScore(statuses, stake = 0, odds = 0) {
   if (!Array.isArray(statuses) || statuses.length === 0) return { xp: 0, wins: 0, settled: 0 };
   // An annulled leg is worth odds 1: it neither wins nor loses the ticket, which
   // is also how the phone pays a multiple that lost a selection to a postponement.
   const decided = statuses.filter((status) => status !== 'void');
   const won = decided.length > 0 && decided.every((status) => status === 'won');
-  return { xp: TICKET_XP.closed + (won ? TICKET_XP.won : 0), wins: won ? 1 : 0, settled: 1 };
+  const s = Number(stake);
+  const o = Number(odds);
+  const xp = won && Number.isFinite(s) && s > 0 && Number.isFinite(o) && o > 0 ? (s * o) / 10 : 0;
+  return { xp, wins: won ? 1 : 0, settled: 1 };
 }
 
 async function register(request, store, origin) {
@@ -404,6 +416,7 @@ async function register(request, store, origin) {
   const token = randomToken();
   const salt = hex(crypto.getRandomValues(new Uint8Array(PIN_SALT_BYTES)));
   const now = Date.now();
+  const division = await store.nextPlacementDivision();
   // One row serves both the store and the reply, so the two cannot drift.
   const player = {
     id: crypto.randomUUID(),
@@ -417,6 +430,15 @@ async function register(request, store, origin) {
     xp: 0,
     wins: 0,
     settled: 0,
+    // New users go to the last division if it is not full, otherwise a new one.
+    division,
+    weeklyXp: 0,
+    monthlyXp: 0,
+    weekKey: null,
+    monthKey: null,
+    weeklySettled: 0,
+    trophies: 0,
+    prizePoints: 0,
   };
 
   const created = await store.createPlayer({
@@ -922,6 +944,17 @@ async function adminLateSettled(request, store, origin, options) {
 async function adminSettle(request, store, origin, options) {
   if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
   const result = await sweep(store, { now: Date.now(), push: options.push });
+  try {
+    const league = await finalizeLeagues(store, Date.now());
+    if (league?.week?.finalized || league?.month?.finalized) await creditAllPrizePoints(store);
+    const recaps = Array.isArray(league?.recaps) ? league.recaps : [];
+    if (league?.week?.finalized && recaps.length > 0 && options.push) {
+      const { notifyWeeklyRecap } = await import('./push.js');
+      await notifyWeeklyRecap(store, recaps, options.push, { now: Date.now() }).catch(() => undefined);
+    }
+  } catch {
+    /* ignore */
+  }
   return respond(200, { ok: true, ...result }, origin);
 }
 
@@ -993,12 +1026,55 @@ function subscriptionOf(value) {
  * and the sweep is throttled to the same window the app itself uses, so there
  * is nothing to abuse and nothing to configure but the URL.
  */
-async function tick(origin, options) {
+async function tick(store, origin, options) {
   let result = null;
   try {
     result = (await options.tick?.()) ?? null;
   } catch {
     /* the site is alive even when the sweep failed */
+  }
+  // Run league finalization (idempotent) and credit any accumulated prizes.
+  let leagueRecaps = [];
+  let weekFinalized = false;
+  try {
+    const result = await finalizeLeagues(store, Date.now());
+    leagueRecaps = Array.isArray(result?.recaps) ? result.recaps : [];
+    weekFinalized = Boolean(result?.week?.finalized);
+    const monthFinalized = Boolean(result?.month?.finalized);
+    if (weekFinalized || monthFinalized) await creditAllPrizePoints(store);
+  } catch {
+    /* finalization never breaks the tick */
+  }
+  // Best-effort weekly recap push (only when a week actually closed).
+  if (weekFinalized && leagueRecaps.length > 0 && options.push) {
+    try {
+      const { notifyWeeklyRecap } = await import('./push.js');
+      await notifyWeeklyRecap(store, leagueRecaps, options.push, { now: Date.now() });
+    } catch {
+      /* push never breaks the tick */
+    }
+  }
+  // Mid-week promotion / relegation warnings: once per week, from Wednesday.
+  if (options.push) {
+    try {
+      const now = Date.now();
+      const lisbonDay = new Date(lisbonDateStr(now) + 'T12:00:00Z').getUTCDay(); // 0 Sun .. 6 Sat
+      const midWeek = lisbonDay >= 3 && lisbonDay <= 6; // Wed..Sat
+      if (midWeek) {
+        const currentWeek = weekKeyOf(now);
+        const last = await store.getLeagueState('lastWarningWeek');
+        if (last !== currentWeek) {
+          const warnings = await computeLeagueWarnings(store, now);
+          if (warnings.length > 0) {
+            const { notifyLeagueWarnings } = await import('./push.js');
+            await notifyLeagueWarnings(store, warnings, options.push, { now });
+          }
+          await store.setLeagueState('lastWarningWeek', currentWeek);
+        }
+      }
+    } catch {
+      /* warnings never break the tick */
+    }
   }
   // A tick returns `{ sweep, feed }`; a host that only sweeps returns the
   // sweep itself, so both shapes answer the same thing.
@@ -1162,6 +1238,296 @@ async function matchInterest(request, store, origin) {
   return respond(200, { at: Date.now(), counts }, origin, { 'cache-control': 'public, max-age=60' });
 }
 
+/** Week/month keys in Europe/Lisbon, used for league periods. */
+function lisbonDateStr(ms) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Lisbon' }).format(new Date(ms));
+}
+export function weekKeyOf(ms) {
+  const s = lisbonDateStr(ms);
+  const d = new Date(s + 'T00:00:00Z');
+  const day = d.getUTCDay(); // 0 Sun .. 6 Sat
+  const diff = day === 0 ? -6 : 1 - day;
+  const monday = new Date(d.getTime() + diff * 86400000);
+  return monday.toISOString().slice(0, 10);
+}
+export function monthKeyOf(ms) {
+  return lisbonDateStr(ms).slice(0, 7);
+}
+
+/**
+ * One-off assignment of divisions by the current global XP ranking: positions
+ * 1-10 -> division 1, 11-20 -> division 2, and so on. New divisions are created
+ * as needed (no fixed ceiling). Persisted via store.setDivision.
+ */
+export async function assignDivisions(store) {
+  const players = await store.leaderboard(100000);
+  // leaderboard returns rows already sorted by XP desc; re-sort defensively.
+  const sorted = [...players].sort(
+    (a, b) => (Number(b.xp) || 0) - (Number(a.xp) || 0) || (Number(b.wins) || 0) - (Number(a.wins) || 0),
+  );
+  let i = 0;
+  for (const row of sorted) {
+    const division = Math.floor(i / 10) + 1;
+    await store.setDivision(row.id, division);
+    i += 1;
+  }
+  return { assigned: sorted.length };
+}
+
+const WEEKLY_PRIZES = { 1: [100, 50, 25], 2: [25, 12] };
+const WEEKLY_DEFAULT_PRIZES = [12, 6];
+function prizeForDivision(division, rank) {
+  const table = WEEKLY_PRIZES[division] || WEEKLY_DEFAULT_PRIZES;
+  return table[rank] || 0;
+}
+
+export async function finalizeWeek(store, weekKey) {
+  const accounts = await store.allAccounts();
+  const inWeek = accounts.filter((a) => a.weekKey === weekKey);
+  const byDiv = new Map();
+  for (const a of inWeek) {
+    const d = Number(a.division) || 1;
+    if (!byDiv.has(d)) byDiv.set(d, []);
+    byDiv.get(d).push(a);
+  }
+  const allByDiv = new Map();
+  for (const a of accounts) {
+    const d = Number(a.division) || 1;
+    if (!allByDiv.has(d)) allByDiv.set(d, []);
+    allByDiv.get(d).push(a);
+  }
+  const recaps = [];
+  const newDiv = new Map(inWeek.map((a) => [a.id, Number(a.division) || 1]));
+  const prizeOf = new Map(inWeek.map((a) => [a.id, 0]));
+  const trophyOf = new Map(inWeek.map((a) => [a.id, false]));
+  const rankOf = new Map();
+  const divisions = [...allByDiv.keys()].sort((a, b) => a - b);
+  for (const div of divisions) {
+    const divAll = allByDiv.get(div);
+    const weekPlayers = byDiv.get(div) || [];
+    const ranking = [...weekPlayers].sort(
+      (a, b) =>
+        (Number(b.weeklyXp) || 0) - (Number(a.weeklyXp) || 0) ||
+        (Number(b.wins) || 0) - (Number(a.wins) || 0) ||
+        String(a.nickname).localeCompare(String(b.nickname)),
+    );
+    ranking.forEach((p, i) => rankOf.set(p.id, i + 1));
+    const winnerCount = div === 1 ? 3 : 2;
+    // A player needs at least one closed ticket with XP to win a prize /
+    // promotion; settling tickets that all lost earns nothing.
+    const winners = ranking
+      .filter((p) => (Number(p.weeklySettled) || 0) >= 1 && (Number(p.weeklyXp) || 0) > 0)
+      .slice(0, winnerCount);
+    const winnerIds = new Set(winners.map((w) => w.id));
+    for (let i = 0; i < winners.length; i += 1) {
+      const p = winners[i];
+      // Crash-safety: skip players already finalized for this week.
+      if ((p.finalizedWeek ?? null) === weekKey) continue;
+      const pts = prizeForDivision(div, i);
+      const newDivision = div > 1 ? div - 1 : 1;
+      // Single atomic write: prize + trophy + division + finalized marker.
+      await store.finalizeWeekPlayer(p.id, pts, 1, newDivision, weekKey);
+      prizeOf.set(p.id, pts);
+      trophyOf.set(p.id, true);
+      newDiv.set(p.id, newDivision);
+    }
+    if (divAll.length >= 10) {
+      // Only players who settled at least one ticket this week can be demoted;
+      // inactive players are frozen in place (mirrors the activity gate for promotion).
+      const activeAll = divAll.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
+      const bottomRanking = [...activeAll].sort(
+        (a, b) =>
+          (Number(a.weeklyXp) || 0) - (Number(b.weeklyXp) || 0) ||
+          (Number(a.wins) || 0) - (Number(b.wins) || 0) ||
+          String(b.nickname).localeCompare(String(a.nickname)),
+      );
+      const demotees = bottomRanking.filter((p) => !winnerIds.has(p.id)).slice(0, 2);
+      for (const p of demotees) {
+        if ((p.finalizedWeek ?? null) === weekKey) continue;
+        // Single atomic write: division + finalized marker.
+        await store.finalizeWeekPlayer(p.id, 0, 0, div + 1, weekKey);
+        newDiv.set(p.id, div + 1);
+      }
+    }
+  }
+  for (const a of inWeek) {
+    if ((Number(a.weeklySettled) || 0) < 1) continue;
+    recaps.push({
+      accountId: a.id,
+      nickname: a.nickname,
+      weeklyXp: Number(a.weeklyXp) || 0,
+      oldDivision: Number(a.division) || 1,
+      newDivision: newDiv.get(a.id) ?? (Number(a.division) || 1),
+      prizePoints: prizeOf.get(a.id) || 0,
+      trophy: trophyOf.get(a.id) || false,
+      rank: rankOf.get(a.id) ?? null,
+    });
+  }
+  for (const a of accounts) await store.resetWeekly(a.id);
+  return { recaps };
+}
+
+export async function finalizeWeekIfNeeded(store, now) {
+  const currentWeek = weekKeyOf(now);
+  let last = await store.getLeagueState('lastFinalizedWeek');
+  if (last === null) {
+    await store.setLeagueState('lastFinalizedWeek', currentWeek);
+    return { finalized: false, recaps: [] };
+  }
+  if (last === currentWeek) return { finalized: false, recaps: [] };
+  // Catch up any missed weeks (capped to avoid a runaway ping).
+  const MAX_CATCHUP = 4;
+  const allRecaps = [];
+  let finalizedAny = false;
+  let iterations = 0;
+  while (last !== currentWeek && iterations < MAX_CATCHUP) {
+    iterations += 1;
+    const { recaps } = await finalizeWeek(store, last);
+    allRecaps.push(...recaps);
+    finalizedAny = true;
+    const nextMs = Date.parse(last + 'T12:00:00Z') + 7 * 86400000;
+    last = weekKeyOf(nextMs);
+    await store.setLeagueState('lastFinalizedWeek', last);
+  }
+  // If still behind, jump to current to avoid permanent lag.
+  if (last !== currentWeek) {
+    await store.setLeagueState('lastFinalizedWeek', currentWeek);
+  }
+  return { finalized: finalizedAny, week: last, recaps: allRecaps };
+}
+
+export async function finalizeMonth(store, monthKey) {
+  const accounts = await store.allAccounts();
+  const inMonth = accounts.filter((a) => a.monthKey === monthKey);
+  const ranking = [...inMonth].sort(
+    (a, b) =>
+      (Number(b.monthlyXp) || 0) - (Number(a.monthlyXp) || 0) ||
+      (Number(b.wins) || 0) - (Number(a.wins) || 0) ||
+      String(a.nickname).localeCompare(String(b.nickname)),
+  );
+  const monthlyPrizes = [200, 100, 50];
+  const eligibleMonthly = ranking.filter((p) => (Number(p.monthlyXp) || 0) > 0);
+  for (let i = 0; i < Math.min(3, eligibleMonthly.length); i += 1) {
+    const p = eligibleMonthly[i];
+    if ((p.finalizedMonth ?? null) === monthKey) continue;
+    // Single atomic write: prize + trophy + finalized marker.
+    await store.finalizeMonthPlayer(p.id, monthlyPrizes[i], 1, monthKey);
+  }
+  for (const a of accounts) await store.resetMonthly(a.id);
+}
+
+export async function finalizeMonthIfNeeded(store, now) {
+  const currentMonth = monthKeyOf(now);
+  let last = await store.getLeagueState('lastFinalizedMonth');
+  if (last === null) {
+    await store.setLeagueState('lastFinalizedMonth', currentMonth);
+    return { finalized: false };
+  }
+  if (last === currentMonth) return { finalized: false };
+  const MAX_CATCHUP = 2;
+  let finalizedAny = false;
+  let iterations = 0;
+  while (last !== currentMonth && iterations < MAX_CATCHUP) {
+    iterations += 1;
+    await finalizeMonth(store, last);
+    finalizedAny = true;
+    const [y, m] = last.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m, 1)); // first day of next month
+    last = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    await store.setLeagueState('lastFinalizedMonth', last);
+  }
+  if (last !== currentMonth) {
+    await store.setLeagueState('lastFinalizedMonth', currentMonth);
+  }
+  return { finalized: finalizedAny, month: last };
+}
+
+const FINALIZE_LOCK_TTL_MS = 5 * 60 * 1000;
+
+async function acquireFinalizeLock(store, now) {
+  return store.tryAcquireLock('lock:finalize', String(now), FINALIZE_LOCK_TTL_MS);
+}
+
+async function releaseFinalizeLock(store) {
+  await store.setLeagueState('lock:finalize', '0');
+}
+
+export async function finalizeLeagues(store, now) {
+  if (!(await acquireFinalizeLock(store, now))) {
+    return { recaps: [], locked: true };
+  }
+  try {
+    const week = await finalizeWeekIfNeeded(store, now);
+    const month = await finalizeMonthIfNeeded(store, now);
+    return { week, month, recaps: week.recaps || [] };
+  } finally {
+    await releaseFinalizeLock(store);
+  }
+}
+
+export async function creditAllPrizePoints(store) {
+  const accounts = await store.allAccounts();
+  for (const a of accounts) {
+    const pts = Number(a.prizePoints) || 0;
+    if (pts <= 0) continue;
+    await store.creditPrizePoints(a.id, pts);
+  }
+}
+
+export async function resetLeagueMigration(store) {
+  const done = await store.getLeagueState('resetV2Done');
+  if (done === '1') return { skipped: true };
+  const accounts = await store.allAccounts();
+  for (const a of accounts) await store.resetLeagueAccount(a.id);
+  await store.setLeagueState('resetV2Done', '1');
+  return { reset: accounts.length };
+}
+
+/**
+ * Mid-week snapshot of who is in the promotion / relegation zone, so the player
+ * can be warned while there is still time to change the outcome. Pure read:
+ * it writes nothing and never throws.
+ */
+export async function computeLeagueWarnings(store, now) {
+  const accounts = await store.allAccounts();
+  const byDiv = new Map();
+  for (const a of accounts) {
+    const d = Number(a.division) || 1;
+    if (!byDiv.has(d)) byDiv.set(d, []);
+    byDiv.get(d).push(a);
+  }
+  const warnings = [];
+  for (const [div, players] of byDiv) {
+    const winnerCount = div === 1 ? 3 : 2;
+    const active = players.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
+    const ranking = [...active].sort(
+      (a, b) =>
+        (Number(b.weeklyXp) || 0) - (Number(a.weeklyXp) || 0) ||
+        (Number(b.wins) || 0) - (Number(a.wins) || 0) ||
+        String(a.nickname).localeCompare(String(b.nickname)),
+    );
+    const winners = ranking.filter((p) => (Number(p.weeklyXp) || 0) > 0).slice(0, winnerCount);
+    const winnerIds = new Set(winners.map((w) => w.id));
+    if (div > 1) {
+      for (const w of winners) warnings.push({ accountId: w.id, kind: 'promotion', division: div });
+    }
+    if (players.length >= 10) {
+      const activeAll = players.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
+      const bottom = [...activeAll]
+        .sort(
+          (a, b) =>
+            (Number(a.weeklyXp) || 0) - (Number(b.weeklyXp) || 0) ||
+            (Number(a.wins) || 0) - (Number(b.wins) || 0) ||
+            String(b.nickname).localeCompare(String(a.nickname)),
+        )
+        .filter((p) => !winnerIds.has(p.id))
+        .slice(0, 2);
+      for (const p of bottom) warnings.push({ accountId: p.id, kind: 'relegation', division: div });
+    }
+  }
+  return warnings;
+}
+
 export async function handleApi(request, store, options = {}) {
   const origin = request.headers.get('origin');
   const path = new URL(request.url).pathname.replace(/^\/api/, '') || '/';
@@ -1200,7 +1566,33 @@ export async function handleApi(request, store, options = {}) {
   if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);
   if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
   if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
-  if (method === 'GET' && path === '/tick') return tick(origin, options);
+  if (method === 'GET' && path === '/tick') return tick(store, origin, options);
+  if (method === 'POST' && path === '/admin/assign-divisions') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const result = await assignDivisions(store);
+    return respond(200, { ok: true, ...result }, origin);
+  }
+  if (method === 'POST' && path === '/admin/finalize') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const now = Date.now();
+    const result = await finalizeLeagues(store, now);
+    if (result?.week?.finalized || result?.month?.finalized) await creditAllPrizePoints(store);
+    const recaps = Array.isArray(result?.recaps) ? result.recaps : [];
+    if (result?.week?.finalized && recaps.length > 0 && options.push) {
+      try {
+        const { notifyWeeklyRecap } = await import('./push.js');
+        await notifyWeeklyRecap(store, recaps, options.push, { now });
+      } catch {
+        /* ignore */
+      }
+    }
+    return respond(200, { ok: true, ...result }, origin);
+  }
+  if (method === 'POST' && path === '/admin/reset-league') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const result = await resetLeagueMigration(store);
+    return respond(200, { ok: true, ...result }, origin);
+  }
   if (method === 'POST' && path === '/admin/player/delete') {
     return adminDeletePlayer(request, store, origin, options);
   }
@@ -1225,6 +1617,7 @@ export function memoryStore() {
     const pushQueue = new Map();
     let pushSeq = 0;
     const chat = new Map();
+    const leagueState = new Map();
     let sweepState = null;
   let confirmedAt = null;
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
@@ -1251,9 +1644,145 @@ export function memoryStore() {
         ...row,
         xp: (Number(row.xp) || 0) + xp,
         wins: (Number(row.wins) || 0) + wins,
-        settled: (Number(row.settled) || 0) + settled,
+                settled: (Number(row.settled) || 0) + settled,
       });
     },
+    async recordLeagueXp(id, xp, now, settledInc = 1) {
+      const row = accounts.get(id);
+      if (!row) return;
+      const wk = weekKeyOf(now);
+      const mk = monthKeyOf(now);
+      let weeklyXp = Number(row.weeklyXp) || 0;
+      let monthlyXp = Number(row.monthlyXp) || 0;
+      let weekKey = row.weekKey ?? null;
+      let monthKey = row.monthKey ?? null;
+      let weeklySettled = Number(row.weeklySettled) || 0;
+      if (weekKey !== wk) { weeklyXp = 0; weeklySettled = 0; weekKey = wk; }
+      if (monthKey !== mk) { monthlyXp = 0; monthKey = mk; }
+      const division = Number(row.division) || 1;
+      const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
+      weeklyXp += xp;
+      monthlyXp += xp * weight;
+      weeklySettled += settledInc;
+      accounts.set(id, { ...row, weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled });
+    },
+    async setDivision(id, division) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, { ...row, division: Number(division) || 1 });
+    },
+    async finalizeWeekPlayer(id, prizePoints, trophies, division, weekKey) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, {
+        ...row,
+        prizePoints: (Number(row.prizePoints) || 0) + (Number(prizePoints) || 0),
+        trophies: (Number(row.trophies) || 0) + (Number(trophies) || 0),
+        division: Number(division) || (Number(row.division) || 1),
+        finalizedWeek: weekKey,
+      });
+    },
+    async finalizeMonthPlayer(id, prizePoints, trophies, monthKey) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, {
+        ...row,
+        prizePoints: (Number(row.prizePoints) || 0) + (Number(prizePoints) || 0),
+        trophies: (Number(row.trophies) || 0) + (Number(trophies) || 0),
+        finalizedMonth: monthKey,
+      });
+    },
+    async resetWeekly(id) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, { ...row, weeklyXp: 0, weeklySettled: 0, weekKey: null });
+    },
+    async resetMonthly(id) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, { ...row, monthlyXp: 0, monthKey: null });
+    },
+    async creditPrizePoints(id, points) {
+      const row = accounts.get(id);
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object') {
+            parsed.wallet.balance = (Number(parsed.wallet.balance) || 0) + points;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      accounts.set(id, { ...row, payload, prizePoints: 0, revision: (Number(row.revision) || 0) + 1, updatedAt: Date.now() });
+    },
+    async resetLeagueAccount(id) {
+      const row = accounts.get(id);
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object') {
+            parsed.wallet.balance = 100;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      accounts.set(id, {
+        ...row,
+        payload,
+        xp: 0,
+        wins: 0,
+        settled: 0,
+        weeklyXp: 0,
+        monthlyXp: 0,
+        weekKey: null,
+        monthKey: null,
+        weeklySettled: 0,
+        finalizedWeek: null,
+        finalizedMonth: null,
+        trophies: 0,
+        prizePoints: 0,
+        revision: (Number(row.revision) || 0) + 1,
+        updatedAt: Date.now(),
+      });
+    },
+    async nextPlacementDivision() {
+      const counts = new Map();
+      let maxDiv = 1;
+      for (const row of accounts.values()) {
+        if (typeof row.nickname !== 'string') continue;
+        const d = Number(row.division) || 1;
+        counts.set(d, (counts.get(d) || 0) + 1);
+        if (d > maxDiv) maxDiv = d;
+      }
+      if ((counts.get(maxDiv) || 0) < 10) return maxDiv;
+      return maxDiv + 1;
+    },
+    async getLeagueState(key) {
+      return leagueState.get(key) ?? null;
+    },
+    async setLeagueState(key, value) {
+      leagueState.set(key, value);
+    },
+    async tryAcquireLock(key, value, ttlMs) {
+      const now = Date.now();
+      const existing = leagueState.get(key);
+      const ts = existing === undefined || existing === null ? 0 : Number(existing);
+      if (Number.isFinite(ts) && ts > 0 && now - ts < ttlMs) return false;
+      leagueState.set(key, value);
+      return true;
+    },
+    async allAccounts() {
+      return [...accounts.values()].filter((r) => typeof r.nickname === 'string');
+    },
+
     async leaderboard(limit) {
       return [...accounts.values()]
         .filter((row) => typeof row.nickname === 'string')
@@ -1579,14 +2108,15 @@ export function memoryStore() {
 }
 
 const SCHEMA = [
-  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, created_at INTEGER)',
+  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp REAL NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, division INTEGER NOT NULL DEFAULT 1, weekly_xp REAL NOT NULL DEFAULT 0, monthly_xp REAL NOT NULL DEFAULT 0, week_key TEXT, month_key TEXT, weekly_settled INTEGER NOT NULL DEFAULT 0, finalized_week TEXT, finalized_month TEXT, trophies INTEGER NOT NULL DEFAULT 0, prize_points REAL NOT NULL DEFAULT 0, created_at INTEGER)',
+  'CREATE TABLE IF NOT EXISTS league_state (key TEXT PRIMARY KEY, value TEXT)',
   'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, reason TEXT, PRIMARY KEY (account_id, bet_id, match_id))',
   'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
   'CREATE INDEX IF NOT EXISTS bet_legs_match ON bet_legs (match_id, status)',
-  'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp REAL NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
@@ -1604,9 +2134,17 @@ const COLUMNS = [
   'nickname_key TEXT',
   'pin_hash TEXT',
   'pin_salt TEXT',
-  'xp INTEGER NOT NULL DEFAULT 0',
+  'xp REAL NOT NULL DEFAULT 0',
   'wins INTEGER NOT NULL DEFAULT 0',
   'settled INTEGER NOT NULL DEFAULT 0',
+  'division INTEGER NOT NULL DEFAULT 1',
+  'weekly_xp REAL NOT NULL DEFAULT 0',
+  'monthly_xp REAL NOT NULL DEFAULT 0',
+  'week_key TEXT',
+  'month_key TEXT',
+  'weekly_settled INTEGER NOT NULL DEFAULT 0',
+  'trophies INTEGER NOT NULL DEFAULT 0',
+  'prize_points REAL NOT NULL DEFAULT 0',
   'created_at INTEGER',
 ];
 
@@ -1618,7 +2156,7 @@ const LEG_COLUMNS = [
   'reason TEXT',
 ];
 
-const SCORE_COLUMNS = ['xp INTEGER NOT NULL DEFAULT 0'];
+const SCORE_COLUMNS = ['xp REAL NOT NULL DEFAULT 0'];
 
 /** How the last send to a browser went, added after push_subs existed. */
 const SUB_COLUMNS = [
@@ -1631,7 +2169,7 @@ const SUB_COLUMNS = [
 const QUEUE_COLUMNS = ['attempts INTEGER NOT NULL DEFAULT 0'];
 
 const PLAYER_COLUMNS =
-  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled';
+  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth';
 
 /** D1 store used by the deployed Worker; the schema is created on first use. */
 export function d1Store(db) {
@@ -1684,11 +2222,19 @@ export function d1Store(db) {
               'CREATE UNIQUE INDEX IF NOT EXISTS accounts_nickname ON accounts (nickname_key) WHERE nickname_key IS NOT NULL',
             )
             .run();
+          // Migrate older databases that predate finalized_week/month.
+          for (const col of ['finalized_week', 'finalized_month']) {
+            try {
+              await db.prepare(`ALTER TABLE accounts ADD COLUMN ${col} TEXT`).run();
+            } catch {
+              /* column already exists */
+            }
+          }
           // Never trust those failures: prove every column is usable before this
           // store serves anything, or register/login would fail with a 500.
           await db
             .prepare(
-              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled FROM accounts LIMIT 1',
+              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points FROM accounts LIMIT 1',
             )
             .all();
           await db.prepare('SELECT indexed_at, placed_at, real_kickoff FROM bet_legs LIMIT 1').all();
@@ -1713,8 +2259,8 @@ export function d1Store(db) {
       const result = await db
         .prepare(
           `INSERT OR IGNORE INTO accounts
-             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           row.id,
@@ -1729,6 +2275,16 @@ export function d1Store(db) {
           row.xp,
           row.wins,
           row.settled,
+          row.division ?? 1,
+          row.weeklyXp ?? 0,
+          row.monthlyXp ?? 0,
+          row.weekKey ?? null,
+          row.monthKey ?? null,
+          row.weeklySettled ?? 0,
+          row.finalizedWeek ?? null,
+          row.finalizedMonth ?? null,
+          row.trophies ?? 0,
+          row.prizePoints ?? 0,
           row.createdAt,
         )
         .run();
@@ -1751,11 +2307,147 @@ export function d1Store(db) {
         .bind(xp, wins, settled, id)
         .run();
     },
+    async recordLeagueXp(id, xp, now, settledInc = 1) {
+      await ensure();
+      const row = await db.prepare(`SELECT division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled FROM accounts WHERE id = ?`).bind(id).first();
+      if (!row) return;
+      const wk = weekKeyOf(now);
+      const mk = monthKeyOf(now);
+      let weeklyXp = Number(row.weekly_xp) || 0;
+      let monthlyXp = Number(row.monthly_xp) || 0;
+      let weekKey = row.week_key ?? null;
+      let monthKey = row.month_key ?? null;
+      let weeklySettled = Number(row.weekly_settled) || 0;
+      if (weekKey !== wk) { weeklyXp = 0; weeklySettled = 0; weekKey = wk; }
+      if (monthKey !== mk) { monthlyXp = 0; monthKey = mk; }
+      const division = Number(row.division) || 1;
+      const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
+      weeklyXp += xp;
+      monthlyXp += xp * weight;
+      weeklySettled += settledInc;
+      await db
+        .prepare('UPDATE accounts SET weekly_xp = ?, monthly_xp = ?, week_key = ?, month_key = ?, weekly_settled = ? WHERE id = ?')
+        .bind(weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled, id)
+        .run();
+    },
+    async setDivision(id, division) {
+      await ensure();
+      await db.prepare('UPDATE accounts SET division = ? WHERE id = ?').bind(division, id).run();
+    },
+    async finalizeWeekPlayer(id, prizePoints, trophies, division, weekKey) {
+      await ensure();
+      await db
+        .prepare(
+          'UPDATE accounts SET prize_points = prize_points + ?, trophies = trophies + ?, division = ?, finalized_week = ? WHERE id = ?',
+        )
+        .bind(prizePoints, trophies, Number(division) || 1, weekKey, id)
+        .run();
+    },
+    async finalizeMonthPlayer(id, prizePoints, trophies, monthKey) {
+      await ensure();
+      await db
+        .prepare('UPDATE accounts SET prize_points = prize_points + ?, trophies = trophies + ?, finalized_month = ? WHERE id = ?')
+        .bind(prizePoints, trophies, monthKey, id)
+        .run();
+    },
+    async resetWeekly(id) {
+      await ensure();
+      await db.prepare('UPDATE accounts SET weekly_xp = 0, weekly_settled = 0, week_key = NULL WHERE id = ?').bind(id).run();
+    },
+    async resetMonthly(id) {
+      await ensure();
+      await db.prepare('UPDATE accounts SET monthly_xp = 0, month_key = NULL WHERE id = ?').bind(id).run();
+    },
+    async creditPrizePoints(id, points) {
+      await ensure();
+      const row = await db.prepare('SELECT payload, revision FROM accounts WHERE id = ?').bind(id).first();
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object') {
+            parsed.wallet.balance = (Number(parsed.wallet.balance) || 0) + points;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      await db
+        .prepare('UPDATE accounts SET payload = ?, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?')
+        .bind(payload, Date.now(), id)
+        .run();
+    },
+    async resetLeagueAccount(id) {
+      await ensure();
+      const row = await db.prepare('SELECT payload, revision FROM accounts WHERE id = ?').bind(id).first();
+      if (!row) return;
+      let payload = row.payload;
+      if (typeof payload === 'string' && payload.length > 0) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.wallet && typeof parsed.wallet === 'object') {
+            parsed.wallet.balance = 100;
+            payload = JSON.stringify(parsed);
+          }
+        } catch {
+          /* keep payload */
+        }
+      }
+      await db
+        .prepare(
+          'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?',
+        )
+        .bind(payload, Date.now(), id)
+        .run();
+    },
+    async nextPlacementDivision() {
+      await ensure();
+      const rows = await db.prepare('SELECT division, COUNT(*) AS c FROM accounts WHERE nickname IS NOT NULL GROUP BY division').all();
+      const counts = new Map((rows?.results ?? []).map((r) => [Number(r.division), Number(r.c)]));
+      let maxDiv = 1;
+      for (const d of counts.keys()) if (d > maxDiv) maxDiv = d;
+      if ((counts.get(maxDiv) || 0) < 10) return maxDiv;
+      return maxDiv + 1;
+    },
+    async getLeagueState(key) {
+      await ensure();
+      const row = await db.prepare('SELECT value FROM league_state WHERE key = ?').bind(key).first();
+      return row?.value ?? null;
+    },
+    async setLeagueState(key, value) {
+      await ensure();
+      await db
+        .prepare('INSERT INTO league_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .bind(key, value)
+        .run();
+    },
+    async tryAcquireLock(key, value, ttlMs) {
+      await ensure();
+      const now = Date.now();
+      const cutoff = now - ttlMs;
+      await db
+        .prepare(
+          `INSERT INTO league_state (key, value) VALUES (?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value
+           WHERE league_state.value IS NULL OR league_state.value = '0' OR CAST(league_state.value AS INTEGER) < ?`,
+        )
+        .bind(key, value, cutoff)
+        .run();
+      const row = await db.prepare('SELECT value FROM league_state WHERE key = ?').bind(key).first();
+      return row?.value === value;
+    },
+    async allAccounts() {
+      await ensure();
+      const rows = await db.prepare(`SELECT ${PLAYER_COLUMNS} FROM accounts WHERE nickname IS NOT NULL`).all();
+      return rows?.results ?? [];
+    },
     async leaderboard(limit) {
       await ensure();
       const rows = await db
         .prepare(
-          `SELECT id, name, nickname, xp, wins, settled FROM accounts
+          `SELECT id, name, nickname, xp, wins, settled, division FROM accounts
            WHERE nickname IS NOT NULL
            ORDER BY xp DESC, wins DESC, nickname ASC LIMIT ?`,
         )
@@ -2335,8 +3027,16 @@ async function closeTicket(store, { accountId, betId }, now) {
     decided.length > 0 &&
     decided.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= leg.indexedAt);
   if (countable) {
-    const score = ticketScore(statuses);
+    // Stake and effective odds come from the synced bank (verified by the referee);
+    // a won ticket pays (stake × odd) / 10, nothing otherwise.
+    const payload = (await store.accountById(accountId))?.payload;
+    const bet = ticketOf(payload, betId);
+    const stake = stakeOfBet(payload, betId);
+    const odds = destinationOdds(bet, legs);
+    const score = ticketScore(statuses, stake ?? 0, odds ?? 0);
     await store.addScore(accountId, score);
+    // League counters: weekly (raw) and monthly (weighted by division).
+    await store.recordLeagueXp(accountId, score.xp, now, 1);
     // What the ticket actually paid, so a profile can show it.
     await store.setClaimScore(accountId, betId, score.xp);
   }

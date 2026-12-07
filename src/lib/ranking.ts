@@ -16,6 +16,11 @@ export interface LeaderRow {
   xp: number;
   wins: number;
   settled: number;
+  division: number;
+  weeklyXp: number;
+  monthlyXp: number;
+  trophies: number;
+  prizePoints: number;
   you: boolean;
 }
 
@@ -25,41 +30,6 @@ export interface Leaderboard {
   total: number;
 }
 
-export interface Division {
-  id: string;
-  label: string;
-  min: number;
-}
-
-export const DIVISIONS: Division[] = [
-  { id: 'bronze', label: 'Bronze', min: 0 },
-  { id: 'prata', label: 'Prata', min: 150 },
-  { id: 'ouro', label: 'Ouro', min: 400 },
-  { id: 'platina', label: 'Platina', min: 800 },
-  { id: 'diamante', label: 'Diamante', min: 1500 },
-  { id: 'lenda', label: 'Lenda', min: 3000 },
-];
-
-export function divisionOf(xp: number): Division {
-  let current = DIVISIONS[0];
-  for (const division of DIVISIONS) {
-    if (xp >= division.min) current = division;
-  }
-  return current;
-}
-
-/** The next division, or null once the player is a Lenda. */
-export function nextDivision(xp: number): Division | null {
-  return DIVISIONS.find((division) => division.min > xp) ?? null;
-}
-
-/** How far into the current division the player is, from 0 to 1. */
-export function divisionProgress(xp: number): number {
-  const current = divisionOf(xp);
-  const next = nextDivision(xp);
-  if (!next) return 1;
-  return Math.max(0, Math.min(1, (xp - current.min) / (next.min - current.min)));
-}
 
 export const loadLeaderboard = () => apiGet<Leaderboard>('/leaderboard');
 
@@ -93,7 +63,7 @@ export interface PublicBet {
 }
 
 export interface PlayerCard {
-  player: Pick<LeaderRow, 'nickname' | 'name' | 'xp' | 'wins' | 'settled'>;
+  player: Pick<LeaderRow, 'nickname' | 'name' | 'xp' | 'wins' | 'settled' | 'division' | 'trophies'>;
   settled: PublicBet[];
   open: PublicBet[];
 }

@@ -19,6 +19,12 @@ export interface Player {
   xp: number;
   wins: number;
   settled: number;
+  /** Persisted division (1 = top). */
+  division: number;
+  weeklyXp: number;
+  monthlyXp: number;
+  trophies: number;
+  prizePoints: number;
 }
 
 export interface AccountState {
@@ -57,6 +63,11 @@ function playerOf(raw: any): Player {
     xp: Number(raw?.xp) || 0,
     wins: Number(raw?.wins) || 0,
     settled: Number(raw?.settled) || 0,
+    division: Number(raw?.division) || 1,
+    weeklyXp: Number(raw?.weeklyXp) || 0,
+    monthlyXp: Number(raw?.monthlyXp) || 0,
+    trophies: Number(raw?.trophies) || 0,
+    prizePoints: Number(raw?.prizePoints) || 0,
   };
 }
 

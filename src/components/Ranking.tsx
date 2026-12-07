@@ -8,20 +8,15 @@ import { pts } from '../lib/format';
 import { IconRefresh } from './Icons';
 import { PlayerCard } from './PlayerCard';
 import {
-  DIVISIONS,
-  divisionOf,
-  divisionProgress,
   loadLeaderboard,
-  nextDivision,
   type Leaderboard,
   type LeaderRow,
 } from '../lib/ranking';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
 
-function DivChip({ xp }: { xp: number }) {
-  const division = divisionOf(xp);
-  return <span className={`div-chip div-${division.id}`}>{division.label}</span>;
+function DivChip({ division }: { division: number }) {
+  return <span className={`div-chip div-${division}`}>Divisão {division}</span>;
 }
 
 function Row({ row, open, onOpen }: { row: LeaderRow; open: boolean; onOpen: () => void }) {
@@ -48,7 +43,7 @@ function Row({ row, open, onOpen }: { row: LeaderRow; open: boolean; onOpen: () 
         <b>{row.nickname}</b>
         <small>{row.name}</small>
       </span>
-      <DivChip xp={row.xp} />
+      <DivChip division={row.division} />
       <span className="rank-wins">
         <b>{row.wins}</b>
         <small>VIT</small>
@@ -87,16 +82,17 @@ export function Ranking() {
   const you = board?.you ?? null;
   const xp = you?.xp ?? session?.player.xp ?? 0;
   const team = board?.total ?? (you ? 1 : 0);
-  const division = divisionOf(xp);
-  const next = nextDivision(xp);
-  const progress = Math.round(divisionProgress(xp) * 100);
+  const division = you?.division ?? session?.player.division ?? 1;
+  const weeklyXp = you?.weeklyXp ?? session?.player.weeklyXp ?? 0;
+  const monthlyXp = you?.monthlyXp ?? session?.player.monthlyXp ?? 0;
+  const trophies = you?.trophies ?? session?.player.trophies ?? 0;
 
   return (
     <div>
       <section className="hero" style={{ marginTop: 4 }}>
         <div className="hero__top">
           <span className="kicker">A TUA POSIÇÃO</span>
-          <span className={`div-chip div-${division.id}`}>{division.label}</span>
+          <span className={`div-chip div-${division}`}>Divisão {division}</span>
         </div>
         <div className="rank-me">
           <span className="rank-me__pos">{you ? `#${you.rank}` : '—'}</span>
@@ -107,6 +103,11 @@ export function Ranking() {
                 ? `${you.wins} vitórias em ${you.settled} bilhetes · ${team} participantes`
                 : `Ainda sem posição · ${team} participantes`}
             </span>
+            {you && (
+              <span className="muted" style={{ display: 'block', marginTop: 2 }}>
+                Semana: {pts(weeklyXp)} XP · Mês: {pts(monthlyXp)} XP · Troféus: {trophies}
+              </span>
+            )}
           </div>
           <span className="rank-me__xp">
             <b>{pts(xp)}</b>
@@ -114,22 +115,14 @@ export function Ranking() {
           </span>
         </div>
         <div className="hero__bar">
-          <i style={{ width: `${progress}%` }} />
+          <i style={{ width: '100%' }} />
         </div>
         <div className="hero__foot">
           <span>
-            DIVISÃO <b>{division.label}</b>
+            DIVISÃO <b>{division}</b>
           </span>
           <span>
-            {next ? (
-              <>
-                FALTAM <b>{pts(Math.max(0, next.min - xp))} XP</b>
-              </>
-            ) : (
-              <>
-                TOPO <b>Lenda</b>
-              </>
-            )}
+            XP TOTAL <b>{pts(xp)}</b>
           </span>
           <span>
             VITÓRIAS <b>{you?.wins ?? 0}</b>
@@ -193,17 +186,12 @@ export function Ranking() {
       </div>
 
       <div className="sec">
-        <h2>Divisões</h2>
+        <h2>Divisão</h2>
         <span className="line" />
       </div>
-      <div className="div-grid">
-        {DIVISIONS.map((item) => (
-          <div className={`div-card ${item.id === division.id ? 'on' : ''}`} key={item.id}>
-            <span className={`div-chip div-${item.id}`}>{item.label}</span>
-            <small>{pts(item.min)} XP</small>
-          </div>
-        ))}
-      </div>
+      <p className="muted" style={{ marginTop: 10 }}>
+        Estás na <b>Divisão {division}</b>. As divisões são definidas pelo ranking global de XP: posições 1–10 na 1.ª divisão, 11–20 na 2.ª, e assim sucessivamente. No fim de cada semana os primeiros sobem e os últimos descem (se a divisão tiver 10 ou mais jogadores).
+      </p>
       <p className="muted" style={{ marginTop: 10 }}>
         O XP só conta os bilhetes que o servidor fecha com o resultado oficial, por isso não se
         escreve à mão: editar a banca no dispositivo não mexe no ranking. O horário é confirmado no

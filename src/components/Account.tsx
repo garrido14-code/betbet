@@ -13,7 +13,7 @@ import {
   useSyncStatus,
   type SyncOutcome,
 } from '../lib/sync';
-import { divisionOf, nextDivision } from '../lib/ranking';
+
 import { openRepriceDetail, partialVoidDetail, refundDetail } from '../lib/refund';
 import {
   ACHIEVEMENTS,
@@ -131,8 +131,11 @@ export function Account({
   const [syncBusy, setSyncBusy] = useState(false);
   const syncStatus = useSyncStatus();
   const xp = syncAccount?.player.xp ?? 0;
-  const division = divisionOf(xp);
-  const nextDivisionUp = nextDivision(xp);
+  const division = syncAccount?.player.division ?? 1;
+  const weeklyXp = syncAccount?.player.weeklyXp ?? 0;
+  const monthlyXp = syncAccount?.player.monthlyXp ?? 0;
+  const trophies = syncAccount?.player.trophies ?? 0;
+  const prizePoints = syncAccount?.player.prizePoints ?? 0;
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const withBusy = async (job: () => Promise<void>) => {
@@ -166,7 +169,7 @@ export function Account({
         <div className="hero__top">
           <span className="kicker">A TUA BANCA</span>
           <span className="kicker" style={{ color: '#8b98a5' }}>
-            <span className={`div-chip div-${division.id}`}>{division.label}</span>
+            <span className={`div-chip div-${division}`}>Divisão {division}</span>
           </span>
         </div>
         <div className="hero__bal">
@@ -483,11 +486,9 @@ export function Account({
             </button>
           </div>
           <div className="xp-strip">
-            <span className={`div-chip div-${division.id}`}>{division.label}</span>
+            <span className={`div-chip div-${division}`}>Divisão {division}</span>
             <b>{pts(xp)} XP</b>
-            <span>
-              {nextDivisionUp ? `${pts(nextDivisionUp.min - xp)} XP para ${nextDivisionUp.label}` : 'No topo da liga'}
-            </span>
+            <span> semana {pts(weeklyXp)} · mês {pts(monthlyXp)} · {trophies} troféus · {pts(prizePoints)} pts prémio</span>
           </div>
           <button
             type="button"

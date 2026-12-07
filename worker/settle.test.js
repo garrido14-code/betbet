@@ -276,7 +276,7 @@ describe('settlement referee', () => {
     const first = await sweep(store, { now: NOW, fetch: espn });
     expect(first.settled).toBe(2);
     expect(first.scored).toBe(2);
-    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 45, wins: 1, settled: 2 });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 2 });
     expect(espn).toHaveBeenCalledTimes(1);
 
     const legs = await (await send(store, 'GET', '/settlements?after=0', { token: account.token })).json();
@@ -289,7 +289,7 @@ describe('settlement referee', () => {
     const again = await sweep(store, { now: NOW + 60_000, fetch: espn });
     expect(again.settled).toBe(0);
     expect(again.scored).toBe(0);
-    expect((await store.accountById(account.accountId)).xp).toBe(45);
+    expect((await store.accountById(account.accountId)).xp).toBe(1.8);
   });
 
   it('pays a multiple only when its last leg is decided, and only once', async () => {
@@ -340,11 +340,11 @@ describe('settlement referee', () => {
     const second = await sweep(store, { now: NOW + 25 * 60 * 60 * 1000, fetch: espn });
     expect(second.settled).toBe(1);
     expect(second.scored).toBe(1);
-    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 10, wins: 0, settled: 1 });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 1 });
 
     const third = await sweep(store, { now: NOW + 26 * 60 * 60 * 1000, fetch: espn });
     expect(third.scored).toBe(0);
-    expect((await store.accountById(account.accountId)).xp).toBe(10);
+    expect((await store.accountById(account.accountId)).xp).toBe(0);
   });
 
   it('pays a multiple when one of its legs is annulled, instead of dropping the ticket', async () => {
@@ -366,7 +366,7 @@ describe('settlement referee', () => {
     // The payment follows the surviving leg, so the notification can say what
     // the ticket paid instead of only that it won.
     expect(result.closed).toEqual([expect.objectContaining({ status: 'won', payout: 18 })]);
-    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
   });
 
   it('annuls a ticket that only reached the server an hour after the kick-off', async () => {
@@ -440,7 +440,7 @@ describe('settlement referee', () => {
     );
 
     // Only the honest ticket counts: the refunded one pays nothing and adds no XP.
-    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
   });
 
   it('closes a ticket cashed out before the end once, and pays nothing for it', async () => {
@@ -534,7 +534,7 @@ describe('settlement referee', () => {
     const result = await sweep(store, { now: NOW, fetch: fakeEspn(scoreboard('401', 2, 0, true, KICKOFF)) });
     expect(result.settled).toBe(1);
     expect(result.voided).toBe(0);
-    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
   });
 
   it('annuls a leg that only reached the server long after its match began', async () => {
@@ -727,7 +727,7 @@ describe('settlement referee', () => {
       fetch: fakeEspn(scoreboard('401', 2, 0, true, justOffline)),
     });
     expect(result).toMatchObject({ voided: 0, settled: 1, scored: 1 });
-    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 35, wins: 1, settled: 1 });
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
   });
 
   it('keeps the moment a leg first arrived, so a later sync cannot move it', async () => {
@@ -885,8 +885,8 @@ describe('settlement referee', () => {
     // As the build that let the bet through left it: closed, and its XP paid.
     for (const id of ['b-late', 'b-early']) {
       await store.claimTicket(paid.accountId, id, NOW);
-      await store.addScore(paid.accountId, { xp: 35, wins: 1, settled: 1 });
-      await store.setClaimScore(paid.accountId, id, 35);
+      await store.addScore(paid.accountId, { xp: 1.8, wins: 1, settled: 1 });
+      await store.setClaimScore(paid.accountId, id, 1.8);
     }
 
     expect((await send(store, 'GET', '/admin/late-settled', { options })).status).toBe(401);
@@ -897,13 +897,13 @@ describe('settlement referee', () => {
     const response = await send(store, 'GET', '/admin/late-settled', { token: 'segredo', options });
     expect(response.status).toBe(200);
     const report = await response.json();
-    expect(report).toMatchObject({ tickets: 1, scanned: 2, xp: 35, paid: 20 });
+    expect(report).toMatchObject({ tickets: 1, scanned: 2, xp: 1.8, paid: 20 });
     expect(report.list).toEqual([
-      expect.objectContaining({ betId: 'b-late', status: 'won', lateByMin: 10, stake: 10, payout: 20, xp: 35, ledger: null }),
+      expect.objectContaining({ betId: 'b-late', status: 'won', lateByMin: 10, stake: 10, payout: 20, xp: 1.8, ledger: null }),
     ]);
     // Reading is all it does: the ticket, the XP and the counters are untouched.
     expect(await store.accountById(paid.accountId)).toMatchObject(snapshot);
-    expect((await store.claimScores(paid.accountId)).get('b-late')).toBe(35);
+    expect((await store.claimScores(paid.accountId)).get('b-late')).toBe(1.8);
   });
 
   it('lists the paid tickets the referee annulled, and writes nothing', async () => {

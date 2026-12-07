@@ -5,8 +5,12 @@ import {
   encryptPayload,
   flushMorning,
   messageFor,
+  messageForWeeklyRecap,
+  messageForLeagueWarning,
+  notifyLeagueWarnings,
   messageForMorning,
   messageForOpenVoid,
+  notifyWeeklyRecap,
   notifyOpenVoids,
   notifySettled,
   queueForMorning,
@@ -769,5 +773,60 @@ describe('notifySettled', () => {
       failed: 0,
       gone: 0,
     });
+  });
+});
+
+describe('messageForWeeklyRecap', () => {
+  it('promoted with prize', () => {
+    const m = messageForWeeklyRecap({ accountId: 'a', weeklyXp: 120, oldDivision: 2, newDivision: 1, prizePoints: 200, rank: 1 });
+    expect(m.title).toBe('Resumo da semana');
+    expect(m.body).toContain('120 XP');
+    expect(m.body).toContain('Subiste');
+    expect(m.body).toContain('+200 pts');
+  });
+  it('demoted', () => {
+    const m = messageForWeeklyRecap({ accountId: 'a', weeklyXp: 10, oldDivision: 1, newDivision: 2, prizePoints: 0, rank: 9 });
+    expect(m.body).toContain('Desciste');
+  });
+});
+
+describe('notifyWeeklyRecap', () => {
+  it('returns zeros without config', async () => {
+    const store = memoryStore();
+    const r = await notifyWeeklyRecap(store, [{ accountId: 'a', weeklyXp: 5 }], null);
+    expect(r).toEqual({ sent: 0, failed: 0, gone: 0 });
+  });
+  it('returns zeros with empty recaps', async () => {
+    const store = memoryStore();
+    const r = await notifyWeeklyRecap(store, [], { publicKey: 'k', privateJwk: {}, subject: 's' });
+    expect(r).toEqual({ sent: 0, failed: 0, gone: 0 });
+  });
+});
+
+describe('messageForLeagueWarning', () => {
+  it('promotion', () => {
+    const m = messageForLeagueWarning({ accountId: 'a', kind: 'promotion', division: 2 });
+    expect(m.title).toBe('Em zona de promoção');
+    expect(m.body).toContain('2ª divisão');
+    expect(m.tag).toBe('betbet-promo-a');
+  });
+  it('relegation', () => {
+    const m = messageForLeagueWarning({ accountId: 'b', kind: 'relegation', division: 1 });
+    expect(m.title).toBe('Em risco de despromoção');
+    expect(m.body).toContain('1ª divisão');
+    expect(m.tag).toBe('betbet-rel-b');
+  });
+});
+
+describe('notifyLeagueWarnings', () => {
+  it('returns zeros without config', async () => {
+    const store = memoryStore();
+    const r = await notifyLeagueWarnings(store, [{ accountId: 'a', kind: 'promotion', division: 2 }], null);
+    expect(r).toEqual({ sent: 0, failed: 0, gone: 0 });
+  });
+  it('returns zeros with empty warnings', async () => {
+    const store = memoryStore();
+    const r = await notifyLeagueWarnings(store, [], { publicKey: 'k', privateJwk: {}, subject: 's' });
+    expect(r).toEqual({ sent: 0, failed: 0, gone: 0 });
   });
 });

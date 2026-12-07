@@ -1,0 +1,356 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  finalizeLeagues,
+  finalizeWeek,
+  finalizeWeekIfNeeded,
+  finalizeMonth,
+  finalizeMonthIfNeeded,
+  creditAllPrizePoints,
+  resetLeagueMigration,
+  computeLeagueWarnings,
+  memoryStore,
+  weekKeyOf,
+  monthKeyOf,
+} from './api.js';
+
+function reg(store, i) {
+  return store.createPlayer({
+    id: `u${i}`,
+    name: `User ${i}`,
+    nickname: `u${i}`,
+    nicknameKey: `u${i}`,
+    payload: null,
+    revision: 0,
+    updatedAt: Date.now(),
+    xp: 0,
+    wins: 0,
+    settled: 0,
+    division: 1,
+    weeklyXp: 0,
+    monthlyXp: 0,
+    weekKey: null,
+    monthKey: null,
+    weeklySettled: 0,
+    trophies: 0,
+    prizePoints: 0,
+    createdAt: Date.now(),
+    tokenHash: `t${i}`,
+  });
+}
+
+describe('weekKeyOf / monthKeyOf', () => {
+  it('returns a Monday date for the week', () => {
+    const k = weekKeyOf(Date.parse('2026-12-07T12:00:00.000Z')); // Monday
+    // Monday of that week
+    expect(k).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+  it('monthKey returns YYYY-MM', () => {
+    expect(monthKeyOf(Date.parse('2026-12-07T12:00:00.000Z'))).toBe('2026-12');
+  });
+});
+
+describe('finalizeWeekIfNeeded idempotency', () => {
+  let store;
+  beforeEach(() => { store = memoryStore(); });
+  it('first call initializes marker without finalizing', async () => {
+    const now = Date.now();
+    const r = await finalizeWeekIfNeeded(store, now);
+    expect(r.finalized).toBe(false);
+    const last = await store.getLeagueState('lastFinalizedWeek');
+    expect(last).toBe(weekKeyOf(now));
+  });
+  it('same week does not finalize', async () => {
+    const now = Date.now();
+    await finalizeWeekIfNeeded(store, now);
+    const r = await finalizeWeekIfNeeded(store, now + 1000);
+    expect(r.finalized).toBe(false);
+  });
+});
+
+describe('weekly finalization promotion/demotion/prizes', () => {
+  let store;
+  beforeEach(async () => {
+    store = memoryStore();
+    // 12 users in division 1
+    for (let i = 0; i < 12; i += 1) await reg(store, i);
+    const past = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    // give weekly xp: top 3 high, bottom 2 zero, rest mid
+    for (let i = 0; i < 12; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+      await store.recordLeagueXp(`u${i}`, xp, past, 1);
+    }
+    // set marker to past week
+    await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
+  });
+
+  it('promotes top active and demotes bottom 2 when division has >=10', async () => {
+    const now = Date.now();
+    const r = await finalizeWeekIfNeeded(store, now);
+    expect(r.finalized).toBe(true);
+    // top 3 in division 1 get prizes, no promotion (already 1st)
+    for (let i = 0; i < 3; i += 1) {
+      const u = await store.accountById(`u${i}`);
+      expect(Number(u.prizePoints)).toBeGreaterThan(0);
+      expect(Number(u.trophies)).toBe(1);
+      expect(Number(u.division)).toBe(1);
+    }
+    // bottom 2 (u10, u11) demoted to division 2
+    for (const i of [10, 11]) {
+      const u = await store.accountById(`u${i}`);
+      expect(Number(u.division)).toBe(2);
+    }
+  });
+});
+
+describe('promotion from lower division', () => {
+  let store;
+  beforeEach(async () => {
+    store = memoryStore();
+    for (let i = 0; i < 4; i += 1) await reg(store, i);
+    // put all in division 2
+    for (let i = 0; i < 4; i += 1) await store.setDivision(`u${i}`, 2);
+    const past = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    // u0, u1 active with xp; u2, u3 inactive (0 settled) -> but recordLeagueXp with 0 settledInc? set settled 0
+    await store.recordLeagueXp('u0', 50, past, 1);
+    await store.recordLeagueXp('u1', 30, past, 1);
+    // u2/u3 no recordLeagueXp -> weeklySettled 0, weeklyXp 0
+    await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
+  });
+
+  it('top 2 active promote to division 1 and get prizes', async () => {
+    const now = Date.now();
+    await finalizeWeekIfNeeded(store, now);
+    const u0 = await store.accountById('u0');
+    const u1 = await store.accountById('u1');
+    expect(Number(u0.division)).toBe(1);
+    expect(Number(u1.division)).toBe(1);
+    expect(Number(u0.prizePoints)).toBeGreaterThan(0);
+    expect(Number(u1.prizePoints)).toBeGreaterThan(0);
+  });
+});
+
+describe('promotion requires at least one closed bet', () => {
+  let store;
+  beforeEach(async () => {
+    store = memoryStore();
+    for (let i = 0; i < 4; i += 1) await reg(store, i);
+    for (let i = 0; i < 4; i += 1) await store.setDivision(`u${i}`, 2);
+    const past = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    // high xp but no settled bet (recordLeagueXp with 0 settledInc)
+    await store.recordLeagueXp('u0', 100, past, 0);
+    await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
+  });
+
+  it('does not promote without a closed bet', async () => {
+    const now = Date.now();
+    await finalizeWeekIfNeeded(store, now);
+    const u0 = await store.accountById('u0');
+    expect(Number(u0.division)).toBe(2);
+  });
+});
+
+describe('new user placement', () => {
+  let store;
+  beforeEach(() => { store = memoryStore(); });
+  it('places in last division if not full', async () => {
+    for (let i = 0; i < 9; i += 1) {
+      await store.createPlayer({
+        id: `a${i}`, name: `A${i}`, nickname: `a${i}`, nicknameKey: `a${i}`,
+        payload: null, revision: 0, updatedAt: Date.now(), xp: 0, wins: 0, settled: 0,
+        division: 1, weeklyXp: 0, monthlyXp: 0, weekKey: null, monthKey: null,
+        weeklySettled: 0, trophies: 0, prizePoints: 0, createdAt: Date.now(), tokenHash: `ta${i}`,
+      });
+    }
+    const d = await store.nextPlacementDivision();
+    expect(d).toBe(1);
+  });
+  it('creates new division when last is full', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await store.createPlayer({
+        id: `b${i}`, name: `B${i}`, nickname: `b${i}`, nicknameKey: `b${i}`,
+        payload: null, revision: 0, updatedAt: Date.now(), xp: 0, wins: 0, settled: 0,
+        division: 1, weeklyXp: 0, monthlyXp: 0, weekKey: null, monthKey: null,
+        weeklySettled: 0, trophies: 0, prizePoints: 0, createdAt: Date.now(), tokenHash: `tb${i}`,
+      });
+    }
+    const d = await store.nextPlacementDivision();
+    expect(d).toBe(2);
+  });
+});
+
+describe('monthly weighting', () => {
+  let store;
+  beforeEach(async () => {
+    store = memoryStore();
+    await reg(store, 0);
+    await store.setDivision('u0', 2); // 2nd division -> 90%
+  });
+  it('weights monthly XP by division at earn time', async () => {
+    const now = Date.now();
+    await store.recordLeagueXp('u0', 10, now, 1);
+    const u = await store.accountById('u0');
+    expect(Number(u.weeklyXp)).toBe(10);
+    expect(Number(u.monthlyXp)).toBeCloseTo(9, 5);
+  });
+});
+
+describe('creditPrizePoints', () => {
+  it('moves prizePoints into wallet balance and resets', async () => {
+    const store = memoryStore();
+    await store.createPlayer({
+      id: 'c1', name: 'C1', nickname: 'c1', nicknameKey: 'c1',
+      payload: JSON.stringify({ wallet: { balance: 50, bets: [] } }),
+      revision: 0, updatedAt: Date.now(), xp: 0, wins: 0, settled: 0,
+      division: 1, weeklyXp: 0, monthlyXp: 0, weekKey: null, monthKey: null,
+      weeklySettled: 0, trophies: 0, prizePoints: 25, createdAt: Date.now(), tokenHash: 'tc1',
+    });
+    await creditAllPrizePoints(store);
+    const u = await store.accountById('c1');
+    expect(Number(u.prizePoints)).toBe(0);
+    const p = JSON.parse(u.payload);
+    expect(p.wallet.balance).toBe(75);
+  });
+});
+
+describe('resetLeagueMigration', () => {
+  it('resets XP and balance once', async () => {
+    const store = memoryStore();
+    await store.createPlayer({
+      id: 'r1', name: 'R1', nickname: 'r1', nicknameKey: 'r1',
+      payload: JSON.stringify({ wallet: { balance: 999, bets: [] } }),
+      revision: 0, updatedAt: Date.now(), xp: 42, wins: 5, settled: 5,
+      division: 2, weeklyXp: 10, monthlyXp: 9, weekKey: 'x', monthKey: 'y',
+      weeklySettled: 1, trophies: 2, prizePoints: 50, createdAt: Date.now(), tokenHash: 'tr1',
+    });
+    const first = await resetLeagueMigration(store);
+    expect(first.reset).toBe(1);
+    const u = await store.accountById('r1');
+    expect(Number(u.xp)).toBe(0);
+    expect(Number(u.weeklyXp)).toBe(0);
+    expect(Number(u.trophies)).toBe(0);
+    const p = JSON.parse(u.payload);
+    expect(p.wallet.balance).toBe(100);
+    const second = await resetLeagueMigration(store);
+    expect(second.skipped).toBe(true);
+  });
+});
+
+describe('finalizeLeagues lock', () => {
+  it('returns locked when lock is held', async () => {
+    const store = memoryStore();
+    await store.setLeagueState('lock:finalize', String(Date.now()));
+    const r = await finalizeLeagues(store, Date.now());
+    expect(r.locked).toBe(true);
+    expect(r.recaps).toEqual([]);
+  });
+  it('releases lock after run', async () => {
+    const store = memoryStore();
+    await finalizeLeagues(store, Date.now());
+    const lock = await store.getLeagueState('lock:finalize');
+    expect(lock).toBe('0');
+  });
+});
+
+describe('finalizeWeek recaps', () => {
+  it('returns recaps for settled players', async () => {
+    const store = memoryStore();
+    for (let i = 0; i < 12; i += 1) await reg(store, i);
+    const past = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 12; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+      await store.recordLeagueXp(`u${i}`, xp, past, 1);
+    }
+    await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
+    const r = await finalizeLeagues(store, Date.now());
+    expect(Array.isArray(r.recaps)).toBe(true);
+    expect(r.recaps.length).toBeGreaterThan(0);
+  });
+});
+
+describe('finalizeMonthIfNeeded', () => {
+  let store;
+  beforeEach(async () => {
+    store = memoryStore();
+    await reg(store, 0);
+    await reg(store, 1);
+    const past = Date.now() - 40 * 24 * 60 * 60 * 1000;
+    await store.recordLeagueXp('u0', 50, past, 1);
+    await store.recordLeagueXp('u1', 10, past, 1);
+    await store.setLeagueState('lastFinalizedMonth', monthKeyOf(past));
+  });
+  it('awards top 3 and resets monthly', async () => {
+    const now = Date.now();
+    const r = await finalizeMonthIfNeeded(store, now);
+    expect(r.finalized).toBe(true);
+    const u0 = await store.accountById('u0');
+    expect(Number(u0.prizePoints)).toBeGreaterThan(0);
+    expect(Number(u0.monthlyXp)).toBe(0);
+  });
+});
+
+describe('computeLeagueWarnings', () => {
+  let store;
+  beforeEach(async () => {
+    store = memoryStore();
+    for (let i = 0; i < 12; i += 1) await reg(store, i);
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 12; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+      await store.recordLeagueXp(`u${i}`, xp, past, 1);
+    }
+  });
+
+  it('warns the top active players (promotion) in divisions above 1', async () => {
+    // move everyone to division 2 so promotion applies
+    for (let i = 0; i < 12; i += 1) await store.setDivision(`u${i}`, 2);
+    const warnings = await computeLeagueWarnings(store, Date.now());
+    const promos = warnings.filter((w) => w.kind === 'promotion');
+    expect(promos.length).toBe(2);
+    for (const w of promos) {
+      expect(w.division).toBe(2);
+    }
+  });
+
+  it('does not warn promotion in division 1', async () => {
+    const warnings = await computeLeagueWarnings(store, Date.now());
+    const promos = warnings.filter((w) => w.kind === 'promotion');
+    expect(promos.length).toBe(0);
+  });
+
+  it('warns bottom 2 active players of relegation when division has >= 10', async () => {
+    const warnings = await computeLeagueWarnings(store, Date.now());
+    const rels = warnings.filter((w) => w.kind === 'relegation');
+    expect(rels.length).toBe(2);
+    // u10, u11 are the zero-xp active players at the bottom
+    const ids = rels.map((w) => w.accountId).sort();
+    expect(ids).toContain('u10');
+    expect(ids).toContain('u11');
+  });
+
+  it('does not warn relegation when division has fewer than 10 players', async () => {
+    const s = memoryStore();
+    for (let i = 0; i < 5; i += 1) await reg(s, i);
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 5; i += 1) await s.recordLeagueXp(`u${i}`, 10, past, 1);
+    const warnings = await computeLeagueWarnings(s, Date.now());
+    expect(warnings.filter((w) => w.kind === 'relegation').length).toBe(0);
+  });
+
+  it('ignores inactive players (frozen) in relegation', async () => {
+    // rebuild a scenario where u10,u11 have 0 settled (inactive) -> not eligible for demotion
+    const s = memoryStore();
+    for (let i = 0; i < 12; i += 1) await reg(s, i);
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 10; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : 50;
+      await s.recordLeagueXp(`u${i}`, xp, past, 1);
+    }
+    // u10,u11 left inactive (no recordLeagueXp)
+    const warnings = await computeLeagueWarnings(s, Date.now());
+    const rels = warnings.filter((w) => w.kind === 'relegation');
+    // only active bottom players warned; inactive frozen ones excluded
+    expect(rels.length).toBeLessThanOrEqual(2);
+    expect(rels.map((w) => w.accountId)).not.toContain('u10');
+    expect(rels.map((w) => w.accountId)).not.toContain('u11');
+  });
+});

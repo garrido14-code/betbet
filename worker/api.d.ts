@@ -15,6 +15,16 @@ export interface SyncAccount {
   xp: number;
   wins: number;
   settled: number;
+  division?: number;
+  weeklyXp?: number;
+  monthlyXp?: number;
+  weekKey?: string | null;
+  monthKey?: string | null;
+  weeklySettled?: number;
+  finalizedWeek?: string | null;
+  finalizedMonth?: string | null;
+  trophies?: number;
+  prizePoints?: number;
 }
 
 /** One message of the room, as every signed-in player may read it. */
@@ -67,6 +77,14 @@ export interface Player {
   xp: number;
   wins: number;
   settled: number;
+  division?: number;
+  weeklyXp?: number;
+  monthlyXp?: number;
+  weekKey?: string | null;
+  monthKey?: string | null;
+  weeklySettled?: number;
+  trophies?: number;
+  prizePoints?: number;
 }
 
 export interface SettledLeg {
@@ -164,6 +182,18 @@ export interface SyncStore {
   deleteAccount(id: string): Promise<void>;
   setLegFingerprint(id: string, fingerprint: string): Promise<void>;
   addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;
+  setDivision(id: string, division: number): Promise<void>;
+  finalizeWeekPlayer(id: string, prizePoints: number, trophies: number, division: number, weekKey: string): Promise<void>;
+  finalizeMonthPlayer(id: string, prizePoints: number, trophies: number, monthKey: string): Promise<void>;
+  recordLeagueXp(id: string, xp: number, now: number, settledInc?: number): Promise<void>;
+  resetWeekly(id: string): Promise<void>;
+  resetMonthly(id: string): Promise<void>;
+  creditPrizePoints(id: string, points: number): Promise<void>;
+  resetLeagueAccount(id: string): Promise<void>;
+  nextPlacementDivision(): Promise<number>;
+  getLeagueState(key: string): Promise<string | null>;
+  setLeagueState(key: string, value: string): Promise<void>;
+  allAccounts(): Promise<SyncAccount[]>;
   /** The legs this push actually added: a row already there keeps its first arrival. */
   syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<IndexedLeg[]>;
   legsOfBet(accountId: string, betId: string): Promise<
@@ -281,7 +311,22 @@ export function handleApi(request: Request, store: SyncStore, options?: ApiOptio
 export function memoryStore(): SyncStore;
 export function d1Store(db: unknown): SyncStore;
 export function wins(market: string, gh: number, ga: number): boolean;
-export function ticketScore(statuses: string[]): { xp: number; wins: number; settled: number };
+export function ticketScore(
+  statuses: string[],
+  stake?: number,
+  odds?: number,
+): { xp: number; wins: number; settled: number };
+export function assignDivisions(store: SyncStore): Promise<{ assigned: number }>;
+export function finalizeWeek(store: SyncStore, weekKey: string): Promise<void>;
+export function finalizeWeekIfNeeded(store: SyncStore, now: number): Promise<{ finalized: boolean; week?: string }>;
+export function finalizeMonth(store: SyncStore, monthKey: string): Promise<void>;
+export function finalizeMonthIfNeeded(store: SyncStore, now: number): Promise<{ finalized: boolean; month?: string }>;
+export function finalizeLeagues(store: SyncStore, now: number): Promise<{ week: unknown; month: unknown }>;
+export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{ accountId: string; kind: 'promotion' | 'relegation'; division: number }[]>;
+export function creditAllPrizePoints(store: SyncStore): Promise<void>;
+export function resetLeagueMigration(store: SyncStore): Promise<{ skipped?: boolean; reset?: number }>;
+export function weekKeyOf(ms: number): string;
+export function monthKeyOf(ms: number): string;
 /** The odds a ticket pays with now: an annulled leg is worth odds 1. */
 export function destinationOdds(
   bet: { odds?: unknown; legs?: Array<{ matchId?: string; odds?: unknown }> } | null,

@@ -416,14 +416,17 @@ describe('XP and ranking', () => {
     store = memoryStore();
   });
 
-  it('pays a closed ticket 10, and 25 more only when every leg won', () => {
-    expect(ticketScore(['won'])).toEqual({ xp: 35, wins: 1, settled: 1 });
-    expect(ticketScore(['won', 'won'])).toEqual({ xp: 35, wins: 1, settled: 1 });
-    expect(ticketScore(['won', 'lost'])).toEqual({ xp: 10, wins: 0, settled: 1 });
+  it('pays a closed ticket stake*odd/10, only when every leg won', () => {
+    // stake 10, odds 2 -> 10*2/10 = 2
+    expect(ticketScore(['won'], 10, 2)).toEqual({ xp: 2, wins: 1, settled: 1 });
+    expect(ticketScore(['won', 'won'], 10, 4)).toEqual({ xp: 4, wins: 1, settled: 1 });
+    expect(ticketScore(['won', 'lost'], 10, 2)).toEqual({ xp: 0, wins: 0, settled: 1 });
     // An annulled leg is worth odds 1: the rest of the multiple still counts.
-    expect(ticketScore(['won', 'void'])).toEqual({ xp: 35, wins: 1, settled: 1 });
-    expect(ticketScore(['lost', 'void'])).toEqual({ xp: 10, wins: 0, settled: 1 });
+    expect(ticketScore(['won', 'void'], 10, 2)).toEqual({ xp: 2, wins: 1, settled: 1 });
+    expect(ticketScore(['lost', 'void'], 10, 2)).toEqual({ xp: 0, wins: 0, settled: 1 });
     expect(ticketScore([])).toEqual({ xp: 0, wins: 0, settled: 0 });
+    // No cap, no rounding: decimals are kept.
+    expect(ticketScore(['won'], 10, 1.5)).toEqual({ xp: 1.5, wins: 1, settled: 1 });
   });
 
   it('ignores the XP a hand-edited bank claims', async () => {

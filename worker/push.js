@@ -559,6 +559,103 @@ export async function notifySettled(store, closed, config, options = {}) {
   return total;
 }
 
+/**
+ * The push message summarising a player's finished week: XP, division change,
+ * prize and rank. One tap opens the ranking.
+ */
+export function messageForWeeklyRecap(recap, now = Date.now()) {
+  const xp = Number(recap?.weeklyXp) || 0;
+  const oldDiv = Number(recap?.oldDivision) || 1;
+  const newDiv = Number(recap?.newDivision) || oldDiv;
+  const prize = Number(recap?.prizePoints) || 0;
+  const rank = recap?.rank;
+  const change =
+    newDiv < oldDiv
+      ? `Subiste para a ${newDiv}ª divisão.`
+      : newDiv > oldDiv
+        ? `Desciste para a ${newDiv}ª divisão.`
+        : `Mantiveste a ${newDiv}ª divisão.`;
+  const parts = [`${xp} XP esta semana.`, change];
+  if (prize > 0) parts.push(`+${prize} pts de prémio.`);
+  if (rank) parts.push(`#${rank} na divisão.`);
+  return {
+    title: 'Resumo da semana',
+    body: `${parts.join(' ')} Toca para ver o ranking.`,
+    url: '/',
+    tag: `betbet-recap-${recap?.accountId ?? ''}`,
+  };
+}
+
+/**
+ * The push message for a mid-week promotion / relegation warning: where the
+ * player stands and what is at stake. One tap opens the ranking.
+ */
+export function messageForLeagueWarning(warning, now = Date.now()) {
+  const division = Number(warning?.division) || 1;
+  if (warning?.kind === 'promotion') {
+    return {
+      title: 'Em zona de promoção',
+      body: `Estás na zona de promoção da ${division}ª divisão. Continua assim! Toca para ver o ranking.`,
+      url: '/',
+      tag: `betbet-promo-${warning?.accountId ?? ''}`,
+    };
+  }
+  return {
+    title: 'Em risco de despromoção',
+    body: `Estás na zona de despromoção da ${division}ª divisão. Joga para te salvares! Toca para ver o ranking.`,
+    url: '/',
+    tag: `betbet-rel-${warning?.accountId ?? ''}`,
+  };
+}
+
+/**
+ * Sends a mid-week promotion / relegation warning to every player in the zone.
+ * Best effort: a phone that cannot be reached never costs the tick.
+ */
+export async function notifyLeagueWarnings(store, warnings, config, options = {}) {
+  if (!config?.publicKey || !config?.privateJwk || !config?.subject) {
+    return { sent: 0, failed: 0, gone: 0 };
+  }
+  if (!Array.isArray(warnings) || warnings.length === 0) return { sent: 0, failed: 0, gone: 0 };
+  const now = Number(options.now) || Date.now();
+  const byAccount = new Map();
+  for (const w of warnings) {
+    if (w?.accountId) byAccount.set(w.accountId, w);
+  }
+  const total = { sent: 0, failed: 0, gone: 0 };
+  for (const [accountId, w] of byAccount) {
+    const result = await deliver(store, accountId, messageForLeagueWarning(w, now), config, options, now);
+    total.sent += result.sent;
+    total.failed += result.failed;
+    total.gone += result.gone;
+  }
+  return total;
+}
+
+/**
+ * Sends the weekly recap to every player who played that week.
+ * Best effort: a phone that cannot be reached never costs a finalization.
+ */
+export async function notifyWeeklyRecap(store, recaps, config, options = {}) {
+  if (!config?.publicKey || !config?.privateJwk || !config?.subject) {
+    return { sent: 0, failed: 0, gone: 0 };
+  }
+  if (!Array.isArray(recaps) || recaps.length === 0) return { sent: 0, failed: 0, gone: 0 };
+  const now = Number(options.now) || Date.now();
+  const byAccount = new Map();
+  for (const recap of recaps) {
+    if (recap?.accountId) byAccount.set(recap.accountId, recap);
+  }
+  const total = { sent: 0, failed: 0, gone: 0 };
+  for (const [accountId, recap] of byAccount) {
+    const result = await deliver(store, accountId, messageForWeeklyRecap(recap, now), config, options, now);
+    total.sent += result.sent;
+    total.failed += result.failed;
+    total.gone += result.gone;
+  }
+  return total;
+}
+
 /** The VAPID material from the environment, or null when it is not configured. */
 export function pushConfigFromEnv(env) {
   const publicKey = typeof env?.VAPID_PUBLIC_KEY === 'string' ? env.VAPID_PUBLIC_KEY.trim() : '';
