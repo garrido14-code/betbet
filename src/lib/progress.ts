@@ -50,12 +50,12 @@ export const MISSIONS: Mission[] = [
 ];
 
 export const ACHIEVEMENTS: Achievement[] = [
-  { id: 'first', label: 'Primeira aposta', hint: 'Confirma o teu primeiro bilhete', reward: 25 },
-  { id: 'multiple', label: 'Combinador', hint: 'Confirma uma múltipla', reward: 25 },
+  { id: 'first', label: 'Primeira aposta', hint: 'Confirma o teu primeiro bilhete', reward: 5 },
+  { id: 'multiple', label: 'Combinador', hint: 'Confirma uma múltipla', reward: 5 },
   { id: 'odd5', label: 'Odd alta', hint: 'Ganha uma aposta com odd 5,00 ou mais', reward: 40 },
-  { id: 'bank150', label: 'Banca a crescer', hint: 'Chega aos 150 pontos', reward: 50 },
-  { id: 'cashout', label: 'Sangue frio', hint: 'Fecha uma aposta antes do fim', reward: 20 },
-  { id: 'streak3', label: 'Em chamada', hint: 'Ganha 3 apostas seguidas', reward: 35 },
+  { id: 'bank150', label: 'Banca a crescer', hint: 'Chega aos 150 pontos', reward: 10 },
+  { id: 'cashout', label: 'Sangue frio', hint: 'Fecha uma aposta antes do fim', reward: 5 },
+  { id: 'streak3', label: 'Em chamada', hint: 'Ganha 3 apostas seguidas', reward: 10 },
 ];
 
 const fresh = (): Progress => ({
