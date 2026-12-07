@@ -1,6 +1,8 @@
 import { buildMarkets, leagueLabel, marketShort, unplayedLabel } from '../lib/espn';
 import { kickoffRelative, timeOfDay } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
+import type { Bet } from '../lib/wallet';
+import { betLine } from '../lib/cardbet';
 import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
 import { Crest, OddButton } from './ui';
 
@@ -13,6 +15,10 @@ interface Props {
   unconfirmed?: boolean;
   /** Set for a few seconds when this match scored since the last update. */
   goal?: string | null;
+  /** The player's own tickets on this match, newest first. */
+  bets?: Bet[];
+  /** Opening one shows its receipt instead of the match sheet. */
+  onOpenBet?: (bet: Bet) => void;
 }
 
 function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
@@ -38,7 +44,7 @@ function TeamRow({ match, side }: { match: Match; side: 'home' | 'away' }) {
   );
 }
 
-export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal }: Props) {
+export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal, bets, onOpenBet }: Props) {
   const mk = buildMarkets(match);
   const live = match.state === 'in';
   const post = match.state === 'post';
@@ -116,6 +122,29 @@ export function MatchCard({ match, isSelected, onPick, onOpen, unconfirmed, goal
                 : 'Sem mercado disponível para este jogo.'}
           </p>
         ))}
+
+      {bets && bets.length > 0 && (
+        <div className="m-mine">
+          {bets.map((bet) => {
+            const line = betLine(bet);
+            return (
+              <button
+                key={bet.id}
+                type="button"
+                className="m-mine__row"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenBet?.(bet);
+                }}
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                <span className="m-mine__label">{line.label}</span>
+                <span className="m-mine__money">{line.money}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </article>
   );
 }

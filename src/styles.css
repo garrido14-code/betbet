@@ -2871,3 +2871,58 @@ textarea.backup-box::placeholder {
   line-height: 1;
   color: #5f6d7a;
 }
+
+/* The player's own ticket at the bottom of a match card; it opens the receipt. */
+.m-mine {
+  display: grid;
+  gap: 5px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.m-mine__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid rgba(201, 251, 75, 0.16);
+  border-radius: 9px;
+  background: rgba(201, 251, 75, 0.05);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-mine__label {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lime);
+}
+
+.m-mine__money {
+  margin-left: auto;
+  color: #cfd9e2;
+}
+
+.stamp.open {
+  color: #b3a8ff;
+  border-color: #b3a8ff;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+
+.stamp.lost {
+  color: #ff8a70;
+  border-color: #ff8a70;
+}
+
+.stamp.cashed {
+  color: var(--muted);
+  border-color: rgba(255, 255, 255, 0.3);
+}

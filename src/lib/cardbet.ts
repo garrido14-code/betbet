@@ -1,0 +1,39 @@
+import { oddText, pts } from './format';
+import type { Bet, BetStatus } from './wallet';
+
+export interface BetLine {
+  /** The ticket's state in the words the account history already uses. */
+  label: string;
+  /** What was staked, with the odd it was taken at. */
+  money: string;
+}
+
+const NAMES: Record<BetStatus, [string, string]> = {
+  pending: ['Aposta em aberto', 'Múltipla em aberto'],
+  won: ['Aposta ganha', 'Múltipla ganha'],
+  lost: ['Aposta perdida', 'Múltipla perdida'],
+  cashed: ['Aposta fechada', 'Múltipla fechada'],
+  void: ['Aposta devolvida', 'Múltipla devolvida'],
+};
+
+/** One line for a match card: what the ticket is, its stake and its odd. */
+export function betLine(bet: Bet): BetLine {
+  const [single, multiple] = NAMES[bet.status];
+  return {
+    label: bet.type === 'multiple' ? multiple : single,
+    money: `${pts(bet.stake)} pts a ${oddText(bet.odds)}`,
+  };
+}
+
+/** The player's tickets per match, in the wallet's order (newest first). */
+export function betsByMatch(bets: Bet[]): Map<string, Bet[]> {
+  const map = new Map<string, Bet[]>();
+  for (const bet of bets) {
+    for (const leg of bet.legs) {
+      const list = map.get(leg.matchId);
+      if (list) list.push(bet);
+      else map.set(leg.matchId, [bet]);
+    }
+  }
+  return map;
+}

@@ -1,17 +1,41 @@
 import { oddText, pts, timeOfDay } from '../lib/format';
-import type { Match } from '../lib/types';
+import type { BetStatus } from '../lib/wallet';
+
+export interface ReceiptItem {
+  label: string;
+  league: string;
+  home: string;
+  away: string;
+  odds: number;
+  stake: number;
+}
 
 export interface ReceiptData {
-  items: Array<{ label: string; match: Match; odds: number; stake: number }>;
+  items: ReceiptItem[];
   total: number;
   potential: number;
   combined?: number;
   /** Accepted through the confirmation step for odds the feed had not confirmed. */
   unconfirmed?: boolean;
+  /** When the ticket was taken; a receipt opened later shows its own moment. */
+  at?: number;
+  /** A ticket read back after placement: its state replaces the "Confirmado" stamp. */
+  status?: BetStatus;
 }
+
+const STAMPS: Record<BetStatus, { text: string; cls: string }> = {
+  pending: { text: 'Em aberto', cls: 'stamp open' },
+  won: { text: 'Ganha', cls: 'stamp won' },
+  lost: { text: 'Perdida', cls: 'stamp lost' },
+  cashed: { text: 'Fechada', cls: 'stamp cashed' },
+  void: { text: 'Devolvida', cls: 'stamp cashed' },
+};
 
 export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () => void }) {
   const multiple = data.combined !== undefined;
+  const at = new Date(data.at ?? Date.now());
+  const stamp = data.status ? STAMPS[data.status] : null;
+  const settled = data.status !== undefined && data.status !== 'pending';
   return (
     <div className="overlay" role="dialog" aria-modal="true">
       <div className="backdrop" onClick={onClose} />
@@ -23,15 +47,17 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
               <div className="kicker">BETBET · RECIBO</div>
               <div style={{ marginTop: 4, fontFamily: 'var(--mono)', fontSize: 10, color: '#8b98a5' }}>
                 {multiple ? 'Múltipla' : `${data.items.length} ${data.items.length === 1 ? 'seleção' : 'seleções'}`} ·{' '}
-                {new Date().toLocaleDateString('pt-PT', {
+                {at.toLocaleDateString('pt-PT', {
                   timeZone: 'Europe/Lisbon',
                   day: '2-digit',
                   month: '2-digit',
                 })}{' '}
-                {timeOfDay(new Date().toISOString())}
+                {timeOfDay(at.toISOString())}
               </div>
             </div>
-            {data.unconfirmed ? (
+            {stamp ? (
+              <span className={stamp.cls}>{stamp.text}</span>
+            ) : data.unconfirmed ? (
               <span className="stamp warn">Odds por confirmar</span>
             ) : (
               <span className="stamp">Confirmado</span>
@@ -43,7 +69,7 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
           {data.items.map((item, i) => (
             <div key={`${item.label}-${i}`} style={{ marginBottom: 10 }}>
               <div className="hist__s" style={{ marginTop: 0 }}>
-                {item.match.leagueAbbr} · {item.match.home.abbr} vs {item.match.away.abbr}
+                {item.league} · {item.home} vs {item.away}
               </div>
               <div className="row" style={{ marginTop: 3 }}>
                 <span style={{ fontSize: 12.5, fontWeight: 600 }}>{item.label}</span>
@@ -72,10 +98,12 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
             <span>Total apostado</span>
             <b>{pts(data.total)} pts</b>
           </div>
-          <div className="summary__row big" style={{ marginTop: 0 }}>
-            <span>Retorno potencial</span>
-            <b>{pts(data.potential)} pts</b>
-          </div>
+          {(!settled || data.potential > 0) && (
+            <div className="summary__row big" style={{ marginTop: 0 }}>
+              <span>{settled ? 'Pago' : 'Retorno potencial'}</span>
+              <b>{pts(data.potential)} pts</b>
+            </div>
+          )}
 
           <div className="barcode" />
         </div>

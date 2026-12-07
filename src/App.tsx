@@ -48,6 +48,7 @@ import {
 import { awaitingTargets, pendingTargets, resolveTargets } from './lib/resolve';
 import { correctionToast, refundToast } from './lib/refund';
 import { observeServerNow } from './lib/clock';
+import { betsByMatch } from './lib/cardbet';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { retireUnlistedBets } from './lib/retire';
 import { flushPush, pushSoon, syncNow } from './lib/sync';
@@ -804,7 +805,14 @@ export default function App() {
         return;
       }
       setReceipt({
-        items: picks.map((p) => ({ label: p.label, match: p.match, odds: p.odds, stake: 0 })),
+        items: picks.map((p) => ({
+          label: p.label,
+          league: p.match.leagueAbbr,
+          home: p.match.home.abbr,
+          away: p.match.away.abbr,
+          odds: p.odds,
+          stake: 0,
+        })),
         total: result.total,
         potential: Math.round(result.total * result.combined),
         combined: result.combined,
@@ -839,7 +847,14 @@ export default function App() {
     }
 
     setReceipt({
-      items: chosen.map((c) => ({ label: c.label, match: c.match, odds: c.odds, stake: c.stake })),
+      items: chosen.map((c) => ({
+        label: c.label,
+        league: c.match.leagueAbbr,
+        home: c.match.home.abbr,
+        away: c.match.away.abbr,
+        odds: c.odds,
+        stake: c.stake,
+      })),
       total: result.total,
       potential: chosen.reduce((sum, c) => sum + c.stake * c.odds, 0),
       unconfirmed,
@@ -1023,6 +1038,26 @@ export default function App() {
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
+  /** Each card reads its own line from the wallet, without scanning it per match. */
+  const mine = useMemo(() => betsByMatch(wallet.bets), [wallet.bets]);
+
+  /** A ticket already on the wallet, read back as the receipt it was issued as. */
+  const receiptOf = (bet: Bet): ReceiptData => ({
+    items: bet.legs.map((leg) => ({
+      label: leg.label,
+      league: leg.league,
+      home: leg.homeName,
+      away: leg.awayName,
+      odds: leg.odds,
+      stake: bet.type === 'single' ? bet.stake : 0,
+    })),
+    total: bet.stake,
+    potential: bet.status === 'pending' ? bet.potential : bet.payout,
+    combined: bet.type === 'multiple' ? bet.odds : undefined,
+    at: bet.placedAt,
+    status: bet.status,
+  });
+
   const renderCard = (match: Match, goal?: string | null) => (
     <MatchCard
       key={match.id}
@@ -1032,6 +1067,8 @@ export default function App() {
       onOpen={openCard}
       unconfirmed={oddsUnconfirmed}
       goal={goal}
+      bets={mine.get(match.id)}
+      onOpenBet={(bet) => setReceipt(receiptOf(bet))}
     />
   );
 
