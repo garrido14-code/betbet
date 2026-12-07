@@ -4,7 +4,7 @@
 
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useAccount } from '../lib/account';
-import { pts } from '../lib/format';
+import { xpFmt } from '../lib/format';
 import { IconRefresh } from './Icons';
 import { PlayerCard } from './PlayerCard';
 import {
@@ -63,7 +63,7 @@ function Row({
         <small>VIT</small>
       </span>
       <span className="rank-xp">
-        <b>{pts(score)}</b>
+        <b>{xpFmt(score)}</b>
         <small>{scoreLabel}</small>
       </span>
     </button>
@@ -153,12 +153,12 @@ export function Ranking() {
             </span>
             {you && (
               <span className="muted" style={{ display: 'block', marginTop: 2 }}>
-                Semana: {pts(weeklyXp)} XP · Mês: {pts(monthlyXp)} XP · Troféus: {trophies}
+                Semana: {xpFmt(weeklyXp)} XP · Mês: {xpFmt(monthlyXp)} XP · Troféus: {trophies}
               </span>
             )}
           </div>
           <span className="rank-me__xp">
-            <b>{pts(xp)}</b>
+            <b>{xpFmt(xp)}</b>
             <small>XP</small>
           </span>
         </div>
@@ -170,7 +170,7 @@ export function Ranking() {
             DIVISÃO <b>{division}</b>
           </span>
           <span>
-            XP TOTAL <b>{pts(xp)}</b>
+            XP TOTAL <b>{xpFmt(xp)}</b>
           </span>
           <span>
             VITÓRIAS <b>{you?.wins ?? 0}</b>

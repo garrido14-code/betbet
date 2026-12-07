@@ -92,6 +92,10 @@ export function pts(n: number): string {
   return new Intl.NumberFormat('pt-PT').format(Math.round(n));
 }
 
+export function xpFmt(n: number): string {
+  return new Intl.NumberFormat('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
+}
+
 export function oddText(v: number | null): string {
   return v === null ? '—' : v.toFixed(2).replace('.', ',');
 }

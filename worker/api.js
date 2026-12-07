@@ -397,7 +397,8 @@ export function ticketScore(statuses, stake = 0, odds = 0) {
   const won = decided.length > 0 && decided.every((status) => status === 'won');
   const s = Number(stake);
   const o = Number(odds);
-  const xp = won && Number.isFinite(s) && s > 0 && Number.isFinite(o) && o > 0 ? (s * o) / 10 : 0;
+  const raw = won && Number.isFinite(s) && s > 0 && Number.isFinite(o) && o > 0 ? (s * o) / 10 : 0;
+  const xp = Math.round(raw * 100) / 100;
   return { xp, wins: won ? 1 : 0, settled: 1 };
 }
 
@@ -1656,7 +1657,7 @@ export function memoryStore() {
       if (!row) return;
       accounts.set(id, {
         ...row,
-        xp: (Number(row.xp) || 0) + xp,
+        xp: Math.round(((Number(row.xp) || 0) + (Number(xp) || 0)) * 100) / 100,
         wins: (Number(row.wins) || 0) + wins,
                 settled: (Number(row.settled) || 0) + settled,
       });
@@ -1675,8 +1676,8 @@ export function memoryStore() {
       if (monthKey !== mk) { monthlyXp = 0; monthKey = mk; }
       const division = Number(row.division) || 1;
       const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
-      weeklyXp += xp;
-      monthlyXp += xp * weight;
+      weeklyXp = Math.round((weeklyXp + (Number(xp) || 0)) * 100) / 100;
+      monthlyXp = Math.round((monthlyXp + (Number(xp) || 0) * weight) * 100) / 100;
       weeklySettled += settledInc;
       accounts.set(id, { ...row, weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled });
     },
@@ -2354,8 +2355,8 @@ export function d1Store(db) {
       if (monthKey !== mk) { monthlyXp = 0; monthKey = mk; }
       const division = Number(row.division) || 1;
       const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
-      weeklyXp += xp;
-      monthlyXp += xp * weight;
+      weeklyXp = Math.round((weeklyXp + (Number(xp) || 0)) * 100) / 100;
+      monthlyXp = Math.round((monthlyXp + (Number(xp) || 0) * weight) * 100) / 100;
       weeklySettled += settledInc;
       await db
         .prepare('UPDATE accounts SET weekly_xp = ?, monthly_xp = ?, week_key = ?, month_key = ?, weekly_settled = ? WHERE id = ?')

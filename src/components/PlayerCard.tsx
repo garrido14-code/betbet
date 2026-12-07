@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { pts } from '../lib/format';
+import { pts, xpFmt } from '../lib/format';
 import { loadPlayer, type PlayerCard as Card, type PublicBet } from '../lib/ranking';
 
 const STATUS: Record<PublicBet['status'], string> = {
@@ -116,7 +116,7 @@ export function PlayerCard({ nickname }: { nickname: string }) {
         <span className={`div-chip div-${card.player.division}`}>Divisão {card.player.division}</span>
       </div>
       <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-        {pts(card.player.xp)} XP · {card.player.wins} vitórias em {card.player.settled} bilhetes · {card.player.trophies} troféus
+        {xpFmt(card.player.xp)} XP · {card.player.wins} vitórias em {card.player.settled} bilhetes · {card.player.trophies} troféus
       </div>
 
       <Line label="APOSTAS EM ABERTO" bets={card.open} empty="Sem apostas em aberto." />

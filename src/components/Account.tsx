@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { oddText, pts, signed, timeOfDay } from '../lib/format';
+import { oddText, pts, signed, timeOfDay, xpFmt } from '../lib/format';
 import { STALE_WARNING } from '../lib/freshness';
 import { useAccount, type SweepHeartbeat } from '../lib/account';
 import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
@@ -191,7 +191,7 @@ export function Account({
             PICO <b>{pts(wallet.peak)}</b>
           </span>
           <span>
-            XP <b>{pts(xp)}</b>
+            XP <b>{xpFmt(xp)}</b>
           </span>
         </div>
       </section>
@@ -487,8 +487,8 @@ export function Account({
           </div>
           <div className="xp-strip">
             <span className={`div-chip div-${division}`}>Divisão {division}</span>
-            <b>{pts(xp)} XP</b>
-            <span> semana {pts(weeklyXp)} · mês {pts(monthlyXp)} · {trophies} troféus · {pts(prizePoints)} pts prémio</span>
+            <b>{xpFmt(xp)} XP</b>
+            <span> semana {xpFmt(weeklyXp)} · mês {xpFmt(monthlyXp)} · {trophies} troféus · {pts(prizePoints)} pts prémio</span>
           </div>
           <button
             type="button"
