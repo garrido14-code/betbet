@@ -1059,6 +1059,9 @@ export async function handleCalibrationReport(request, deps = {}) {
     oldest: edge(samples[0]),
     newest: edge(samples[samples.length - 1]),
     damping: fit ? { k0: fit.k0, m0: fit.m0, w: fit.w } : null,
+    // Mean squared error of that trio over the stored prices: it should fall as
+    // the season accumulates, and a jump means the window stopped fitting.
+    error: fit ? fit.error : null,
     widened: samples.length >= DAMPING_WIDEN_AT,
     now,
   });

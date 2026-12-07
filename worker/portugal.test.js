@@ -637,6 +637,9 @@ describe('a calibração do modelo', () => {
     // O trio é o mesmo que o ajuste tira da linha guardada.
     const chosen = fitDamping(rows.map(sampleFromStored));
     expect(body.damping).toEqual({ k0: chosen.k0, m0: chosen.m0, w: chosen.w });
+    // O erro médio do ajuste, o mesmo que o torno deixa no trio escolhido.
+    expect(body.error).toBe(chosen.error);
+    expect(body.error).toBeGreaterThan(0);
     expect(body.damping.k0).toBeGreaterThanOrEqual(DAMPING_RANGE.k0[0]);
     expect(body.damping.k0).toBeLessThanOrEqual(DAMPING_RANGE.k0[1]);
 
@@ -652,6 +655,7 @@ describe('a calibração do modelo', () => {
       samples: 0,
       at: null,
       damping: null,
+      error: null,
       competitions: {},
       oldest: null,
       newest: null,
