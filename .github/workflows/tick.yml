@@ -79,6 +79,7 @@ jobs:
         run: |
           curl --fail-with-body --silent --show-error \
             --retry 2 --retry-delay 5 --max-time 30 \
+            -H "X-Admin-Token: ${{ secrets.TICK_TOKEN }}" \
             https://betbet-1hilb9.freebuff.site/api/tick
           echo
 
