@@ -113,7 +113,7 @@ describe('admin read-only panel (memory store)', () => {
     expect(fresh.schedulerAgeMs).toBeGreaterThanOrEqual(60_000);
     expect(fresh.schedulerStale).toBe(false);
 
-    await store.markSchedulerPing(now - 10 * 60_000);
+    await store.markSchedulerPing(now - 20 * 60_000);
     const stale = await (await asAdmin(store, '/admin/health')).json();
     expect(stale.schedulerStale).toBe(true);
   });

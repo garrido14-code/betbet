@@ -941,8 +941,8 @@ async function adminLateSettled(request, store, origin, options) {
   return respond(200, { ok: true, ...(await lateSettled(store)) }, origin);
 }
 
-/** How long without a scheduler ping before the admin panel calls it stopped. */
-const SCHEDULER_STALE_MS = 5 * 60 * 1000;
+/** The external cron runs about every ten minutes; a quarter of an hour is a fault. */
+const SCHEDULER_STALE_MS = 15 * 60 * 1000;
 
 /**
  * Sweep on demand. The external scheduler pings the public `/api/tick`; this

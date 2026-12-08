@@ -50,9 +50,9 @@ const REACTIVE_WAIT_MS = 4000;
 /** The reactive sweep looks at a couple of scoreboards, not the whole queue. */
 const REACTIVE_GROUPS = 2;
 /**
- * The external scheduler pings once a minute, so its window is shorter than
- * that: with the app's own 60 s window every other ping would land inside the
- * previous one and do nothing.
+ * The external scheduler pings every few minutes. Its window is shorter than
+ * the app's so a ping after a quiet spell is not skipped just because a
+ * request-triggered sweep ran moments before.
  */
 const SCHEDULER_SWEEP_MS = 50 * 1000;
 const SCHEDULER_GROUPS = 4;
