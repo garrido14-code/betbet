@@ -1062,6 +1062,26 @@ describe('heartbeat freshness', () => {
     expect(await store.lastConfirmed()).toBe(NOW + 60_000);
   });
 
+  it('exposes a public scheduler status for external monitors', async () => {
+    const missing = await send(store, 'GET', '/scheduler/status');
+    expect(missing.status).toBe(503);
+    expect((await missing.json()).stale).toBe(true);
+
+    const fallback = memoryStore();
+    await fallback.markSweep(Date.now(), { ok: true, trigger: 'scheduler', groups: 0, fetched: 0, failed: 0 });
+    expect((await send(fallback, 'GET', '/scheduler/status')).status).toBe(200);
+
+    await store.markSchedulerPing(Date.now());
+    const fresh = await send(store, 'GET', '/scheduler/status');
+    expect(fresh.status).toBe(200);
+    const body = await fresh.json();
+    expect(body.ok).toBe(true);
+    expect(body.stale).toBe(false);
+
+    await store.markSchedulerPing(Date.now() - 20 * 60_000);
+    expect((await send(store, 'GET', '/scheduler/status')).status).toBe(503);
+  });
+
   it('gives the heartbeat the feed clock and the sweep counts separately', async () => {
     const twoBets = [
       pendingBet([leg({ matchId: '401' })]),

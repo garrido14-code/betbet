@@ -945,6 +945,42 @@ async function adminLateSettled(request, store, origin, options) {
 const SCHEDULER_STALE_MS = 15 * 60 * 1000;
 
 /**
+ * The scheduler's last signal, shared by the admin panel and the public
+ * watchdog. A scheduler-triggered sweep is the fallback for deployments that
+ * predate the dedicated ping row.
+ */
+async function schedulerState(store, now = Date.now()) {
+  const [sweep, schedulerPing] = await Promise.all([
+    store.lastSweep().catch(() => null),
+    store.lastSchedulerPing ? store.lastSchedulerPing().catch(() => null) : null,
+  ]);
+  const schedulerAt = schedulerPing ?? (sweep?.detail?.trigger === 'scheduler' ? sweep.at : null);
+  return {
+    lastSweepAt: sweep?.at ?? null,
+    lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
+    lastSchedulerAt: schedulerAt,
+    schedulerAgeMs: schedulerAt == null ? null : Math.max(0, now - schedulerAt),
+    schedulerStale: schedulerAt == null || now - schedulerAt > SCHEDULER_STALE_MS,
+  };
+}
+
+/** Public watchdog: 503 while the external scheduler has not pinged recently. */
+async function schedulerStatus(store, origin) {
+  const state = await schedulerState(store);
+  return respond(
+    state.schedulerStale ? 503 : 200,
+    {
+      ok: !state.schedulerStale,
+      stale: state.schedulerStale,
+      lastSchedulerAt: state.lastSchedulerAt,
+      schedulerAgeMs: state.schedulerAgeMs,
+      now: Date.now(),
+    },
+    origin,
+  );
+}
+
+/**
  * Sweep on demand. The external scheduler pings the public `/api/tick`; this
  * route is for a human or a checker holding the admin token. Safe to call as
  * often as wanted: every leg write is a compare-and-set on `pending`.
@@ -1764,6 +1800,7 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'DELETE' && path === '/push') return pushUnsubscribe(request, store, origin);
   if ((method === 'POST' || method === 'GET') && path === '/settle') return adminSettle(request, store, origin, options);
   if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
+  if (method === 'GET' && path === '/scheduler/status') return schedulerStatus(store, origin);
   if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
   if (method === 'GET' && path === '/tick') return tick(store, origin, options);
   if (method === 'POST' && path === '/admin/assign-divisions') {
@@ -1796,27 +1833,18 @@ export async function handleApi(request, store, options = {}) {
   }
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-    const [health, sweep, schedulerPing, lastWeek, lastMonth] = await Promise.all([
+    const [health, scheduler, lastWeek, lastMonth] = await Promise.all([
       store.adminHealth(),
-      store.lastSweep().catch(() => null),
-      store.lastSchedulerPing ? store.lastSchedulerPing().catch(() => null) : null,
+      schedulerState(store),
       store.getLeagueState('lastFinalizedWeek').catch(() => null),
       store.getLeagueState('lastFinalizedMonth').catch(() => null),
     ]);
-    const now = Date.now();
-    // A scheduler-triggered sweep is the fallback for deployments that predate
-    // the dedicated ping row.
-    const schedulerAt = schedulerPing ?? (sweep?.detail?.trigger === 'scheduler' ? sweep.at : null);
     return respond(
       200,
       {
         ok: true,
         ...health,
-        lastSweepAt: sweep?.at ?? null,
-        lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
-        lastSchedulerAt: schedulerAt,
-        schedulerAgeMs: schedulerAt == null ? null : Math.max(0, now - schedulerAt),
-        schedulerStale: schedulerAt == null || now - schedulerAt > SCHEDULER_STALE_MS,
+        ...scheduler,
         lastFinalizedWeek: lastWeek,
         lastFinalizedMonth: lastMonth,
       },
