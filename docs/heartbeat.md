@@ -136,8 +136,19 @@ público chega — qualquer serviço que faça `GET` a uma URL de 5 em 5 minutos
 por exemplo o cron-job.org (gratuito, mínimo de 1 minuto):
 
 - **URL**: `https://betbet-1hilb9.freebuff.site/api/tick?source=cron`
-- **Método**: `GET`, sem cabeçalhos nem corpo (a rota é pública e idempotente)
+- **Método**: `GET`, sem cabeçalhos nem corpo (esta rota é pública e
+  idempotente — o cron externo só avança `lastCronAt`, que nunca limpa o
+  `stale` do GitHub)
 - **Intervalo**: 5 minutos
+
+O caminho sem `?source=cron` (o agendamento do GitHub: `tick.yml`, o seu
+backup e um dispatch manual) **deixou de ser público**: exige o cabeçalho
+`X-Admin-Token` (ou `Authorization: Bearer …`) com o mesmo valor do segredo
+`ADMIN_TOKEN` do Worker. Sem ele responde `401` e não mexe no ping primário,
+para que ninguém que leia o repositório público consiga cegar o watchdog nem
+queimar quota com pedidos anónimos. Os dois workflows enviam-no via
+`secrets.TICK_TOKEN`. O segredo `ADMIN_TOKEN` continua a ser usado pelo painel
+`/admin` e pelas rotas administrativas.
 
 O `?source=cron` não é decorativo: o ping fica gravado numa linha própria
 (`scheduler-cron`) e `/api/scheduler/status` distingue os dois sinais:

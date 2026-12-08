@@ -1095,6 +1095,12 @@ describe('heartbeat freshness', () => {
     expect(viaCron.status).toBe(200);
     expect((await viaCron.json()).source).toBe('cron');
 
+    // B: the primary (GitHub) ping is privileged. An unauthenticated call
+    // must not be able to move it and blind the watchdog.
+    const options = { tickToken: 'segredo', tick: tickOption };
+    const unauth = await send(cronStore, 'GET', '/tick', { options: { tick: tickOption } });
+    expect(unauth.status).toBe(401);
+
     // A cron that keeps sweeping must not clear the watchdog: the GitHub
     // schedule is what it measures.
     const cronOnly = await send(cronStore, 'GET', '/scheduler/status');
@@ -1105,7 +1111,7 @@ describe('heartbeat freshness', () => {
     expect(cronOnlyBody.cronStale).toBe(false);
     expect(cronOnlyBody.lastCronAt).toBeGreaterThan(0);
 
-    const viaGithub = await send(cronStore, 'GET', '/tick', { options: { tick: tickOption } });
+    const viaGithub = await send(cronStore, 'GET', '/tick', { token: 'segredo', options });
     expect((await viaGithub.json()).source).toBe('primary');
     expect(asked).toEqual(['cron', 'primary']);
 

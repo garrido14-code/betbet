@@ -1847,8 +1847,21 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'GET' && path === '/tick') {
     // `?source=cron` marks the ping as the external cron's, so the watchdog
     // still notices a GitHub schedule that stopped. Anything else is GitHub:
-    // tick.yml, its backup, or a manual dispatch.
+    // tick.yml, its backup, or a manual dispatch — and those are the only
+    // callers allowed to move the primary ping. The cron path stays public so
+    // an external scheduler (cron-job.org) can keep sweeping without a secret;
+    // it only advances `lastCronAt`, which never clears `schedulerStale`.
     const source = new URL(request.url).searchParams.get('source') === 'cron' ? 'cron' : 'primary';
+    if (source === 'primary') {
+      // Dedicated secret for the scheduler ping; falls back to ADMIN_TOKEN so a
+      // deployment that has not been rotated yet keeps working.
+      const expected = (typeof options.tickToken === 'string' && options.tickToken.trim().length > 0)
+        ? options.tickToken
+        : (typeof options.adminToken === 'string' ? options.adminToken : '');
+      if (!adminHeaderAuthorised(request, { adminToken: expected })) {
+        return respond(401, { error: 'Sem autorização' }, origin);
+      }
+    }
     return tick(store, origin, options, source);
   }
   if (method === 'POST' && path === '/admin/assign-divisions') {
