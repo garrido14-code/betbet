@@ -1,0 +1,33 @@
+name: Scheduler watchdog
+
+# This is the active alert: a failed run notifies the repository's Actions
+# watchers. It does not depend on the admin panel or on app traffic.
+# Enable GitHub Actions notifications (Settings -> Notifications -> Actions)
+# to receive the failure email.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduler-watchdog
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the scheduler status
+        run: |
+          set -euo pipefail
+          body=$(mktemp)
+          code=$(curl -sS --max-time 15 -o "$body" -w '%{http_code}' https://betbet-1hilb9.freebuff.site/api/scheduler/status)
+          cat "$body"
+          echo
+          echo "HTTP $code"
+          test "$code" = "200"
