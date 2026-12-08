@@ -538,9 +538,11 @@
         const target = a.targetNickname
           ? a.targetNickname + (a.targetId ? ' · ' + a.targetId : '')
           : a.targetId || '—';
+        // A delete-player row points at an account that no longer exists.
+        const targetIsOpenable = Boolean(a.targetId) && a.action !== 'delete-player';
         el('action-detail').replaceChildren(
           field('Data', when(a.at)),
-          field('Alvo', a.targetId ? playerLink(a.targetId, target) : target),
+          field('Alvo', targetIsOpenable ? playerLink(a.targetId, target) : target),
           field('Estado', a.ok ? 'OK' : 'Falhou'),
         );
         el('action-detail-json').textContent = prettyDetail(a.detail);
