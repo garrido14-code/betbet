@@ -1082,6 +1082,37 @@ describe('heartbeat freshness', () => {
     expect((await send(store, 'GET', '/scheduler/status')).status).toBe(503);
   });
 
+  it('fails the scheduler status when the last sweep failed', async () => {
+    await store.markSchedulerPing(Date.now());
+    await store.markSweep(Date.now(), { ok: false, trigger: 'scheduler', error: 'ESPN em baixo' });
+
+    const failed = await send(store, 'GET', '/scheduler/status');
+    expect(failed.status).toBe(503);
+    const body = await failed.json();
+    expect(body.ok).toBe(false);
+    expect(body.stale).toBe(false);
+    expect(body.sweepFailed).toBe(true);
+    expect(body.lastSweepOk).toBe(false);
+    expect(body.lastSweepError).toBe('ESPN em baixo');
+
+    await store.markSweep(Date.now(), { ok: true, trigger: 'scheduler', groups: 0, fetched: 0, failed: 0 });
+    expect((await send(store, 'GET', '/scheduler/status')).status).toBe(200);
+  });
+
+  it('fails the scheduler status when a sweep never finished', async () => {
+    const now = Date.now();
+    await store.markSchedulerPing(now);
+    await store.markSweep(now - 20 * 60_000, { ok: true, trigger: 'scheduler', running: true });
+
+    const stuck = await send(store, 'GET', '/scheduler/status');
+    expect(stuck.status).toBe(503);
+    const body = await stuck.json();
+    expect(body.ok).toBe(false);
+    expect(body.stale).toBe(false);
+    expect(body.sweepFailed).toBe(true);
+    expect(body.lastSweepStuck).toBe(true);
+  });
+
   it('gives the heartbeat the feed clock and the sweep counts separately', async () => {
     const twoBets = [
       pendingBet([leg({ matchId: '401' })]),

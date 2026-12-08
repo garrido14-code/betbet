@@ -1,0 +1,111 @@
+name: Tick
+
+# The Sites manifest cannot attach a Cron Trigger to this Worker (it rejects
+# `triggers`), so this workflow is the scheduler: it pings /api/tick and is also
+# the alarm. A run fails when the feed has not confirmed results for more than
+# 20 minutes, so a silent stop reaches the inbox without anyone opening the app.
+# It then sweeps anyway, so a late run heals.
+#
+# The workflow can only warn about the feed while GitHub keeps running it, so it
+# also talks to an external dead-man's switch (healthchecks.io): a "start" ping
+# when the run begins and a success or /fail ping when it ends. If the schedule
+# stops, or a run hangs, no ping arrives and the monitor raises the alarm.
+# Set the repository secret HEARTBEAT_PING_URL to the check's ping URL; the steps
+# below skip themselves while it is empty.
+on:
+  schedule:
+    # Best effort: GitHub queues these and can start them several minutes late.
+    # Off the :00/:05 grid on purpose: round minutes are the busiest slots and
+    # are the ones GitHub delays or drops first.
+    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # Opens the run on the monitor, so a run that hangs is visible too.
+      - name: Announce the run to the dead-man's switch
+        env:
+          PING_URL: ${{ secrets.HEARTBEAT_PING_URL }}
+        run: |
+          if [ -z "$PING_URL" ]; then
+            echo "HEARTBEAT_PING_URL is not set; skipping the heartbeat."
+            exit 0
+          fi
+          curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
+            "${PING_URL%/}/start" || echo "::warning::start ping failed"
+
+      - name: Fail when the feed has not confirmed results
+        run: |
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 \
+            https://betbet-1hilb9.freebuff.site/api/heartbeat -o /tmp/heartbeat.json
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open('/tmp/heartbeat.json') as handle:
+              beat = json.load(handle)
+
+          # The server's own clock, so a runner's drift cannot age the answer.
+          now = beat.get('now')
+          at = beat.get('lastConfirmedAt') or beat.get('lastSweepAt')
+          if not at:
+              print('::error::sem confirmacao nem varredura registada')
+              sys.exit(1)
+
+          age = max(0.0, (now - at) / 1000) if now else 0.0
+          print(f'ultima confirmacao ha {age / 60:.1f} min')
+          if age > 20 * 60:
+              print(f'::error::feed sem confirmacao ha {age / 60:.0f} min')
+              sys.exit(1)
+          PY
+
+      # Always sweeps, even when the check above failed: a late run heals the feed.
+      - name: Sweep settlements
+        if: always()
+        run: |
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 \
+            https://betbet-1hilb9.freebuff.site/api/tick
+          echo
+
+      # A sweep that ran but failed would otherwise look healthy: /api/tick
+      # answers 200 even when the sweep itself failed. The public status turns
+      # that into a 503, so this step fails the run and the dead-man's switch
+      # receives /fail instead of a success ping.
+      - name: Fail when the last sweep failed or the scheduler is stale
+        if: always()
+        run: |
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 \
+            https://betbet-1hilb9.freebuff.site/api/scheduler/status
+          echo
+
+      # Closes the run on the monitor. A ping failure must not turn the tick red,
+      # so it only warns: the monitor has its own grace time to notice silence.
+      - name: Report the run to the dead-man's switch
+        if: always()
+        env:
+          PING_URL: ${{ secrets.HEARTBEAT_PING_URL }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$PING_URL" ]; then
+            echo "HEARTBEAT_PING_URL is not set; skipping the heartbeat."
+            exit 0
+          fi
+          if [ "$JOB_STATUS" = "success" ]; then
+            curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
+              "${PING_URL%/}" || echo "::warning::success ping failed"
+          else
+            curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
+              "${PING_URL%/}/fail" || echo "::warning::failure ping failed"
+          fi

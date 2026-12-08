@@ -945,9 +945,13 @@ async function adminLateSettled(request, store, origin, options) {
 const SCHEDULER_STALE_MS = 15 * 60 * 1000;
 
 /**
- * The scheduler's last signal, shared by the admin panel and the public
- * watchdog. A scheduler-triggered sweep is the fallback for deployments that
- * predate the dedicated ping row.
+ * The scheduler's last signal and the last sweep's outcome, shared by the admin
+ * panel and the public watchdog. A scheduler-triggered sweep is the fallback for
+ * deployments that predate the dedicated ping row.
+ *
+ * A sweep that starts writes `running: true` before it fetches anything. If the
+ * Worker dies mid-sweep that row never becomes `ok: false`, so a run still
+ * marked as running after the scheduler window counts as a failed sweep too.
  */
 async function schedulerState(store, now = Date.now()) {
   const [sweep, schedulerPing] = await Promise.all([
@@ -955,23 +959,44 @@ async function schedulerState(store, now = Date.now()) {
     store.lastSchedulerPing ? store.lastSchedulerPing().catch(() => null) : null,
   ]);
   const schedulerAt = schedulerPing ?? (sweep?.detail?.trigger === 'scheduler' ? sweep.at : null);
+  const detail = sweep?.detail && typeof sweep.detail === 'object' ? sweep.detail : null;
+  const lastSweepRunning = detail?.running === true;
+  const lastSweepStuck =
+    lastSweepRunning && sweep != null && now - sweep.at > SCHEDULER_STALE_MS;
+  const lastSweepOk = lastSweepStuck ? false : detail ? detail.ok !== false : null;
   return {
     lastSweepAt: sweep?.at ?? null,
     lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
+    lastSweepOk,
+    lastSweepError: typeof detail?.error === 'string' ? detail.error : null,
+    lastSweepRunning,
+    lastSweepStuck,
+    sweepFailed: lastSweepOk === false,
     lastSchedulerAt: schedulerAt,
     schedulerAgeMs: schedulerAt == null ? null : Math.max(0, now - schedulerAt),
     schedulerStale: schedulerAt == null || now - schedulerAt > SCHEDULER_STALE_MS,
   };
 }
 
-/** Public watchdog: 503 while the external scheduler has not pinged recently. */
+/**
+ * Public watchdog: 503 while the external scheduler has not pinged recently,
+ * or while its last sweep failed. The second condition is what makes a sweep
+ * that runs but cannot reach the feed alert the dead-man's switch.
+ */
 async function schedulerStatus(store, origin) {
   const state = await schedulerState(store);
+  const healthy = !state.schedulerStale && !state.sweepFailed;
   return respond(
-    state.schedulerStale ? 503 : 200,
+    healthy ? 200 : 503,
     {
-      ok: !state.schedulerStale,
+      ok: healthy,
       stale: state.schedulerStale,
+      sweepFailed: state.sweepFailed,
+      lastSweepAt: state.lastSweepAt,
+      lastSweepAgeMs: state.lastSweepAgeMs,
+      lastSweepOk: state.lastSweepOk,
+      lastSweepError: state.lastSweepError,
+      lastSweepStuck: state.lastSweepStuck,
       lastSchedulerAt: state.lastSchedulerAt,
       schedulerAgeMs: state.schedulerAgeMs,
       now: Date.now(),
