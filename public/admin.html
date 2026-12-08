@@ -285,12 +285,14 @@
 
     <script>
       const TOKEN_KEY = 'betbet_admin_token';
+      const HEALTH_REFRESH_MS = 60 * 1000;
       const state = {
         token: '', page: 1, q: '', total: 0, size: 25, player: null,
         actionPage: 1, actionSize: 25, actionTotal: 0,
         actionTarget: '', actionFilter: '', actionState: '',
       };
       let noteTimer = null;
+      let healthTimer = null;
       let pendingConfirm = null;
 
       const el = (id) => document.getElementById(id);
@@ -364,6 +366,10 @@
       }
 
       function logout() {
+        if (healthTimer) {
+          window.clearInterval(healthTimer);
+          healthTimer = null;
+        }
         state.token = '';
         state.player = null;
         sessionStorage.removeItem(TOKEN_KEY);
@@ -666,6 +672,12 @@
         el('gate').classList.add('hidden');
         el('panel').classList.remove('hidden');
         void refreshAll();
+        if (healthTimer) window.clearInterval(healthTimer);
+        healthTimer = window.setInterval(() => {
+          void loadHealth().catch((error) => {
+            if (error.message !== 'Token inválido ou expirado') showError(error.message);
+          });
+        }, HEALTH_REFRESH_MS);
       }
 
       el('gate-form').addEventListener('submit', async (event) => {
