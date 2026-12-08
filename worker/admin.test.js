@@ -44,6 +44,10 @@ function asAdmin(store, path, options = ADMIN) {
   return send(store, 'GET', path, { token: SECRET, options });
 }
 
+async function recentActions(store, limit = 10) {
+  return (await store.adminListActions({ limit, offset: 0 })).rows;
+}
+
 describe('admin read-only panel (memory store)', () => {
   let store;
 
@@ -172,7 +176,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
 
     const detail = await (await asAdmin(store, `/admin/player?id=${ana.accountId}`)).json();
     expect(detail.player.balance).toBe(42);
-    expect(await store.adminAudit(10)).toEqual([]);
+    expect(await recentActions(store)).toEqual([]);
   });
 
   it('resets the bank and the peak separately, recording each action', async () => {
@@ -192,7 +196,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect(detail.player.balance).toBe(100);
     expect(detail.player.peak).toBe(100);
 
-    const audit = await store.adminAudit(10);
+    const audit = await recentActions(store);
     expect(audit.map((row) => row.action)).toEqual(['reset-peak', 'reset-bank']);
     expect(audit.every((row) => row.targetNickname === 'ana' && row.ok === true)).toBe(true);
     expect(JSON.stringify(audit)).not.toContain('1234');
@@ -204,7 +208,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect(ok.status).toBe(200);
     expect(await store.playerByNickname('lixo')).toBeNull();
 
-    const audit = await store.adminAudit(10);
+    const audit = await recentActions(store);
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ action: 'delete-player', targetNickname: 'lixo', ok: true });
   });
@@ -235,7 +239,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).assigned).toBe(11);
     expect(Number((await store.accountById('p10')).division)).toBe(2);
-    expect((await store.adminAudit(10))[0]).toMatchObject({ action: 'assign-divisions', ok: true });
+    expect((await recentActions(store))[0]).toMatchObject({ action: 'assign-divisions', ok: true });
   });
 
   it('resets the league and writes one audit row', async () => {
@@ -268,7 +272,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect(Number(row.xp)).toBe(0);
     expect(JSON.parse(row.payload).wallet.balance).toBe(100);
     expect(await store.getLeagueState('resetV2Done')).toBe('1');
-    expect((await store.adminAudit(10))[0]).toMatchObject({ action: 'reset-league', ok: true });
+    expect((await recentActions(store))[0]).toMatchObject({ action: 'reset-league', ok: true });
   });
 
   it('orders reset divisions by code unit to match D1 collation', async () => {
@@ -309,7 +313,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).week.finalized).toBe(true);
 
-    const entry = (await store.adminAudit(10)).find((row) => row.action === 'finalize-league');
+    const entry = (await recentActions(store)).find((row) => row.action === 'finalize-league');
     expect(entry).toBeTruthy();
     expect(JSON.parse(entry.detail).weeks).toContain(week);
   });
@@ -340,7 +344,7 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     ).rejects.toThrow('month unavailable');
 
     expect(await original('lock:finalize')).toBe('0');
-    const entry = (await store.adminAudit(10)).find((row) => row.action === 'finalize-league');
+    const entry = (await recentActions(store)).find((row) => row.action === 'finalize-league');
     expect(entry).toBeTruthy();
     const detail = JSON.parse(entry.detail);
     expect(detail.weeks).toContain(week);
@@ -540,11 +544,11 @@ describe('admin read-only panel (D1 store)', () => {
 
     expect(await store.adminDeleteAccount('ana', audit)).toBe(true);
     expect(await store.accountById('ana')).toBeNull();
-    expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['delete-player']);
+    expect((await recentActions(store)).map((row) => row.action)).toEqual(['delete-player']);
 
     // The account is already gone: nothing is deleted and no new row lands.
     expect(await store.adminDeleteAccount('ana', { ...audit, id: 'd2' })).toBe(false);
-    expect(await store.adminAudit(10)).toHaveLength(1);
+    expect(await recentActions(store)).toHaveLength(1);
   });
 
   it('rewrites the wallet and audits only when the revision matches', async () => {
@@ -565,11 +569,11 @@ describe('admin read-only panel (D1 store)', () => {
     const after = await store.accountById('ana');
     expect(after.revision).toBe(before.revision + 1);
     expect(JSON.parse(after.payload).wallet.balance).toBe(100);
-    expect(await store.adminAudit(10)).toHaveLength(1);
+    expect(await recentActions(store)).toHaveLength(1);
 
     // A stale revision changes nothing and writes no audit row.
     expect(await store.adminResetWallet('ana', payload, before.revision, 1000, { ...audit, id: 'r2' })).toBe(false);
-    expect(await store.adminAudit(10)).toHaveLength(1);
+    expect(await recentActions(store)).toHaveLength(1);
   });
 
   it('applies every division and the audit row in one batch', async () => {
@@ -596,7 +600,7 @@ describe('admin read-only panel (D1 store)', () => {
     ).toBe(2);
     expect(Number((await store.accountById('a')).division)).toBe(2);
     expect(Number((await store.accountById('b')).division)).toBe(3);
-    expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['assign-divisions']);
+    expect((await recentActions(store)).map((row) => row.action)).toEqual(['assign-divisions']);
   });
 
   it('resets the accounts, markers and audit row in one batch', async () => {
@@ -628,7 +632,40 @@ describe('admin read-only panel (D1 store)', () => {
     expect(JSON.parse(row.payload).wallet.balance).toBe(100);
     expect(await store.getLeagueState('resetV2Done')).toBe('1');
     expect(await store.getLeagueState('divisionsAssignedV1')).toBe('1');
-    expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['reset-league']);
+    expect((await recentActions(store)).map((row) => row.action)).toEqual(['reset-league']);
+  });
+
+  it('releases the lock and audits the week when the month step fails', async () => {
+    const past = Date.now() - 8 * 86400000;
+    const week = weekKeyOf(past);
+    await store.createPlayer(
+      player('f1', { weeklyXp: 10, weeklySettled: 1, weekKey: week, division: 1 }),
+    );
+    await store.setLeagueState('lastFinalizedWeek', week);
+
+    const original = store.getLeagueState.bind(store);
+    store.getLeagueState = async (key) => {
+      if (key === 'lastFinalizedMonth') throw new Error('month unavailable');
+      return original(key);
+    };
+
+    await expect(
+      handleApi(
+        new Request('https://betbet.test/api/admin/finalize', {
+          method: 'POST',
+          headers: { 'x-admin-token': SECRET },
+        }),
+        store,
+        ADMIN,
+      ),
+    ).rejects.toThrow('month unavailable');
+
+    expect(await original('lock:finalize')).toBe('0');
+    const entry = (await recentActions(store)).find((row) => row.action === 'finalize-league');
+    expect(entry).toBeTruthy();
+    const detail = JSON.parse(entry.detail);
+    expect(detail.weeks).toContain(week);
+    expect(detail.months).toEqual([]);
   });
 
   it('lists audit actions with pagination and reads one by id', async () => {
@@ -676,7 +713,7 @@ describe('admin read-only panel (D1 store)', () => {
       ok: false,
     });
 
-    const rows = await store.adminAudit(10);
+    const rows = await recentActions(store);
     expect(rows.map((row) => [row.action, row.targetNickname, Number(row.ok)])).toEqual([
       ['delete-player', 'bruno', 0],
       ['reset-bank', 'ana', 1],

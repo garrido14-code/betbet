@@ -999,8 +999,16 @@ function adminPlayerRow(row) {
   };
 }
 
+function pageQuery(url) {
+  const pageParam = Number(url.searchParams.get('page'));
+  const sizeParam = Number(url.searchParams.get('size'));
+  const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.floor(pageParam) : 1;
+  const size = Number.isFinite(sizeParam) && sizeParam >= 1 ? Math.min(50, Math.floor(sizeParam)) : 25;
+  return { page, size };
+}
+
 /** Public admin view of one audit entry; `detail` is only included on request. */
-function adminActionRow(row, { detail = false } = {}) {
+function adminActionRow(row, withDetail = false) {
   return {
     id: row.id,
     at: Number(row.at) || 0,
@@ -1008,7 +1016,7 @@ function adminActionRow(row, { detail = false } = {}) {
     targetId: row.targetId ?? null,
     targetNickname: row.targetNickname ?? null,
     ok: Boolean(Number(row.ok ?? 1)),
-    ...(detail ? { detail: row.detail ?? null } : {}),
+    ...(withDetail ? { detail: row.detail ?? null } : {}),
   };
 }
 
@@ -1819,10 +1827,7 @@ export async function handleApi(request, store, options = {}) {
     if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const url = new URL(request.url);
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 40);
-    const pageParam = Number(url.searchParams.get('page'));
-    const sizeParam = Number(url.searchParams.get('size'));
-    const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.floor(pageParam) : 1;
-    const size = Number.isFinite(sizeParam) && sizeParam >= 1 ? Math.min(50, Math.floor(sizeParam)) : 25;
+    const { page, size } = pageQuery(url);
     const { total, rows } = await store.adminListPlayers({ q, limit: size, offset: (page - 1) * size });
     return respond(200, { ok: true, total, page, size, players: rows.map(adminPlayerRow) }, origin);
   }
@@ -1849,11 +1854,7 @@ export async function handleApi(request, store, options = {}) {
   }
   if (method === 'GET' && path === '/admin/actions') {
     if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-    const url = new URL(request.url);
-    const pageParam = Number(url.searchParams.get('page'));
-    const sizeParam = Number(url.searchParams.get('size'));
-    const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.floor(pageParam) : 1;
-    const size = Number.isFinite(sizeParam) && sizeParam >= 1 ? Math.min(50, Math.floor(sizeParam)) : 25;
+    const { page, size } = pageQuery(new URL(request.url));
     const { total, rows } = await store.adminListActions({ limit: size, offset: (page - 1) * size });
     return respond(
       200,
@@ -1867,7 +1868,7 @@ export async function handleApi(request, store, options = {}) {
     if (!id) return respond(400, { error: 'Falta o id' }, origin);
     const row = await store.adminActionById(id);
     if (!row) return respond(404, { error: 'Ação não encontrada' }, origin);
-    return respond(200, { ok: true, action: adminActionRow(row, { detail: true }) }, origin);
+    return respond(200, { ok: true, action: adminActionRow(row, true) }, origin);
   }
   if (method === 'POST' && path === '/admin/reset-league') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
@@ -1903,6 +1904,11 @@ export function memoryStore() {
     const chat = new Map();
     const leagueState = new Map();
     const adminActions = [];
+    const orderedAdminActions = () =>
+      adminActions
+        .map((row, index) => ({ row, index }))
+        .sort((a, b) => b.row.at - a.row.at || b.index - a.index)
+        .map((entry) => entry.row);
     let sweepState = null;
   let confirmedAt = null;
   const forgetAccount = (id) => {
@@ -2129,18 +2135,8 @@ export function memoryStore() {
     async adminRecordAction(row) {
       adminActions.push({ ...row });
     },
-    async adminAudit(limit) {
-      return adminActions
-        .map((row, index) => ({ row, index }))
-        .sort((a, b) => b.row.at - a.row.at || b.index - a.index)
-        .slice(0, limit)
-        .map((entry) => entry.row);
-    },
     async adminListActions({ limit, offset }) {
-      const ordered = adminActions
-        .map((row, index) => ({ row, index }))
-        .sort((a, b) => b.row.at - a.row.at || b.index - a.index)
-        .map((entry) => entry.row);
+      const ordered = orderedAdminActions();
       return { total: ordered.length, rows: ordered.slice(offset, offset + limit) };
     },
     async adminActionById(id) {
@@ -2581,6 +2577,9 @@ const QUEUE_COLUMNS = ['attempts INTEGER NOT NULL DEFAULT 0'];
 const PLAYER_COLUMNS =
   'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth';
 
+const ADMIN_ACTION_COLUMNS =
+  'id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok';
+
 /** D1 store used by the deployed Worker; the schema is created on first use. */
 export function d1Store(db) {
   let ready = null;
@@ -2951,25 +2950,11 @@ export function d1Store(db) {
         )
         .run();
     },
-    async adminAudit(limit) {
-      await ensure();
-      const rows = await db
-        .prepare(
-          `SELECT id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok
-           FROM admin_actions ORDER BY at DESC, rowid DESC LIMIT ?`,
-        )
-        .bind(limit)
-        .all();
-      return rows?.results ?? [];
-    },
     async adminListActions({ limit, offset }) {
       await ensure();
       const totalRow = await db.prepare('SELECT COUNT(*) AS n FROM admin_actions').first();
       const rows = await db
-        .prepare(
-          `SELECT id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok
-           FROM admin_actions ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`,
-        )
+        .prepare(`SELECT ${ADMIN_ACTION_COLUMNS} FROM admin_actions ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`)
         .bind(limit, offset)
         .all();
       return { total: Number(totalRow?.n) || 0, rows: rows?.results ?? [] };
@@ -2977,10 +2962,7 @@ export function d1Store(db) {
     async adminActionById(id) {
       await ensure();
       const row = await db
-        .prepare(
-          `SELECT id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok
-           FROM admin_actions WHERE id = ?`,
-        )
+        .prepare(`SELECT ${ADMIN_ACTION_COLUMNS} FROM admin_actions WHERE id = ?`)
         .bind(id)
         .first();
       return row ?? null;

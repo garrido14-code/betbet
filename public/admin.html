@@ -256,7 +256,7 @@
       const TOKEN_KEY = 'betbet_admin_token';
       const state = {
         token: '', page: 1, q: '', total: 0, size: 25, player: null,
-        actionPage: 1, actionSize: 25, actionTotal: 0, action: null,
+        actionPage: 1, actionSize: 25, actionTotal: 0,
       };
       let noteTimer = null;
       let pendingConfirm = null;
@@ -321,7 +321,6 @@
       function logout() {
         state.token = '';
         state.player = null;
-        state.action = null;
         sessionStorage.removeItem(TOKEN_KEY);
         el('action-detail-section').classList.add('hidden');
         closeConfirm();
@@ -447,14 +446,13 @@
       function actionRow(a) {
         const tr = document.createElement('tr');
         const cells = [
-          [when(a.at), ''],
-          [a.action || '—', ''],
-          [a.targetNickname || a.targetId || '—', ''],
-          [a.ok ? 'OK' : 'Falhou', ''],
+          when(a.at),
+          a.action || '—',
+          a.targetNickname || a.targetId || '—',
+          a.ok ? 'OK' : 'Falhou',
         ];
-        for (const [value, cls] of cells) {
+        for (const value of cells) {
           const td = document.createElement('td');
-          if (cls) td.className = cls;
           td.textContent = String(value);
           tr.append(td);
         }
@@ -520,7 +518,6 @@
       async function openAction(id) {
         try {
           const data = await api('/api/admin/action?id=' + encodeURIComponent(id));
-          state.action = data.action;
           renderActionDetail(data.action);
           showError('');
         } catch (error) {
@@ -632,7 +629,6 @@
       });
       el('action-detail-close').addEventListener('click', () => {
         el('action-detail-section').classList.add('hidden');
-        state.action = null;
       });
 
       function askConfirm({ tag, title, message, nickname, run }) {
