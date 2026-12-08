@@ -41,6 +41,7 @@ export interface RemoteSnapshot {
   revision: number;
   updatedAt: number;
   payload: string | null;
+  player?: Player;
 }
 
 export class ApiError extends Error {
@@ -259,7 +260,6 @@ export function settlements(
   after: number,
   signal?: AbortSignal,
 ): Promise<{ legs: ServerSettlement[]; cursor: number }> {
-  const cursor = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0;
   return call(`/settlements?after=${cursor}`, { headers: { authorization: `Bearer ${token()}` }, signal });
 }
 
@@ -278,6 +278,7 @@ export interface SweepHeartbeat {
     fetched?: number;
     /** Groups the feed refused in this run. */
     failed?: number;
+    /** Legs decided in this run. */
     settled?: number;
     voided?: number;
     running?: boolean;
@@ -395,5 +396,6 @@ export function adoptRemote(remote: RemoteSnapshot) {
     ...current,
     revision: remote.revision,
     synced: remote.payload === null ? null : fingerprint(remote.payload),
+    player: remote.player ? playerOf(remote.player) : current.player,
   });
 }
