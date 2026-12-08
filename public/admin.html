@@ -87,6 +87,19 @@
         border-radius: 10px; padding: 8px 12px; margin-bottom: 14px;
       }
       .empty { color: var(--muted); font-size: 13px; padding: 18px; text-align: center; }
+      .note { color: var(--lime); font-size: 13px; min-height: 18px; margin-top: 12px; }
+      .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+      .danger { border-color: rgba(255, 85, 51, 0.5); color: var(--ember); }
+      .danger:hover { border-color: var(--ember); }
+      .overlay {
+        position: fixed; inset: 0; z-index: 50; padding: 16px;
+        background: rgba(0, 0, 0, 0.65);
+        display: flex; align-items: center; justify-content: center;
+      }
+      .dialog { width: 100%; max-width: 420px; }
+      .dialog h3 { margin: 6px 0 8px; font-size: 18px; }
+      .confirm-msg { color: var(--muted); font-size: 13px; line-height: 1.55; margin: 0 0 14px; }
+      .dialog .row { justify-content: flex-end; margin-top: 8px; }
       @media (max-width: 560px) { .stat b { font-size: 20px; } }
     </style>
   </head>
@@ -111,7 +124,7 @@
       <div class="top">
         <div>
           <div class="brand">BetBet <span>admin</span></div>
-          <div class="tag">só leitura · sem ações destrutivas</div>
+          <div class="tag">leitura · ações individuais com confirmação</div>
         </div>
         <div class="row">
           <button id="refresh" type="button">Atualizar</button>
@@ -120,7 +133,8 @@
       </div>
 
       <div class="banner">
-        Esta versão é apenas de leitura: consulta a saúde dos dados, procura jogadores e abre o detalhe de cada um.
+        Consulta a saúde dos dados e gere jogadores individualmente. As ações de escrita exigem confirmação pelo
+        nickname e ficam registadas na auditoria.
       </div>
 
       <h2>Saúde dos dados</h2>
@@ -168,15 +182,38 @@
             <button id="detail-close" type="button">Fechar</button>
           </div>
           <div class="detail-grid" id="detail"></div>
+          <div class="actions">
+            <button id="act-bank" type="button">Repor banca a 100</button>
+            <button id="act-peak" type="button">Repor pico a 100</button>
+            <button id="act-delete" type="button" class="danger">Apagar jogador</button>
+          </div>
         </div>
       </section>
 
-      <div class="err" id="panel-err" style="margin-top: 16px"></div>
+      <div class="note" id="panel-note"></div>
+      <div class="err" id="panel-err"></div>
     </main>
+
+    <div id="confirm" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="dialog card">
+        <div class="tag" id="confirm-tag"></div>
+        <h3 id="confirm-title"></h3>
+        <p class="confirm-msg" id="confirm-msg"></p>
+        <label for="confirm-input" id="confirm-label"></label>
+        <input id="confirm-input" type="text" autocomplete="off" spellcheck="false" />
+        <div class="err" id="confirm-err"></div>
+        <div class="row">
+          <button id="confirm-cancel" type="button">Cancelar</button>
+          <button id="confirm-ok" type="button" class="primary">Confirmar</button>
+        </div>
+      </div>
+    </div>
 
     <script>
       const TOKEN_KEY = 'betbet_admin_token';
-      const state = { token: '', page: 1, q: '', total: 0, size: 25 };
+      const state = { token: '', page: 1, q: '', total: 0, size: 25, player: null };
+      let noteTimer = null;
+      let pendingConfirm = null;
 
       const el = (id) => document.getElementById(id);
 
@@ -207,13 +244,39 @@
         return data;
       }
 
+      async function postJson(path, body) {
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-admin-token': state.token },
+          cache: 'no-store',
+          body: JSON.stringify(body),
+        });
+        if (res.status === 401) {
+          logout();
+          throw new Error('Token inválido ou expirado');
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Erro ' + res.status);
+        return data;
+      }
+
       function showError(message) {
         el('panel-err').textContent = message || '';
       }
 
+      function showNote(message) {
+        el('panel-note').textContent = message || '';
+        if (noteTimer) window.clearTimeout(noteTimer);
+        noteTimer = window.setTimeout(() => {
+          el('panel-note').textContent = '';
+        }, 5000);
+      }
+
       function logout() {
         state.token = '';
+        state.player = null;
         sessionStorage.removeItem(TOKEN_KEY);
+        closeConfirm();
         el('panel').classList.add('hidden');
         el('gate').classList.remove('hidden');
         el('token').value = '';
@@ -350,6 +413,7 @@
       async function openPlayer(id) {
         try {
           const data = await api('/api/admin/player?id=' + encodeURIComponent(id));
+          state.player = data.player;
           renderDetail(data.player);
           showError('');
         } catch (error) {
@@ -422,6 +486,105 @@
       });
       el('detail-close').addEventListener('click', () => {
         el('detail-section').classList.add('hidden');
+        state.player = null;
+      });
+
+      function askConfirm({ tag, title, message, nickname, run }) {
+        pendingConfirm = run;
+        el('confirm-tag').textContent = tag || '';
+        el('confirm-title').textContent = title;
+        el('confirm-msg').textContent = message;
+        el('confirm-label').textContent = 'Escreve "' + nickname + '" para confirmar';
+        el('confirm-input').value = '';
+        el('confirm-err').textContent = '';
+        el('confirm-ok').disabled = false;
+        el('confirm').classList.remove('hidden');
+        el('confirm-input').focus();
+      }
+
+      function closeConfirm() {
+        el('confirm').classList.add('hidden');
+        pendingConfirm = null;
+        el('confirm-ok').disabled = false;
+      }
+
+      el('confirm-cancel').addEventListener('click', closeConfirm);
+      el('confirm-ok').addEventListener('click', async () => {
+        if (!pendingConfirm) return;
+        const value = el('confirm-input').value.trim();
+        el('confirm-ok').disabled = true;
+        el('confirm-err').textContent = '';
+        try {
+          await pendingConfirm(value);
+          closeConfirm();
+        } catch (error) {
+          el('confirm-err').textContent = error.message;
+          el('confirm-ok').disabled = false;
+        }
+      });
+      el('confirm-input').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          el('confirm-ok').click();
+        }
+      });
+
+      async function afterReset(id, message) {
+        await Promise.all([loadHealth(), loadPlayers()]);
+        await openPlayer(id);
+        showNote(message);
+      }
+
+      async function afterDelete(message) {
+        await Promise.all([loadHealth(), loadPlayers()]);
+        el('detail-section').classList.add('hidden');
+        state.player = null;
+        showNote(message);
+      }
+
+      el('act-bank').addEventListener('click', () => {
+        const player = state.player;
+        if (!player) return;
+        askConfirm({
+          tag: 'Repor banca',
+          title: 'Repor a banca a 100?',
+          message: 'A banca de ' + player.nickname + ' passa para 100 pontos. As apostas abertas e o pico não são alterados.',
+          nickname: player.nickname,
+          run: async (confirm) => {
+            await postJson('/api/admin/player/reset', { id: player.id, field: 'bank', confirm });
+            await afterReset(player.id, 'Banca reposta a 100.');
+          },
+        });
+      });
+
+      el('act-peak').addEventListener('click', () => {
+        const player = state.player;
+        if (!player) return;
+        askConfirm({
+          tag: 'Repor pico',
+          title: 'Repor o pico a 100?',
+          message: 'O pico de ' + player.nickname + ' passa para 100. A banca atual não é alterada.',
+          nickname: player.nickname,
+          run: async (confirm) => {
+            await postJson('/api/admin/player/reset', { id: player.id, field: 'peak', confirm });
+            await afterReset(player.id, 'Pico reposto a 100.');
+          },
+        });
+      });
+
+      el('act-delete').addEventListener('click', () => {
+        const player = state.player;
+        if (!player) return;
+        askConfirm({
+          tag: 'Apagar jogador',
+          title: 'Apagar ' + player.nickname + '?',
+          message: 'Remove a conta e tudo o que está ligado a ela: apostas indexadas, sessões, subscrições push e mensagens. Não é reversível.',
+          nickname: player.nickname,
+          run: async (confirm) => {
+            await postJson('/api/admin/player/delete', { nickname: player.nickname, confirm });
+            await afterDelete('Jogador apagado.');
+          },
+        });
       });
 
       const saved = sessionStorage.getItem(TOKEN_KEY);

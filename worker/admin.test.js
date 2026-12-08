@@ -112,6 +112,108 @@ describe('admin read-only panel (memory store)', () => {
   });
 });
 
+function registerBank(store, nickname, balance, peak = balance) {
+  ipSeq += 1;
+  return send(store, 'POST', '/register', {
+    body: {
+      name: nickname,
+      nickname,
+      pin: '1234',
+      payload: JSON.stringify({
+        app: 'betbet',
+        version: 1,
+        at: '2026-11-26T10:00:00.000Z',
+        wallet: { balance, peak, bets: [], createdAt: 1 },
+        progress: {},
+      }),
+    },
+    ip: `10.11.0.${ipSeq}`,
+  });
+}
+
+describe('admin writes: confirmation, audit and header-only token', () => {
+  let store;
+
+  beforeEach(() => {
+    store = memoryStore();
+  });
+
+  const post = (path, body, options = ADMIN, token = SECRET) =>
+    send(store, 'POST', path, { body, token, options });
+
+  it('rejects the token in the query string on write routes', async () => {
+    const ana = await (await register(store, 'ana')).json();
+    const response = await handleApi(
+      new Request(`https://betbet.test/api/admin/player/reset?token=${SECRET}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: ana.accountId, field: 'bank', confirm: 'ana' }),
+      }),
+      store,
+      ADMIN,
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it('refuses a wrong or missing confirmation and writes no audit entry', async () => {
+    const ana = await (await registerBank(store, 'ana', 42, 80)).json();
+
+    expect((await post('/admin/player/reset', { id: ana.accountId, field: 'bank', confirm: 'outro' })).status).toBe(
+      400,
+    );
+    expect((await post('/admin/player/reset', { id: ana.accountId, field: 'bank' })).status).toBe(400);
+    expect((await post('/admin/player/delete', { nickname: 'ana', confirm: 'outro' })).status).toBe(400);
+
+    const detail = await (await asAdmin(store, `/admin/player?id=${ana.accountId}`)).json();
+    expect(detail.player.balance).toBe(42);
+    expect(await store.adminAudit(10)).toEqual([]);
+  });
+
+  it('resets the bank and the peak separately, recording each action', async () => {
+    const ana = await (await registerBank(store, 'ana', 42, 80)).json();
+
+    const bank = await post('/admin/player/reset', { id: ana.accountId, field: 'bank', confirm: 'ANA' });
+    expect(bank.status).toBe(200);
+
+    let detail = await (await asAdmin(store, `/admin/player?id=${ana.accountId}`)).json();
+    expect(detail.player.balance).toBe(100);
+    expect(detail.player.peak).toBe(80);
+
+    const peak = await post('/admin/player/reset', { id: ana.accountId, field: 'peak', confirm: 'ana' });
+    expect(peak.status).toBe(200);
+
+    detail = await (await asAdmin(store, `/admin/player?id=${ana.accountId}`)).json();
+    expect(detail.player.balance).toBe(100);
+    expect(detail.player.peak).toBe(100);
+
+    const audit = await store.adminAudit(10);
+    expect(audit.map((row) => row.action)).toEqual(['reset-peak', 'reset-bank']);
+    expect(audit.every((row) => row.targetNickname === 'ana' && row.ok === true)).toBe(true);
+    expect(JSON.stringify(audit)).not.toContain('1234');
+  });
+
+  it('deletes a player only with the matching nickname, and audits it', async () => {
+    await register(store, 'lixo');
+    const ok = await post('/admin/player/delete', { nickname: 'LIXO', confirm: 'lixo' });
+    expect(ok.status).toBe(200);
+    expect(await store.playerByNickname('lixo')).toBeNull();
+
+    const audit = await store.adminAudit(10);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ action: 'delete-player', targetNickname: 'lixo', ok: true });
+  });
+
+  it('refuses writes without a valid header token', async () => {
+    const ana = await (await register(store, 'ana')).json();
+    expect((await post('/admin/player/reset', { id: ana.accountId, field: 'bank', confirm: 'ana' }, {}, '')).status).toBe(
+      401,
+    );
+    expect(
+      (await post('/admin/player/reset', { id: ana.accountId, field: 'bank', confirm: 'ana' }, ADMIN, 'errado')).status,
+    ).toBe(401);
+  });
+});
+
 function sqliteD1(db) {
   const statement = (sql) => {
     let args = [];
@@ -221,5 +323,32 @@ describe('admin read-only panel (D1 store)', () => {
     expect(health.failedPushes).toBe(0);
     expect(health.orphans.tokens).toBe(1);
     expect(health.orphans.bet_legs).toBe(0);
+  });
+
+  it('records and reads admin audit entries, newest first', async () => {
+    await store.adminRecordAction({
+      id: 'a1',
+      at: 100,
+      action: 'reset-bank',
+      targetId: 'ana',
+      targetNickname: 'ana',
+      detail: '{"field":"balance"}',
+      ok: true,
+    });
+    await store.adminRecordAction({
+      id: 'a2',
+      at: 200,
+      action: 'delete-player',
+      targetId: 'bruno',
+      targetNickname: 'bruno',
+      detail: null,
+      ok: false,
+    });
+
+    const rows = await store.adminAudit(10);
+    expect(rows.map((row) => [row.action, row.targetNickname, Number(row.ok)])).toEqual([
+      ['delete-player', 'bruno', 0],
+      ['reset-bank', 'ana', 1],
+    ]);
   });
 });

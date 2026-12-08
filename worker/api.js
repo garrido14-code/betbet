@@ -854,7 +854,21 @@ export function adminAuthorised(request, options) {
   return expected.length > 0 && given.length > 0 && sameSecret(given, expected);
 }
 
-/** Read-only listing of the paid tickets the late rule would have annulled. */
+/**
+ * Write routes take the token in a header only. A token in the query string
+ * ends up in logs, history and referrers, which is not acceptable for actions
+ * that change someone's account.
+ */
+export function adminHeaderAuthorised(request, options) {
+  const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
+  if (expected.length === 0) return false;
+  const bearer = request.headers.get('authorization') ?? '';
+  const given = bearer.startsWith('Bearer ')
+    ? bearer.slice(7).trim()
+    : (request.headers.get('x-admin-token') ?? '').trim();
+  return given.length > 0 && sameSecret(given, expected);
+}
+
 /**
  * Read-only: the tickets the referee annulled but a phone still shows as paid.
  *
@@ -985,12 +999,33 @@ function adminPlayerRow(row) {
   };
 }
 
+/** The audit entry for one admin write, with no token, PIN or payload inside. */
+function auditRow(action, player, detail, ok = true) {
+  return {
+    id: crypto.randomUUID(),
+    at: Date.now(),
+    action,
+    targetId: player?.id ?? null,
+    targetNickname: player?.nickname ?? null,
+    detail: detail ? JSON.stringify(detail) : null,
+    ok,
+  };
+}
+
+/** Whether the confirmation the admin typed matches the target's nickname. */
+function confirmsPlayer(value, player) {
+  const given = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const expected = String(player?.nicknameKey ?? player?.nickname ?? '').toLowerCase();
+  return given.length > 0 && given === expected;
+}
+
 /**
  * Removes one player by nickname, for cleaning up test accounts. Authorised by
- * the same ADMIN_TOKEN as the sweep, and gone from the ranking immediately.
+ * the same ADMIN_TOKEN as the sweep (header only), and gone from the ranking
+ * immediately.
  */
 async function adminDeletePlayer(request, store, origin, options) {
-  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
 
   const body = await readJson(request);
   if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
@@ -999,8 +1034,62 @@ async function adminDeletePlayer(request, store, origin, options) {
 
   const player = await store.playerByNickname(nickname.toLowerCase());
   if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
+  if (!confirmsPlayer(body.value?.confirm, player)) {
+    return respond(400, { error: 'Escreve o nickname para confirmar' }, origin);
+  }
+
   await store.deleteAccount(player.id);
+  await store.adminRecordAction(auditRow('delete-player', player, { nickname: player.nickname }));
   return respond(200, { ok: true, nickname: player.nickname }, origin);
+}
+
+/**
+ * Resets one player's bank balance or peak to 100. The admin must type the
+ * nickname to confirm, and every success is written to the audit trail.
+ */
+async function adminResetPlayer(request, store, origin, options) {
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+
+  const body = await readJson(request);
+  if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
+  const id = typeof body.value?.id === 'string' ? body.value.id.trim() : '';
+  const field = body.value?.field === 'peak' ? 'peak' : body.value?.field === 'bank' ? 'balance' : '';
+  if (!id) return respond(400, { error: 'Falta o id' }, origin);
+  if (!field) return respond(400, { error: 'Campo inválido' }, origin);
+
+  const player = await store.accountById(id);
+  if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
+  if (!confirmsPlayer(body.value?.confirm, player)) {
+    return respond(400, { error: 'Escreve o nickname para confirmar' }, origin);
+  }
+
+  let payload;
+  try {
+    const parsed = JSON.parse(player.payload ?? 'null');
+    if (!parsed || typeof parsed.wallet !== 'object' || parsed.wallet === null) {
+      return respond(400, { error: 'Banca inválida' }, origin);
+    }
+    parsed.wallet[field] = 100;
+    payload = JSON.stringify(parsed);
+  } catch {
+    return respond(400, { error: 'Banca inválida' }, origin);
+  }
+
+  const revision = Number(player.revision) || 0;
+  const now = Date.now();
+  const saved = await store.replacePayload(id, payload, revision, now);
+  if (!saved) {
+    await store.adminRecordAction(
+      auditRow(field === 'peak' ? 'reset-peak' : 'reset-bank', player, { field }, false),
+    );
+    return respond(409, { error: 'A banca mudou entretanto; tenta outra vez' }, origin);
+  }
+
+  const updated = { ...player, payload, revision: revision + 1, updatedAt: now };
+  await store.adminRecordAction(
+    auditRow(field === 'peak' ? 'reset-peak' : 'reset-bank', player, { field, value: 100 }),
+  );
+  return respond(200, { ok: true, player: adminPlayerRow(updated) }, origin);
 }
 
 /**
@@ -1682,6 +1771,9 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'POST' && path === '/admin/player/delete') {
     return adminDeletePlayer(request, store, origin, options);
   }
+  if (method === 'POST' && path === '/admin/player/reset') {
+    return adminResetPlayer(request, store, origin, options);
+  }
   if (method === 'GET' && path === '/admin/late-settled') {
     return adminLateSettled(request, store, origin, options);
   }
@@ -1704,6 +1796,7 @@ export function memoryStore() {
     let pushSeq = 0;
     const chat = new Map();
     const leagueState = new Map();
+    const adminActions = [];
     let sweepState = null;
   let confirmedAt = null;
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
@@ -1913,6 +2006,16 @@ export function memoryStore() {
         failedPushes,
         orphans,
       };
+    },
+    async adminRecordAction(row) {
+      adminActions.push({ ...row });
+    },
+    async adminAudit(limit) {
+      return adminActions
+        .map((row, index) => ({ row, index }))
+        .sort((a, b) => b.row.at - a.row.at || b.index - a.index)
+        .slice(0, limit)
+        .map((entry) => entry.row);
     },
 
     async leaderboard(limit) {
@@ -2256,6 +2359,8 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS push_queue_at ON push_queue (at)',
   'CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, nickname TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (at)',
+  'CREATE TABLE IF NOT EXISTS admin_actions (id TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, target_id TEXT, target_nickname TEXT, detail TEXT, ok INTEGER NOT NULL DEFAULT 1)',
+  'CREATE INDEX IF NOT EXISTS admin_actions_at ON admin_actions (at)',
 ];
 
 /** Columns added after accounts existed, so a deployed database keeps its rows. */
@@ -2632,6 +2737,34 @@ export function d1Store(db) {
         failedPushes: Number(failedRow?.n) || 0,
         orphans,
       };
+    },
+    async adminRecordAction(row) {
+      await ensure();
+      await db
+        .prepare(
+          'INSERT INTO admin_actions (id, at, action, target_id, target_nickname, detail, ok) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          row.id,
+          row.at,
+          row.action,
+          row.targetId ?? null,
+          row.targetNickname ?? null,
+          row.detail ?? null,
+          row.ok ? 1 : 0,
+        )
+        .run();
+    },
+    async adminAudit(limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          `SELECT id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok
+           FROM admin_actions ORDER BY at DESC, rowid DESC LIMIT ?`,
+        )
+        .bind(limit)
+        .all();
+      return rows?.results ?? [];
     },
     async leaderboard(limit) {
       await ensure();

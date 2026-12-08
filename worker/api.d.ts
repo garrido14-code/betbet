@@ -27,6 +27,17 @@ export interface SyncAccount {
   prizePoints?: number;
 }
 
+/** One entry of the admin audit trail: what was done, to whom, and whether it worked. */
+export interface AdminAction {
+  id: string;
+  at: number;
+  action: string;
+  targetId?: string | null;
+  targetNickname?: string | null;
+  detail?: string | null;
+  ok: boolean | number;
+}
+
 /** One message of the room, as every signed-in player may read it. */
 export interface ChatMessage {
   id: string;
@@ -181,6 +192,10 @@ export interface SyncStore {
     failedPushes: number;
     orphans: Record<string, number>;
   }>;
+  /** Appends one entry to the admin audit trail (never a token, PIN or payload). */
+  adminRecordAction(row: AdminAction): Promise<void>;
+  /** The most recent audit entries, newest first. */
+  adminAudit(limit: number): Promise<AdminAction[]>;
   bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
   /** Inserts a message and trims the room to the newest `keep` (200 by default). */
   chatAdd(

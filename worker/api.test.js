@@ -369,7 +369,10 @@ describe('admin account removal', () => {
     const keep = await (await register(store, { nickname: 'fica', ip: '203.0.113.43' })).json();
 
     for (const nickname of ['LIXO1', 'lixo2']) {
-      const removed = await send(store, 'POST', '/admin/player/delete', { body: { nickname }, ...asAdmin });
+      const removed = await send(store, 'POST', '/admin/player/delete', {
+        body: { nickname, confirm: nickname },
+        ...asAdmin,
+      });
       expect(removed.status).toBe(200);
       expect((await removed.json()).nickname).toBe(nickname.toLowerCase());
     }
