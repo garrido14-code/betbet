@@ -143,8 +143,10 @@ por exemplo o cron-job.org (gratuito, mínimo de 1 minuto):
 
 O caminho sem `?source=cron` (o agendamento do GitHub: `tick.yml`, o seu
 backup e um dispatch manual) **deixou de ser público**: exige o cabeçalho
-`X-Admin-Token` (ou `Authorization: Bearer …`) com o mesmo valor do segredo
-`ADMIN_TOKEN` do Worker. Sem ele responde `401` e não mexe no ping primário,
+`X-Admin-Token` (ou `Authorization: Bearer …`) com o valor do segredo
+`TICK_TOKEN` do Worker (com fallback para `ADMIN_TOKEN` quando `TICK_TOKEN`
+não existir, por compatibilidade). Sem ele responde `401` e não mexe no ping
+primário,
 para que ninguém que leia o repositório público consiga cegar o watchdog nem
 queimar quota com pedidos anónimos. Os dois workflows enviam-no via
 `secrets.TICK_TOKEN`. O segredo `ADMIN_TOKEN` continua a ser usado pelo painel
