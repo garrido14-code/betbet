@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="pt-PT">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>BetBet — Administração</title>
+    <style>
+      :root {
+        --ink: #05070a;
+        --panel: #0b1118;
+        --panel-2: #121a24;
+        --line: rgba(255, 255, 255, 0.07);
+        --line-2: rgba(255, 255, 255, 0.14);
+        --text: #eef3f6;
+        --muted: #7d8a97;
+        --lime: #c9fb4b;
+        --ember: #ff5533;
+        --mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; min-height: 100dvh; }
+      body {
+        background: #04060a;
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 15px;
+        -webkit-font-smoothing: antialiased;
+      }
+      .hidden { display: none !important; }
+      .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 48px; }
+      .top {
+        display: flex; align-items: baseline; justify-content: space-between;
+        gap: 12px; flex-wrap: wrap; margin-bottom: 18px;
+      }
+      .brand { font-size: 20px; font-weight: 700; letter-spacing: 0.02em; }
+      .brand span { color: var(--lime); }
+      .tag {
+        font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em;
+        text-transform: uppercase; color: var(--muted);
+      }
+      .card {
+        background: var(--panel); border: 1px solid var(--line);
+        border-radius: 14px; padding: 16px;
+      }
+      .gate { max-width: 380px; margin: 12vh auto 0; }
+      .gate h1 { font-size: 18px; margin: 0 0 4px; }
+      .gate p { color: var(--muted); font-size: 13px; margin: 0 0 16px; line-height: 1.5; }
+      label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+      input[type="password"], input[type="search"] {
+        width: 100%; background: var(--panel-2); color: var(--text);
+        border: 1px solid var(--line-2); border-radius: 10px;
+        padding: 11px 12px; font-size: 15px; font-family: var(--mono);
+      }
+      input:focus { outline: 2px solid rgba(201, 251, 75, 0.35); outline-offset: 1px; }
+      button {
+        font: inherit; cursor: pointer; border-radius: 10px;
+        border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text);
+        padding: 10px 14px; transition: border-color 0.15s, opacity 0.15s;
+      }
+      button:hover { border-color: rgba(201, 251, 75, 0.5); }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      button.primary { background: var(--lime); color: #06080b; border-color: var(--lime); font-weight: 700; }
+      .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+      .err { color: var(--ember); font-size: 13px; min-height: 18px; margin-top: 8px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+      .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+      .stat b { display: block; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
+      .stat span { font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+      .stat.alert b { color: var(--ember); }
+      h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin: 26px 0 10px; font-family: var(--mono); }
+      .meta { color: var(--muted); font-size: 12px; font-family: var(--mono); line-height: 1.7; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+      th { font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+      tbody tr { cursor: pointer; }
+      tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+      td.num, th.num { text-align: right; font-family: var(--mono); }
+      .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+      .pager { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 12px; flex-wrap: wrap; }
+      .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 18px; }
+      .field span { display: block; font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+      .field b { font-size: 15px; font-weight: 600; word-break: break-word; }
+      .banner {
+        font-size: 12px; color: var(--muted); border: 1px dashed var(--line-2);
+        border-radius: 10px; padding: 8px 12px; margin-bottom: 14px;
+      }
+      .empty { color: var(--muted); font-size: 13px; padding: 18px; text-align: center; }
+      @media (max-width: 560px) { .stat b { font-size: 20px; } }
+    </style>
+  </head>
+  <body>
+    <!-- Token gate -->
+    <main id="gate" class="wrap gate">
+      <div class="card">
+        <div class="tag">BetBet · administração</div>
+        <h1>Acesso restrito</h1>
+        <p>Introduz o token de administração. Fica só nesta aba e é esquecido quando a fechares.</p>
+        <form id="gate-form">
+          <label for="token">Token</label>
+          <input id="token" type="password" autocomplete="current-password" spellcheck="false" />
+          <div class="err" id="gate-err"></div>
+          <button class="primary" type="submit" style="width: 100%; margin-top: 8px">Entrar</button>
+        </form>
+      </div>
+    </main>
+
+    <!-- Panel -->
+    <main id="panel" class="wrap hidden">
+      <div class="top">
+        <div>
+          <div class="brand">BetBet <span>admin</span></div>
+          <div class="tag">só leitura · sem ações destrutivas</div>
+        </div>
+        <div class="row">
+          <button id="refresh" type="button">Atualizar</button>
+          <button id="logout" type="button">Sair</button>
+        </div>
+      </div>
+
+      <div class="banner">
+        Esta versão é apenas de leitura: consulta a saúde dos dados, procura jogadores e abre o detalhe de cada um.
+      </div>
+
+      <h2>Saúde dos dados</h2>
+      <div class="grid" id="health"></div>
+      <p class="meta" id="health-meta"></p>
+
+      <h2>Jogadores</h2>
+      <form id="search-form" class="row" style="margin-bottom: 10px">
+        <input id="search" type="search" placeholder="Procurar por nickname…" style="flex: 1; min-width: 180px" />
+        <button type="submit">Procurar</button>
+      </form>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nickname</th>
+              <th class="num">Div.</th>
+              <th class="num">XP</th>
+              <th class="num">Semanal</th>
+              <th class="num">Mensal</th>
+              <th class="num">Banca</th>
+              <th class="num">Liquidadas</th>
+              <th class="num">Troféus</th>
+            </tr>
+          </thead>
+          <tbody id="players"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span class="meta" id="page-info"></span>
+        <div class="row">
+          <button id="prev" type="button">‹ Anterior</button>
+          <button id="next" type="button">Seguinte ›</button>
+        </div>
+      </div>
+
+      <section id="detail-section" class="hidden">
+        <h2>Detalhe do jogador</h2>
+        <div class="card">
+          <div class="row" style="justify-content: space-between; margin-bottom: 14px">
+            <div>
+              <div class="brand" id="detail-name" style="font-size: 18px"></div>
+              <div class="tag" id="detail-id"></div>
+            </div>
+            <button id="detail-close" type="button">Fechar</button>
+          </div>
+          <div class="detail-grid" id="detail"></div>
+        </div>
+      </section>
+
+      <div class="err" id="panel-err" style="margin-top: 16px"></div>
+    </main>
+
+    <script>
+      const TOKEN_KEY = 'betbet_admin_token';
+      const state = { token: '', page: 1, q: '', total: 0, size: 25 };
+
+      const el = (id) => document.getElementById(id);
+
+      function fmt(value) {
+        if (value === null || value === undefined) return '—';
+        const n = Number(value);
+        if (!Number.isFinite(n)) return String(value);
+        return n.toLocaleString('pt-PT', { maximumFractionDigits: 2 });
+      }
+
+      function when(ms) {
+        if (!ms) return '—';
+        const d = new Date(Number(ms));
+        return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('pt-PT');
+      }
+
+      async function api(path) {
+        const res = await fetch(path, {
+          headers: { 'x-admin-token': state.token },
+          cache: 'no-store',
+        });
+        if (res.status === 401) {
+          logout();
+          throw new Error('Token inválido ou expirado');
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Erro ' + res.status);
+        return data;
+      }
+
+      function showError(message) {
+        el('panel-err').textContent = message || '';
+      }
+
+      function logout() {
+        state.token = '';
+        sessionStorage.removeItem(TOKEN_KEY);
+        el('panel').classList.add('hidden');
+        el('gate').classList.remove('hidden');
+        el('token').value = '';
+      }
+
+      function stat(label, value, alert) {
+        const box = document.createElement('div');
+        box.className = 'stat' + (alert ? ' alert' : '');
+        const b = document.createElement('b');
+        b.textContent = fmt(value);
+        const s = document.createElement('span');
+        s.textContent = label;
+        box.append(b, s);
+        return box;
+      }
+
+      function renderHealth(h) {
+        const orphans = h.orphans || {};
+        const orphanTotal = Object.values(orphans).reduce((sum, n) => sum + (Number(n) || 0), 0);
+        const grid = el('health');
+        grid.replaceChildren(
+          stat('Contas', h.players),
+          stat('Apostas abertas', h.openLegs),
+          stat('Subscrições', h.subscriptions),
+          stat('Pushes pendentes', h.pendingPushes),
+          stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
+          stat('Órfãos', orphanTotal, orphanTotal > 0),
+        );
+        const parts = [];
+        parts.push('Última varredura: ' + when(h.lastSweepAt));
+        parts.push('Semana finalizada: ' + (h.lastFinalizedWeek || '—'));
+        parts.push('Mês finalizado: ' + (h.lastFinalizedMonth || '—'));
+        const broken = Object.entries(orphans)
+          .filter(([, n]) => Number(n) > 0)
+          .map(([table, n]) => table + ' ' + n);
+        if (broken.length > 0) parts.push('Órfãos por tabela: ' + broken.join(', '));
+        el('health-meta').textContent = parts.join(' · ');
+      }
+
+      function playerRow(p) {
+        const tr = document.createElement('tr');
+        const cells = [
+          [p.nickname || '—', ''],
+          [p.division, 'num'],
+          [fmt(p.xp), 'num'],
+          [fmt(p.weeklyXp), 'num'],
+          [fmt(p.monthlyXp), 'num'],
+          [fmt(p.balance), 'num'],
+          [fmt(p.settled), 'num'],
+          [fmt(p.trophies), 'num'],
+        ];
+        for (const [value, cls] of cells) {
+          const td = document.createElement('td');
+          if (cls) td.className = cls;
+          td.textContent = String(value);
+          tr.append(td);
+        }
+        tr.addEventListener('click', () => openPlayer(p.id));
+        return tr;
+      }
+
+      function renderPlayers(data) {
+        const body = el('players');
+        body.replaceChildren();
+        if (!data.players || data.players.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 8;
+          td.className = 'empty';
+          td.textContent = state.q ? 'Sem jogadores para esta procura.' : 'Ainda não há jogadores.';
+          tr.append(td);
+          body.append(tr);
+        } else {
+          for (const p of data.players) body.append(playerRow(p));
+        }
+        const from = data.total === 0 ? 0 : (data.page - 1) * data.size + 1;
+        const to = Math.min(data.total, data.page * data.size);
+        el('page-info').textContent = from + '–' + to + ' de ' + data.total;
+        el('prev').disabled = data.page <= 1;
+        el('next').disabled = data.page * data.size >= data.total;
+      }
+
+      function field(label, value) {
+        const box = document.createElement('div');
+        box.className = 'field';
+        const s = document.createElement('span');
+        s.textContent = label;
+        const b = document.createElement('b');
+        b.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+        box.append(s, b);
+        return box;
+      }
+
+      function renderDetail(p) {
+        el('detail-name').textContent = p.nickname || '—';
+        el('detail-id').textContent = p.id;
+        el('detail-section').classList.remove('hidden');
+        el('detail').replaceChildren(
+          field('Divisão', p.division),
+          field('XP total', fmt(p.xp)),
+          field('XP semanal', fmt(p.weeklyXp)),
+          field('XP mensal', fmt(p.monthlyXp)),
+          field('Banca', fmt(p.balance)),
+          field('Pico', fmt(p.peak)),
+          field('Vitórias', fmt(p.wins)),
+          field('Liquidadas', fmt(p.settled)),
+          field('Troféus', fmt(p.trophies)),
+          field('Prémios (pts)', fmt(p.prizePoints)),
+          field('Sessões', fmt(p.tokens)),
+          field('Subscrições push', fmt(p.subscriptions)),
+          field('Apostas abertas', fmt(p.pendingLegs)),
+          field('Bilhetes pontuados', fmt(p.scoredBets)),
+          field('Semana', p.weekKey),
+          field('Mês', p.monthKey),
+          field('Última atividade', when(p.updatedAt)),
+        );
+        el('detail-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+
+      async function loadHealth() {
+        renderHealth(await api('/api/admin/health'));
+      }
+
+      async function loadPlayers() {
+        const params = new URLSearchParams({ page: String(state.page), size: String(state.size) });
+        if (state.q) params.set('q', state.q);
+        const data = await api('/api/admin/players?' + params.toString());
+        state.total = Number(data.total) || 0;
+        state.page = Number(data.page) || 1;
+        state.size = Number(data.size) || state.size;
+        renderPlayers(data);
+      }
+
+      async function openPlayer(id) {
+        try {
+          const data = await api('/api/admin/player?id=' + encodeURIComponent(id));
+          renderDetail(data.player);
+          showError('');
+        } catch (error) {
+          showError(error.message);
+        }
+      }
+
+      async function refreshAll() {
+        showError('');
+        try {
+          await Promise.all([loadHealth(), loadPlayers()]);
+        } catch (error) {
+          if (error.message !== 'Token inválido ou expirado') showError(error.message);
+        }
+      }
+
+      function start() {
+        el('gate').classList.add('hidden');
+        el('panel').classList.remove('hidden');
+        void refreshAll();
+      }
+
+      el('gate-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const token = el('token').value.trim();
+        if (!token) return;
+        const err = el('gate-err');
+        err.textContent = '';
+        state.token = token;
+        try {
+          await api('/api/admin/health');
+          sessionStorage.setItem(TOKEN_KEY, token);
+          start();
+        } catch (error) {
+          state.token = '';
+          err.textContent = error.message;
+        }
+      });
+
+      el('search-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        state.q = el('search').value.trim();
+        state.page = 1;
+        try {
+          await loadPlayers();
+        } catch (error) {
+          showError(error.message);
+        }
+      });
+
+      el('search').addEventListener('input', () => {
+        if (el('search').value.trim() === '' && state.q !== '') {
+          state.q = '';
+          state.page = 1;
+          void loadPlayers().catch((error) => showError(error.message));
+        }
+      });
+
+      el('refresh').addEventListener('click', () => void refreshAll());
+      el('logout').addEventListener('click', logout);
+      el('prev').addEventListener('click', () => {
+        if (state.page <= 1) return;
+        state.page -= 1;
+        void loadPlayers().catch((error) => showError(error.message));
+      });
+      el('next').addEventListener('click', () => {
+        if (state.page * state.size >= state.total) return;
+        state.page += 1;
+        void loadPlayers().catch((error) => showError(error.message));
+      });
+      el('detail-close').addEventListener('click', () => {
+        el('detail-section').classList.add('hidden');
+      });
+
+      const saved = sessionStorage.getItem(TOKEN_KEY);
+      if (saved) {
+        state.token = saved;
+        start();
+      }
+    </script>
+  </body>
+</html>

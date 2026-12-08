@@ -959,6 +959,37 @@ async function adminSettle(request, store, origin, options) {
  * Removes one player by nickname, for cleaning up test accounts. Authorised by
  * the same ADMIN_TOKEN as the sweep, and gone from the ranking immediately.
  */
+/** Public (non-secret) admin view of an account row: no hashes, no payload. */
+function adminPlayerRow(row) {
+  let balance = null;
+  let peak = null;
+  try {
+    const wallet = JSON.parse(row.payload ?? 'null')?.wallet;
+    if (wallet) {
+      balance = Number.isFinite(Number(wallet.balance)) ? Number(wallet.balance) : null;
+      peak = Number.isFinite(Number(wallet.peak)) ? Number(wallet.peak) : null;
+    }
+  } catch {
+    /* unreadable payload: leave the money fields empty */
+  }
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    name: row.name,
+    division: Number(row.division) || 1,
+    xp: Number(row.xp) || 0,
+    weeklyXp: Number(row.weeklyXp) || 0,
+    monthlyXp: Number(row.monthlyXp) || 0,
+    wins: Number(row.wins) || 0,
+    settled: Number(row.settled) || 0,
+    trophies: Number(row.trophies) || 0,
+    prizePoints: Number(row.prizePoints) || 0,
+    balance,
+    peak,
+    updatedAt: Number(row.updatedAt) || 0,
+  };
+}
+
 async function adminDeletePlayer(request, store, origin, options) {
   if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
 
@@ -1592,6 +1623,61 @@ export async function handleApi(request, store, options = {}) {
     }
     return respond(200, { ok: true, ...result }, origin);
   }
+  if (method === 'GET' && path === '/admin/health') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const [health, sweep, lastWeek, lastMonth] = await Promise.all([
+      store.adminHealth(),
+      store.lastSweep().catch(() => null),
+      store.getLeagueState('lastFinalizedWeek').catch(() => null),
+      store.getLeagueState('lastFinalizedMonth').catch(() => null),
+    ]);
+    return respond(
+      200,
+      {
+        ok: true,
+        ...health,
+        lastSweepAt: sweep?.at ?? null,
+        lastSweep: sweep?.detail ?? null,
+        lastFinalizedWeek: lastWeek,
+        lastFinalizedMonth: lastMonth,
+      },
+      origin,
+    );
+  }
+  if (method === 'GET' && path === '/admin/players') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const url = new URL(request.url);
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 40);
+    const pageParam = Number(url.searchParams.get('page'));
+    const sizeParam = Number(url.searchParams.get('size'));
+    const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.floor(pageParam) : 1;
+    const size = Number.isFinite(sizeParam) && sizeParam >= 1 ? Math.min(50, Math.floor(sizeParam)) : 25;
+    const { total, rows } = await store.adminListPlayers({ q, limit: size, offset: (page - 1) * size });
+    return respond(200, { ok: true, total, page, size, players: rows.map(adminPlayerRow) }, origin);
+  }
+  if (method === 'GET' && path === '/admin/player') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const id = (new URL(request.url).searchParams.get('id') ?? '').trim();
+    if (!id) return respond(400, { error: 'Falta o id' }, origin);
+    const row = await store.accountById(id);
+    if (!row) return respond(404, { error: 'Jogador não encontrado' }, origin);
+    const stats = await store.adminPlayerStats(id);
+    return respond(
+      200,
+      {
+        ok: true,
+        player: {
+          ...adminPlayerRow(row),
+          ...stats,
+          weekKey: row.weekKey ?? null,
+          monthKey: row.monthKey ?? null,
+          finalizedWeek: row.finalizedWeek ?? null,
+          finalizedMonth: row.finalizedMonth ?? null,
+        },
+      },
+      origin,
+    );
+  }
   if (method === 'POST' && path === '/admin/reset-league') {
     if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await resetLeagueMigration(store);
@@ -1785,6 +1871,52 @@ export function memoryStore() {
     },
     async allAccounts() {
       return [...accounts.values()].filter((r) => typeof r.nickname === 'string');
+    },
+    async adminListPlayers({ q, limit, offset }) {
+      const needle = String(q ?? '').toLowerCase();
+      const rows = [...accounts.values()]
+        .filter(
+          (r) =>
+            typeof r.nickname === 'string' &&
+            (needle === '' || String(r.nicknameKey ?? '').includes(needle)),
+        )
+        .sort(
+          (a, b) =>
+            (b.xp ?? 0) - (a.xp ?? 0) || String(a.nickname).localeCompare(String(b.nickname)),
+        );
+      return { total: rows.length, rows: rows.slice(offset, offset + limit) };
+    },
+    async adminPlayerStats(id) {
+      let tokenCount = 0;
+      for (const owner of tokens.values()) if (owner === id) tokenCount += 1;
+      let subscriptions = 0;
+      for (const row of pushSubs.values()) if (row.accountId === id) subscriptions += 1;
+      let pendingLegs = 0;
+      for (const leg of legs.values()) if (leg.accountId === id && leg.status === 'pending') pendingLegs += 1;
+      let scoredBets = 0;
+      for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scoredBets += 1;
+      return { tokens: tokenCount, subscriptions, pendingLegs, scoredBets };
+    },
+    async adminHealth() {
+      let openLegs = 0;
+      for (const leg of legs.values()) if (leg.status === 'pending') openLegs += 1;
+      let failedPushes = 0;
+      for (const row of pushSubs.values()) if ((Number(row.failures) || 0) >= 2) failedPushes += 1;
+      const orphans = { bet_legs: 0, scored_bets: 0, tokens: 0, push_subs: 0, push_queue: 0, chat_messages: 0 };
+      for (const leg of legs.values()) if (!accounts.has(leg.accountId)) orphans.bet_legs += 1;
+      for (const key of scored.keys()) if (!accounts.has(key.split('|')[0])) orphans.scored_bets += 1;
+      for (const owner of tokens.values()) if (!accounts.has(owner)) orphans.tokens += 1;
+      for (const row of pushSubs.values()) if (!accounts.has(row.accountId)) orphans.push_subs += 1;
+      for (const row of pushQueue.values()) if (!accounts.has(row.accountId)) orphans.push_queue += 1;
+      for (const message of chat.values()) if (!accounts.has(message.accountId)) orphans.chat_messages += 1;
+      return {
+        players: [...accounts.values()].filter((r) => typeof r.nickname === 'string').length,
+        openLegs,
+        subscriptions: pushSubs.size,
+        pendingPushes: pushQueue.size,
+        failedPushes,
+        orphans,
+      };
     },
 
     async leaderboard(limit) {
@@ -2446,6 +2578,64 @@ export function d1Store(db) {
       await ensure();
       const rows = await db.prepare(`SELECT ${PLAYER_COLUMNS} FROM accounts WHERE nickname IS NOT NULL`).all();
       return rows?.results ?? [];
+    },
+    async adminListPlayers({ q, limit, offset }) {
+      await ensure();
+      const needle = String(q ?? '').toLowerCase();
+      const where = needle === '' ? 'nickname IS NOT NULL' : 'nickname IS NOT NULL AND nickname_key LIKE ?';
+      const args = needle === '' ? [] : [`%${needle}%`];
+      const totalRow = await db.prepare(`SELECT COUNT(*) AS n FROM accounts WHERE ${where}`).bind(...args).first();
+      const rows = await db
+        .prepare(
+          `SELECT ${PLAYER_COLUMNS} FROM accounts WHERE ${where}
+           ORDER BY xp DESC, nickname ASC LIMIT ? OFFSET ?`,
+        )
+        .bind(...args, limit, offset)
+        .all();
+      return { total: Number(totalRow?.n) || 0, rows: rows?.results ?? [] };
+    },
+    async adminPlayerStats(id) {
+      await ensure();
+      const [tokenRow, subRow, legRow, scoredRow] = await Promise.all([
+        db.prepare('SELECT COUNT(*) AS n FROM tokens WHERE account_id = ?').bind(id).first(),
+        db.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE account_id = ?').bind(id).first(),
+        db.prepare("SELECT COUNT(*) AS n FROM bet_legs WHERE account_id = ? AND status = 'pending'").bind(id).first(),
+        db.prepare('SELECT COUNT(*) AS n FROM scored_bets WHERE account_id = ?').bind(id).first(),
+      ]);
+      return {
+        tokens: Number(tokenRow?.n) || 0,
+        subscriptions: Number(subRow?.n) || 0,
+        pendingLegs: Number(legRow?.n) || 0,
+        scoredBets: Number(scoredRow?.n) || 0,
+      };
+    },
+    async adminHealth() {
+      await ensure();
+      const [playerRow, openLegRow, subRow, queueRow, failedRow] = await Promise.all([
+        db.prepare('SELECT COUNT(*) AS n FROM accounts WHERE nickname IS NOT NULL').first(),
+        db.prepare("SELECT COUNT(*) AS n FROM bet_legs WHERE status = 'pending'").first(),
+        db.prepare('SELECT COUNT(*) AS n FROM push_subs').first(),
+        db.prepare('SELECT COUNT(*) AS n FROM push_queue').first(),
+        db.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE failures >= 2').first(),
+      ]);
+      const tables = ['bet_legs', 'scored_bets', 'tokens', 'push_subs', 'push_queue', 'chat_messages'];
+      const orphanRows = await Promise.all(
+        tables.map((table) =>
+          db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE account_id NOT IN (SELECT id FROM accounts)`).first(),
+        ),
+      );
+      const orphans = {};
+      tables.forEach((table, i) => {
+        orphans[table] = Number(orphanRows[i]?.n) || 0;
+      });
+      return {
+        players: Number(playerRow?.n) || 0,
+        openLegs: Number(openLegRow?.n) || 0,
+        subscriptions: Number(subRow?.n) || 0,
+        pendingPushes: Number(queueRow?.n) || 0,
+        failedPushes: Number(failedRow?.n) || 0,
+        orphans,
+      };
     },
     async leaderboard(limit) {
       await ensure();

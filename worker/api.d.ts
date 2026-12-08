@@ -168,6 +168,19 @@ export interface SyncStore {
   replacePayload(id: string, payload: string, baseRevision: number, updatedAt: number): Promise<boolean>;
   leaderboard(limit: number): Promise<SyncAccount[]>;
   playerCount(): Promise<number>;
+  /** Read-only admin views: a page of players, one player's counts, and data health. */
+  adminListPlayers(query: { q: string; limit: number; offset: number }): Promise<{ total: number; rows: SyncAccount[] }>;
+  adminPlayerStats(
+    id: string,
+  ): Promise<{ tokens: number; subscriptions: number; pendingLegs: number; scoredBets: number }>;
+  adminHealth(): Promise<{
+    players: number;
+    openLegs: number;
+    subscriptions: number;
+    pendingPushes: number;
+    failedPushes: number;
+    orphans: Record<string, number>;
+  }>;
   bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
   /** Inserts a message and trims the room to the newest `keep` (200 by default). */
   chatAdd(
