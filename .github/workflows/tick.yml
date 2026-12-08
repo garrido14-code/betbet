@@ -10,8 +10,9 @@ name: Tick
 # also talks to an external dead-man's switch (healthchecks.io): a "start" ping
 # when the run begins and a success or /fail ping when it ends. If the schedule
 # stops, or a run hangs, no ping arrives and the monitor raises the alarm.
-# Set the repository secret HEARTBEAT_PING_URL to the check's ping URL; the steps
-# below skip themselves while it is empty.
+# Set the repository secret HEARTBEAT_PING_URL to the check's ping URL. While it
+# is empty the heartbeat steps fail the run on purpose, so an unarmed monitor is
+# loud instead of silent: a red run and a failed-run notification every tick.
 on:
   schedule:
     # Best effort: GitHub queues these and can start them several minutes late.
@@ -37,8 +38,8 @@ jobs:
           PING_URL: ${{ secrets.HEARTBEAT_PING_URL }}
         run: |
           if [ -z "$PING_URL" ]; then
-            echo "HEARTBEAT_PING_URL is not set; skipping the heartbeat."
-            exit 0
+            echo "::error::HEARTBEAT_PING_URL is not set: the dead-man's switch is unarmed, so a stopped schedule would alert nobody. Add the healthchecks.io check ping URL as a repository secret (Settings -> Secrets and variables -> Actions)."
+            exit 1
           fi
           curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
             "${PING_URL%/}/start" || echo "::warning::start ping failed"
@@ -99,8 +100,8 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           if [ -z "$PING_URL" ]; then
-            echo "HEARTBEAT_PING_URL is not set; skipping the heartbeat."
-            exit 0
+            echo "::error::HEARTBEAT_PING_URL is not set: this run reported no result to the dead-man's switch."
+            exit 1
           fi
           if [ "$JOB_STATUS" = "success" ]; then
             curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
