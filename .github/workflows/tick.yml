@@ -44,7 +44,10 @@ jobs:
           curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
             "${PING_URL%/}/start" || echo "::warning::start ping failed"
 
+      # Runs even when the heartbeat step above failed: a missing secret must not
+      # hide a stalled feed behind a shorter failure.
       - name: Fail when the feed has not confirmed results
+        if: always()
         run: |
           curl --fail-with-body --silent --show-error \
             --retry 2 --retry-delay 5 --max-time 30 \
