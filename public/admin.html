@@ -53,7 +53,12 @@
         border: 1px solid var(--line-2); border-radius: 10px;
         padding: 11px 12px; font-size: 15px; font-family: var(--mono);
       }
-      input:focus { outline: 2px solid rgba(201, 251, 75, 0.35); outline-offset: 1px; }
+      select {
+        background: var(--panel-2); color: var(--text);
+        border: 1px solid var(--line-2); border-radius: 10px;
+        padding: 11px 12px; font-size: 14px;
+      }
+      input:focus, select:focus { outline: 2px solid rgba(201, 251, 75, 0.35); outline-offset: 1px; }
       button {
         font: inherit; cursor: pointer; border-radius: 10px;
         border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text);
@@ -95,6 +100,9 @@
       }
       .note { color: var(--lime); font-size: 13px; min-height: 18px; margin-top: 12px; }
       .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+      .subhead { font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin: 0; }
+      .action-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+      .action-list button { text-align: left; font-family: var(--mono); font-size: 12px; padding: 8px 10px; }
       .danger { border-color: rgba(255, 85, 51, 0.5); color: var(--ember); }
       .danger:hover { border-color: var(--ember); }
       .overlay {
@@ -188,6 +196,11 @@
             <button id="detail-close" type="button">Fechar</button>
           </div>
           <div class="detail-grid" id="detail"></div>
+          <div class="row" style="justify-content: space-between; align-items: center; margin-top: 18px">
+            <h3 class="subhead">Ações recentes</h3>
+            <button id="player-actions-filter" type="button">Ver na auditoria</button>
+          </div>
+          <div class="action-list" id="player-actions"></div>
           <div class="actions">
             <button id="act-bank" type="button">Repor banca a 100</button>
             <button id="act-peak" type="button">Repor pico a 100</button>
@@ -196,7 +209,17 @@
         </div>
       </section>
 
-      <h2>Auditoria</h2>
+      <h2 id="audit-title">Auditoria</h2>
+      <form id="actions-filter" class="row" style="margin-bottom: 10px">
+        <input id="actions-target" type="search" placeholder="Alvo (nickname ou id)…" style="flex: 1; min-width: 160px" />
+        <input id="actions-action" type="search" placeholder="Ação…" style="flex: 1; min-width: 140px" />
+        <select id="actions-state" aria-label="Estado">
+          <option value="">Todos os estados</option>
+          <option value="1">OK</option>
+          <option value="0">Falhou</option>
+        </select>
+        <button type="submit">Filtrar</button>
+      </form>
       <div class="tablewrap">
         <table>
           <thead>
@@ -257,6 +280,7 @@
       const state = {
         token: '', page: 1, q: '', total: 0, size: 25, player: null,
         actionPage: 1, actionSize: 25, actionTotal: 0,
+        actionTarget: '', actionFilter: '', actionState: '',
       };
       let noteTimer = null;
       let pendingConfirm = null;
@@ -508,6 +532,9 @@
 
       async function loadActions() {
         const params = new URLSearchParams({ page: String(state.actionPage), size: String(state.actionSize) });
+        if (state.actionTarget) params.set('target', state.actionTarget);
+        if (state.actionFilter) params.set('action', state.actionFilter);
+        if (state.actionState) params.set('ok', state.actionState);
         const data = await api('/api/admin/actions?' + params.toString());
         state.actionTotal = Number(data.total) || 0;
         state.actionPage = Number(data.page) || 1;
@@ -523,6 +550,34 @@
         } catch (error) {
           showError(error.message);
         }
+      }
+
+      function renderPlayerActions(data) {
+        const box = el('player-actions');
+        box.replaceChildren();
+        if (!data.actions || data.actions.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'Sem ações registadas para este jogador.';
+          box.append(empty);
+          return;
+        }
+        for (const a of data.actions) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = when(a.at) + ' · ' + (a.action || '—') + (a.ok ? '' : ' · falhou');
+          button.addEventListener('click', () => openAction(a.id));
+          box.append(button);
+        }
+      }
+
+      async function loadPlayerActions(player) {
+        const params = new URLSearchParams({
+          target: player.nickname || player.id,
+          page: '1',
+          size: '10',
+        });
+        renderPlayerActions(await api('/api/admin/actions?' + params.toString()));
       }
 
       async function loadHealth() {
@@ -544,6 +599,7 @@
           const data = await api('/api/admin/player?id=' + encodeURIComponent(id));
           state.player = data.player;
           renderDetail(data.player);
+          await loadPlayerActions(data.player);
           showError('');
         } catch (error) {
           showError(error.message);
@@ -629,6 +685,28 @@
       });
       el('action-detail-close').addEventListener('click', () => {
         el('action-detail-section').classList.add('hidden');
+      });
+      el('actions-filter').addEventListener('submit', (event) => {
+        event.preventDefault();
+        state.actionTarget = el('actions-target').value.trim();
+        state.actionFilter = el('actions-action').value.trim();
+        state.actionState = el('actions-state').value;
+        state.actionPage = 1;
+        void loadActions().catch((error) => showError(error.message));
+      });
+      el('player-actions-filter').addEventListener('click', () => {
+        const player = state.player;
+        if (!player) return;
+        state.actionTarget = player.nickname || player.id || '';
+        state.actionFilter = '';
+        state.actionState = '';
+        el('actions-target').value = state.actionTarget;
+        el('actions-action').value = '';
+        el('actions-state').value = '';
+        state.actionPage = 1;
+        void loadActions()
+          .then(() => el('audit-title').scrollIntoView({ behavior: 'smooth', block: 'start' }))
+          .catch((error) => showError(error.message));
       });
 
       function askConfirm({ tag, title, message, nickname, run }) {

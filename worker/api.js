@@ -1854,8 +1854,19 @@ export async function handleApi(request, store, options = {}) {
   }
   if (method === 'GET' && path === '/admin/actions') {
     if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-    const { page, size } = pageQuery(new URL(request.url));
-    const { total, rows } = await store.adminListActions({ limit: size, offset: (page - 1) * size });
+    const url = new URL(request.url);
+    const { page, size } = pageQuery(url);
+    const target = (url.searchParams.get('target') ?? '').trim().slice(0, 40);
+    const action = (url.searchParams.get('action') ?? '').trim().slice(0, 40);
+    const okParam = (url.searchParams.get('ok') ?? '').trim();
+    const ok = okParam === '1' || okParam === 'true' ? true : okParam === '0' || okParam === 'false' ? false : undefined;
+    const { total, rows } = await store.adminListActions({
+      limit: size,
+      offset: (page - 1) * size,
+      target,
+      action,
+      ok,
+    });
     return respond(
       200,
       { ok: true, total, page, size, actions: rows.map((row) => adminActionRow(row)) },
@@ -2135,8 +2146,19 @@ export function memoryStore() {
     async adminRecordAction(row) {
       adminActions.push({ ...row });
     },
-    async adminListActions({ limit, offset }) {
-      const ordered = orderedAdminActions();
+    async adminListActions({ limit, offset, target = '', action = '', ok }) {
+      const targetNeedle = String(target).toLowerCase();
+      const actionNeedle = String(action).toLowerCase();
+      const ordered = orderedAdminActions().filter((row) => {
+        if (targetNeedle) {
+          const id = String(row.targetId ?? '').toLowerCase();
+          const nickname = String(row.targetNickname ?? '').toLowerCase();
+          if (!id.includes(targetNeedle) && !nickname.includes(targetNeedle)) return false;
+        }
+        if (actionNeedle && !String(row.action ?? '').toLowerCase().includes(actionNeedle)) return false;
+        if (ok !== undefined && Boolean(Number(row.ok ?? 1)) !== ok) return false;
+        return true;
+      });
       return { total: ordered.length, rows: ordered.slice(offset, offset + limit) };
     },
     async adminActionById(id) {
@@ -2950,12 +2972,32 @@ export function d1Store(db) {
         )
         .run();
     },
-    async adminListActions({ limit, offset }) {
+    async adminListActions({ limit, offset, target = '', action = '', ok }) {
       await ensure();
-      const totalRow = await db.prepare('SELECT COUNT(*) AS n FROM admin_actions').first();
+      const where = [];
+      const args = [];
+      if (target) {
+        where.push('(target_nickname LIKE ? OR target_id LIKE ?)');
+        args.push(`%${target}%`, `%${target}%`);
+      }
+      if (action) {
+        where.push('action LIKE ?');
+        args.push(`%${action}%`);
+      }
+      if (ok !== undefined) {
+        where.push('ok = ?');
+        args.push(ok ? 1 : 0);
+      }
+      const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const totalRow = await db
+        .prepare(`SELECT COUNT(*) AS n FROM admin_actions ${clause}`)
+        .bind(...args)
+        .first();
       const rows = await db
-        .prepare(`SELECT ${ADMIN_ACTION_COLUMNS} FROM admin_actions ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`)
-        .bind(limit, offset)
+        .prepare(
+          `SELECT ${ADMIN_ACTION_COLUMNS} FROM admin_actions ${clause} ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`,
+        )
+        .bind(...args, limit, offset)
         .all();
       return { total: Number(totalRow?.n) || 0, rows: rows?.results ?? [] };
     },

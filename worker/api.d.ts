@@ -195,7 +195,13 @@ export interface SyncStore {
   /** Appends one entry to the admin audit trail (never a token, PIN or payload). */
   adminRecordAction(row: AdminAction): Promise<void>;
   /** One page of audit entries, newest first, with the total count. */
-  adminListActions(query: { limit: number; offset: number }): Promise<{ total: number; rows: AdminAction[] }>;
+  adminListActions(query: {
+    limit: number;
+    offset: number;
+    target?: string;
+    action?: string;
+    ok?: boolean;
+  }): Promise<{ total: number; rows: AdminAction[] }>;
   /** One audit entry by id, or null when it does not exist. */
   adminActionById(id: string): Promise<AdminAction | null>;
   /** Deletes the account and writes the audit entry in one atomic operation. */

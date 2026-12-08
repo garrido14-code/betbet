@@ -394,6 +394,30 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect((await asAdmin(store, '/admin/action')).status).toBe(400);
   });
 
+  it('filters audit actions by target, action and state', async () => {
+    await store.adminRecordAction({
+      id: 'a1', at: 100, action: 'reset-bank', targetId: 'ana', targetNickname: 'ana', detail: null, ok: true,
+    });
+    await store.adminRecordAction({
+      id: 'a2', at: 200, action: 'delete-player', targetId: 'bruno', targetNickname: 'bruno', detail: null, ok: false,
+    });
+    await store.adminRecordAction({
+      id: 'a3', at: 300, action: 'reset-league', targetId: null, targetNickname: null, detail: null, ok: true,
+    });
+
+    const byTarget = await asAdmin(store, '/admin/actions?target=ana');
+    expect((await byTarget.json()).actions.map((a) => a.id)).toEqual(['a1']);
+
+    const byAction = await asAdmin(store, '/admin/actions?action=reset');
+    expect((await byAction.json()).actions.map((a) => a.id)).toEqual(['a3', 'a1']);
+
+    const byState = await asAdmin(store, '/admin/actions?ok=0');
+    expect((await byState.json()).actions.map((a) => a.id)).toEqual(['a2']);
+
+    const combined = await asAdmin(store, '/admin/actions?target=ana&action=reset&ok=1');
+    expect((await combined.json()).actions.map((a) => a.id)).toEqual(['a1']);
+  });
+
   it('takes the token only in a header on finalize, reset-league and assign-divisions', async () => {
     for (const route of ['/admin/finalize', '/admin/reset-league', '/admin/assign-divisions']) {
       const viaQuery = await handleApi(
@@ -691,6 +715,34 @@ describe('admin read-only panel (D1 store)', () => {
 
     expect(await store.adminActionById('a3')).toMatchObject({ id: 'a3', action: 'reset-bank' });
     expect(await store.adminActionById('missing')).toBeNull();
+  });
+
+  it('filters audit actions by target, action and state', async () => {
+    for (const [id, at, action, target, ok] of [
+      ['a1', 100, 'reset-bank', 'ana', true],
+      ['a2', 200, 'delete-player', 'bruno', false],
+      ['a3', 300, 'reset-league', null, true],
+    ]) {
+      await store.adminRecordAction({
+        id,
+        at,
+        action,
+        targetId: target,
+        targetNickname: target,
+        detail: null,
+        ok,
+      });
+    }
+
+    const byTarget = await store.adminListActions({ limit: 10, offset: 0, target: 'ana' });
+    expect(byTarget.rows.map((row) => row.id)).toEqual(['a1']);
+
+    const byAction = await store.adminListActions({ limit: 10, offset: 0, action: 'reset' });
+    expect(byAction.rows.map((row) => row.id)).toEqual(['a3', 'a1']);
+
+    const byState = await store.adminListActions({ limit: 10, offset: 0, ok: false });
+    expect(byState.rows.map((row) => row.id)).toEqual(['a2']);
+    expect(byState.total).toBe(1);
   });
 
   it('records and reads admin audit entries, newest first', async () => {
