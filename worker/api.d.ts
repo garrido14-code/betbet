@@ -206,6 +206,17 @@ export interface SyncStore {
     updatedAt: number,
     audit: AdminAction,
   ): Promise<boolean>;
+  /** Applies every division and the audit entry in one batch. */
+  adminAssignDivisions(
+    updates: { id: string; division: number }[],
+    audit: AdminAction,
+  ): Promise<number>;
+  /** Resets every account, the league markers and the audit entry in one batch. */
+  adminResetLeague(
+    updates: { id: string; division: number; payload: string | null; updatedAt: number }[],
+    markers: Record<string, string>,
+    audit: AdminAction,
+  ): Promise<number>;
   bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
   /** Inserts a message and trims the room to the newest `keep` (200 by default). */
   chatAdd(
@@ -231,6 +242,8 @@ export interface SyncStore {
   nextPlacementDivision(): Promise<number>;
   getLeagueState(key: string): Promise<string | null>;
   setLeagueState(key: string, value: string): Promise<void>;
+  /** Writes the marker and the audit entry in one atomic operation. */
+  setLeagueStateWithAudit(key: string, value: string, audit: AdminAction): Promise<void>;
   allAccounts(): Promise<SyncAccount[]>;
   /** The legs this push actually added: a row already there keeps its first arrival. */
   syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<IndexedLeg[]>;
@@ -355,10 +368,17 @@ export function ticketScore(
   odds?: number,
 ): { xp: number; wins: number; settled: number };
 export function assignDivisions(store: SyncStore): Promise<{ assigned: number }>;
+export function assignDivisionsWithAudit(store: SyncStore): Promise<{ assigned: number }>;
 export function finalizeWeek(store: SyncStore, weekKey: string): Promise<void>;
-export function finalizeWeekIfNeeded(store: SyncStore, now: number): Promise<{ finalized: boolean; week?: string }>;
+export function finalizeWeekIfNeeded(
+  store: SyncStore,
+  now: number,
+): Promise<{ finalized: boolean; week?: string; weeks: string[]; recaps: unknown[] }>;
 export function finalizeMonth(store: SyncStore, monthKey: string): Promise<void>;
-export function finalizeMonthIfNeeded(store: SyncStore, now: number): Promise<{ finalized: boolean; month?: string }>;
+export function finalizeMonthIfNeeded(
+  store: SyncStore,
+  now: number,
+): Promise<{ finalized: boolean; month?: string; months: string[] }>;
 export function finalizeLeagues(store: SyncStore, now: number): Promise<{ week: unknown; month: unknown }>;
 export function finalizeLeaguesAndNotify(store: SyncStore, now: number, push?: unknown): Promise<{ week: unknown; month: unknown }>;
 export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{ accountId: string; kind: 'promotion' | 'relegation'; division: number }[]>;

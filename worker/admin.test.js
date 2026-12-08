@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { d1Store, handleApi, memoryStore } from './api.js';
+import { d1Store, handleApi, memoryStore, weekKeyOf } from './api.js';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
 
@@ -213,6 +213,82 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     ).toBe(401);
   });
 
+  it('assigns divisions and writes one audit row', async () => {
+    for (let i = 0; i < 11; i += 1) {
+      await store.createPlayer(player(`p${i}`, { xp: 100 - i }));
+    }
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/assign-divisions', {
+        method: 'POST',
+        headers: { 'x-admin-token': SECRET },
+      }),
+      store,
+      ADMIN,
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).assigned).toBe(11);
+    expect(Number((await store.accountById('p10')).division)).toBe(2);
+    expect((await store.adminAudit(10))[0]).toMatchObject({ action: 'assign-divisions', ok: true });
+  });
+
+  it('resets the league and writes one audit row', async () => {
+    await store.createPlayer(
+      player('r1', {
+        xp: 42,
+        wins: 5,
+        settled: 5,
+        weeklyXp: 10,
+        monthlyXp: 9,
+        weekKey: '2026-W01',
+        monthKey: '2026-01',
+        weeklySettled: 1,
+        trophies: 2,
+        prizePoints: 50,
+        payload: JSON.stringify({ wallet: { balance: 999, bets: [] } }),
+      }),
+    );
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/reset-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': SECRET },
+      }),
+      store,
+      ADMIN,
+    );
+    expect(response.status).toBe(200);
+    const row = await store.accountById('r1');
+    expect(Number(row.xp)).toBe(0);
+    expect(JSON.parse(row.payload).wallet.balance).toBe(100);
+    expect(await store.getLeagueState('resetV2Done')).toBe('1');
+    expect((await store.adminAudit(10))[0]).toMatchObject({ action: 'reset-league', ok: true });
+  });
+
+  it('audits a finalize that actually closes a week', async () => {
+    const past = Date.now() - 8 * 86400000;
+    const week = weekKeyOf(past);
+    await store.createPlayer(
+      player('f1', { weeklyXp: 10, weeklySettled: 1, weekKey: week, division: 1 }),
+    );
+    await store.setLeagueState('lastFinalizedWeek', week);
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/finalize', {
+        method: 'POST',
+        headers: { 'x-admin-token': SECRET },
+      }),
+      store,
+      ADMIN,
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).week.finalized).toBe(true);
+
+    const entry = (await store.adminAudit(10)).find((row) => row.action === 'finalize-league');
+    expect(entry).toBeTruthy();
+    expect(JSON.parse(entry.detail).weeks).toContain(week);
+  });
+
   it('takes the token only in a header on finalize, reset-league and assign-divisions', async () => {
     for (const route of ['/admin/finalize', '/admin/reset-league', '/admin/assign-divisions']) {
       const viaQuery = await handleApi(
@@ -393,6 +469,65 @@ describe('admin read-only panel (D1 store)', () => {
     // A stale revision changes nothing and writes no audit row.
     expect(await store.adminResetWallet('ana', payload, before.revision, 1000, { ...audit, id: 'r2' })).toBe(false);
     expect(await store.adminAudit(10)).toHaveLength(1);
+  });
+
+  it('applies every division and the audit row in one batch', async () => {
+    await store.createPlayer(player('a'));
+    await store.createPlayer(player('b'));
+    const audit = {
+      id: 'ad',
+      at: 100,
+      action: 'assign-divisions',
+      targetId: null,
+      targetNickname: null,
+      detail: '{"assigned":2}',
+      ok: true,
+    };
+
+    expect(
+      await store.adminAssignDivisions(
+        [
+          { id: 'a', division: 2 },
+          { id: 'b', division: 3 },
+        ],
+        audit,
+      ),
+    ).toBe(2);
+    expect(Number((await store.accountById('a')).division)).toBe(2);
+    expect(Number((await store.accountById('b')).division)).toBe(3);
+    expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['assign-divisions']);
+  });
+
+  it('resets the accounts, markers and audit row in one batch', async () => {
+    await store.createPlayer(player('a', { xp: 5, weeklyXp: 3, weekKey: 'x', trophies: 2 }));
+    const audit = {
+      id: 'rl',
+      at: 100,
+      action: 'reset-league',
+      targetId: null,
+      targetNickname: null,
+      detail: '{"accounts":1}',
+      ok: true,
+    };
+    const updates = [
+      {
+        id: 'a',
+        division: 1,
+        payload: JSON.stringify({ wallet: { balance: 100, peak: 50, bets: [] } }),
+        updatedAt: 999,
+      },
+    ];
+
+    expect(
+      await store.adminResetLeague(updates, { resetV2Done: '1', divisionsAssignedV1: '1' }, audit),
+    ).toBe(1);
+    const row = await store.accountById('a');
+    expect(Number(row.xp)).toBe(0);
+    expect(Number(row.weeklyXp)).toBe(0);
+    expect(JSON.parse(row.payload).wallet.balance).toBe(100);
+    expect(await store.getLeagueState('resetV2Done')).toBe('1');
+    expect(await store.getLeagueState('divisionsAssignedV1')).toBe('1');
+    expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['reset-league']);
   });
 
   it('records and reads admin audit entries, newest first', async () => {

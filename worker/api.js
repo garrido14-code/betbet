@@ -1353,24 +1353,37 @@ export function monthKeyOf(ms) {
   return lisbonDateStr(ms).slice(0, 7);
 }
 
-/**
- * One-off assignment of divisions by the current global XP ranking: positions
- * 1-10 -> division 1, 11-20 -> division 2, and so on. New divisions are created
- * as needed (no fixed ceiling). Persisted via store.setDivision.
- */
-export async function assignDivisions(store) {
+/** The division each player would get from the current XP ranking. */
+async function plannedDivisions(store) {
   const players = await store.leaderboard(100000);
   // leaderboard returns rows already sorted by XP desc; re-sort defensively.
   const sorted = [...players].sort(
     (a, b) => (Number(b.xp) || 0) - (Number(a.xp) || 0) || (Number(b.wins) || 0) - (Number(a.wins) || 0),
   );
-  let i = 0;
-  for (const row of sorted) {
-    const division = Math.floor(i / 10) + 1;
-    await store.setDivision(row.id, division);
-    i += 1;
-  }
-  return { assigned: sorted.length };
+  return sorted.map((row, index) => ({ id: row.id, division: Math.floor(index / 10) + 1 }));
+}
+
+/**
+ * One-off assignment of divisions by the current global XP ranking: positions
+ * 1-10 -> division 1, 11-20 -> division 2, and so on. New divisions are created
+ * as needed (no fixed ceiling). Internal use (auto-assign on finalize): one
+ * write per player and no audit.
+ */
+export async function assignDivisions(store) {
+  const updates = await plannedDivisions(store);
+  for (const update of updates) await store.setDivision(update.id, update.division);
+  return { assigned: updates.length };
+}
+
+/**
+ * Admin action: every division and its audit row commit in one batch, so the
+ * ranking can never change without the record of who changed it.
+ */
+export async function assignDivisionsWithAudit(store) {
+  const updates = await plannedDivisions(store);
+  const audit = auditRow('assign-divisions', null, { assigned: updates.length });
+  await store.adminAssignDivisions(updates, audit);
+  return { assigned: updates.length };
 }
 
 const WEEKLY_PRIZES = { 1: [100, 50, 25], 2: [25, 12] };
@@ -1471,16 +1484,18 @@ export async function finalizeWeekIfNeeded(store, now) {
   let last = await store.getLeagueState('lastFinalizedWeek');
   if (last === null) {
     await store.setLeagueState('lastFinalizedWeek', currentWeek);
-    return { finalized: false, recaps: [] };
+    return { finalized: false, weeks: [], recaps: [] };
   }
-  if (last === currentWeek) return { finalized: false, recaps: [] };
+  if (last === currentWeek) return { finalized: false, weeks: [], recaps: [] };
   // Catch up any missed weeks (capped to avoid a runaway ping).
   const MAX_CATCHUP = 4;
   const allRecaps = [];
+  const finalizedWeeks = [];
   let finalizedAny = false;
   let iterations = 0;
   while (last !== currentWeek && iterations < MAX_CATCHUP) {
     iterations += 1;
+    finalizedWeeks.push(last);
     const { recaps } = await finalizeWeek(store, last);
     allRecaps.push(...recaps);
     finalizedAny = true;
@@ -1492,7 +1507,7 @@ export async function finalizeWeekIfNeeded(store, now) {
   if (last !== currentWeek) {
     await store.setLeagueState('lastFinalizedWeek', currentWeek);
   }
-  return { finalized: finalizedAny, week: last, recaps: allRecaps };
+  return { finalized: finalizedAny, week: last, weeks: finalizedWeeks, recaps: allRecaps };
 }
 
 export async function finalizeMonth(store, monthKey) {
@@ -1520,14 +1535,16 @@ export async function finalizeMonthIfNeeded(store, now) {
   let last = await store.getLeagueState('lastFinalizedMonth');
   if (last === null) {
     await store.setLeagueState('lastFinalizedMonth', currentMonth);
-    return { finalized: false };
+    return { finalized: false, months: [] };
   }
-  if (last === currentMonth) return { finalized: false };
+  if (last === currentMonth) return { finalized: false, months: [] };
   const MAX_CATCHUP = 2;
+  const finalizedMonths = [];
   let finalizedAny = false;
   let iterations = 0;
   while (last !== currentMonth && iterations < MAX_CATCHUP) {
     iterations += 1;
+    finalizedMonths.push(last);
     await finalizeMonth(store, last);
     finalizedAny = true;
     const [y, m] = last.split('-').map(Number);
@@ -1538,7 +1555,7 @@ export async function finalizeMonthIfNeeded(store, now) {
   if (last !== currentMonth) {
     await store.setLeagueState('lastFinalizedMonth', currentMonth);
   }
-  return { finalized: finalizedAny, month: last };
+  return { finalized: finalizedAny, month: last, months: finalizedMonths };
 }
 
 const FINALIZE_LOCK_TTL_MS = 5 * 60 * 1000;
@@ -1547,11 +1564,17 @@ async function acquireFinalizeLock(store, now) {
   return store.tryAcquireLock('lock:finalize', String(now), FINALIZE_LOCK_TTL_MS);
 }
 
-async function releaseFinalizeLock(store) {
+async function releaseFinalizeLock(store, audit) {
+  if (audit) {
+    // The audit entry and the lock release commit together: a finalization that
+    // gets this far can never be left without its record.
+    await store.setLeagueStateWithAudit('lock:finalize', '0', audit);
+    return;
+  }
   await store.setLeagueState('lock:finalize', '0');
 }
 
-export async function finalizeLeagues(store, now) {
+export async function finalizeLeagues(store, now, auditFactory) {
   // One-time: assign divisions by current XP ranking (guarded by marker).
   try {
     if ((await store.getLeagueState('divisionsAssignedV1')) !== '1') {
@@ -1564,12 +1587,22 @@ export async function finalizeLeagues(store, now) {
   if (!(await acquireFinalizeLock(store, now))) {
     return { recaps: [], locked: true };
   }
+  let audit = null;
   try {
     const week = await finalizeWeekIfNeeded(store, now);
-    const month = await finalizeMonthIfNeeded(store, now);
+    let month;
+    try {
+      month = await finalizeMonthIfNeeded(store, now);
+    } finally {
+      // Built even when the month step throws, so a week that was already
+      // finalized is still recorded by the lock release below.
+      if (typeof auditFactory === 'function' && (week.finalized || month?.finalized)) {
+        audit = auditFactory({ week, month, recaps: week.recaps || [] });
+      }
+    }
     return { week, month, recaps: week.recaps || [] };
   } finally {
-    await releaseFinalizeLock(store);
+    await releaseFinalizeLock(store, audit);
   }
 }
 
@@ -1595,15 +1628,38 @@ export async function creditAllPrizePoints(store) {
   }
 }
 
+function resetPayloadOf(payload) {
+  if (typeof payload !== 'string' || payload.length === 0) return payload ?? null;
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed?.wallet && typeof parsed.wallet === 'object') {
+      parsed.wallet.balance = 100;
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    /* keep the payload as it is */
+  }
+  return payload;
+}
+
 export async function resetLeagueMigration(store) {
   const done = await store.getLeagueState('resetV2Done');
   if (done === '1') return { skipped: true };
   const accounts = await store.allAccounts();
-  for (const a of accounts) await store.resetLeagueAccount(a.id);
-  await assignDivisions(store);
-  await store.setLeagueState('resetV2Done', '1');
-  await store.setLeagueState('divisionsAssignedV1', '1');
-  return { reset: accounts.length };
+  const now = Date.now();
+  // After the reset every XP and win is zero, so divisions follow nickname
+  // order — the same result the old reset-then-assign sequence produced.
+  const ranked = [...accounts].sort((a, b) => String(a.nickname).localeCompare(String(b.nickname)));
+  const divisionOf = new Map(ranked.map((row, index) => [row.id, Math.floor(index / 10) + 1]));
+  const updates = accounts.map((a) => ({
+    id: a.id,
+    division: divisionOf.get(a.id) || 1,
+    payload: resetPayloadOf(a.payload),
+    updatedAt: now,
+  }));
+  const audit = auditRow('reset-league', null, { accounts: updates.length });
+  await store.adminResetLeague(updates, { resetV2Done: '1', divisionsAssignedV1: '1' }, audit);
+  return { reset: updates.length };
 }
 
 
@@ -1694,14 +1750,21 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'GET' && path === '/tick') return tick(store, origin, options);
   if (method === 'POST' && path === '/admin/assign-divisions') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-    const result = await assignDivisions(store);
+    const result = await assignDivisionsWithAudit(store);
     return respond(200, { ok: true, ...result }, origin);
   }
   if (method === 'POST' && path === '/admin/finalize') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const now = Date.now();
-    const result = await finalizeLeagues(store, now);
-    if (result?.week?.finalized || result?.month?.finalized) await creditAllPrizePoints(store);
+    const result = await finalizeLeagues(store, now, (finished) =>
+      auditRow('finalize-league', null, {
+        weeks: Array.isArray(finished.week?.weeks) ? finished.week.weeks : [],
+        months: Array.isArray(finished.month?.months) ? finished.month.months : [],
+        recaps: Array.isArray(finished.recaps) ? finished.recaps.length : 0,
+      }),
+    );
+    const changed = Boolean(result?.week?.finalized || result?.month?.finalized);
+    if (changed) await creditAllPrizePoints(store);
     const recaps = Array.isArray(result?.recaps) ? result.recaps : [];
     if (result?.week?.finalized && recaps.length > 0 && options.push) {
       try {
@@ -1961,6 +2024,10 @@ export function memoryStore() {
     async setLeagueState(key, value) {
       leagueState.set(key, value);
     },
+    async setLeagueStateWithAudit(key, value, audit) {
+      leagueState.set(key, value);
+      adminActions.push({ ...audit });
+    },
     async tryAcquireLock(key, value, ttlMs) {
       const now = Date.now();
       const existing = leagueState.get(key);
@@ -2085,6 +2152,43 @@ export function memoryStore() {
       accounts.set(id, { ...row, payload, revision: baseRevision + 1, updatedAt });
       if (audit) adminActions.push({ ...audit });
       return true;
+    },
+    async adminAssignDivisions(updates, audit) {
+      for (const update of updates) {
+        const row = accounts.get(update.id);
+        if (!row) continue;
+        accounts.set(update.id, { ...row, division: update.division });
+      }
+      if (audit) adminActions.push({ ...audit });
+      return updates.length;
+    },
+    async adminResetLeague(updates, markers, audit) {
+      for (const update of updates) {
+        const row = accounts.get(update.id);
+        if (!row) continue;
+        accounts.set(update.id, {
+          ...row,
+          payload: update.payload,
+          xp: 0,
+          wins: 0,
+          settled: 0,
+          division: update.division,
+          weeklyXp: 0,
+          monthlyXp: 0,
+          weekKey: null,
+          monthKey: null,
+          weeklySettled: 0,
+          finalizedWeek: null,
+          finalizedMonth: null,
+          trophies: 0,
+          prizePoints: 0,
+          revision: (Number(row.revision) || 0) + 1,
+          updatedAt: update.updatedAt,
+        });
+      }
+      for (const [key, value] of Object.entries(markers)) leagueState.set(key, value);
+      if (audit) adminActions.push({ ...audit });
+      return updates.length;
     },
     async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
       chat.set(id, { id, accountId, nickname, body, at });
@@ -2430,6 +2534,20 @@ const PLAYER_COLUMNS =
 export function d1Store(db) {
   let ready = null;
   let bumps = 0;
+  const auditStatement = (audit) =>
+    db
+      .prepare(
+        'INSERT INTO admin_actions (id, at, action, target_id, target_nickname, detail, ok) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        audit.id,
+        audit.at,
+        audit.action,
+        audit.targetId ?? null,
+        audit.targetNickname ?? null,
+        audit.detail ?? null,
+        audit.ok ? 1 : 0,
+      );
   const ensure = () => {
     if (!ready) {
       ready = db
@@ -2678,6 +2796,15 @@ export function d1Store(db) {
         .bind(key, value)
         .run();
     },
+    async setLeagueStateWithAudit(key, value, audit) {
+      await ensure();
+      await db.batch([
+        db
+          .prepare('INSERT INTO league_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+          .bind(key, value),
+        auditStatement(audit),
+      ]);
+    },
     async tryAcquireLock(key, value, ttlMs) {
       await ensure();
       const now = Date.now();
@@ -2912,6 +3039,31 @@ export function d1Store(db) {
           ),
       ]);
       return (results?.[0]?.meta?.changes ?? 0) > 0;
+    },
+    async adminAssignDivisions(updates, audit) {
+      await ensure();
+      const statements = updates.map((update) =>
+        db.prepare('UPDATE accounts SET division = ? WHERE id = ?').bind(update.division, update.id),
+      );
+      statements.push(auditStatement(audit));
+      await db.batch(statements);
+      return updates.length;
+    },
+    async adminResetLeague(updates, markers, audit) {
+      await ensure();
+      const statements = updates.map((update) =>
+        db
+          .prepare(
+            'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, division = ?, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?',
+          )
+          .bind(update.payload, update.division, update.updatedAt, update.id),
+      );
+      for (const [key, value] of Object.entries(markers)) {
+        statements.push(db.prepare('INSERT OR REPLACE INTO league_state (key, value) VALUES (?, ?)').bind(key, value));
+      }
+      statements.push(auditStatement(audit));
+      await db.batch(statements);
+      return updates.length;
     },
     async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
       await ensure();
