@@ -955,10 +955,6 @@ async function adminSettle(request, store, origin, options) {
   return respond(200, { ok: true, ...result }, origin);
 }
 
-/**
- * Removes one player by nickname, for cleaning up test accounts. Authorised by
- * the same ADMIN_TOKEN as the sweep, and gone from the ranking immediately.
- */
 /** Public (non-secret) admin view of an account row: no hashes, no payload. */
 function adminPlayerRow(row) {
   let balance = null;
@@ -975,7 +971,6 @@ function adminPlayerRow(row) {
   return {
     id: row.id,
     nickname: row.nickname,
-    name: row.name,
     division: Number(row.division) || 1,
     xp: Number(row.xp) || 0,
     weeklyXp: Number(row.weeklyXp) || 0,
@@ -990,6 +985,10 @@ function adminPlayerRow(row) {
   };
 }
 
+/**
+ * Removes one player by nickname, for cleaning up test accounts. Authorised by
+ * the same ADMIN_TOKEN as the sweep, and gone from the ranking immediately.
+ */
 async function adminDeletePlayer(request, store, origin, options) {
   if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
 
@@ -1637,7 +1636,6 @@ export async function handleApi(request, store, options = {}) {
         ok: true,
         ...health,
         lastSweepAt: sweep?.at ?? null,
-        lastSweep: sweep?.detail ?? null,
         lastFinalizedWeek: lastWeek,
         lastFinalizedMonth: lastMonth,
       },
@@ -1671,8 +1669,6 @@ export async function handleApi(request, store, options = {}) {
           ...stats,
           weekKey: row.weekKey ?? null,
           monthKey: row.monthKey ?? null,
-          finalizedWeek: row.finalizedWeek ?? null,
-          finalizedMonth: row.finalizedMonth ?? null,
         },
       },
       origin,
