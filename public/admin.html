@@ -396,6 +396,7 @@
         const orphanTotal = Object.values(orphans).reduce((sum, n) => sum + (Number(n) || 0), 0);
         const sweepAge = h.lastSweepAgeMs == null ? '—' : age(h.lastSweepAgeMs);
         const schedulerAge = h.schedulerAgeMs == null ? 'sem sinal' : age(h.schedulerAgeMs);
+        const sweepFailed = Boolean(h.sweepFailed || h.lastSweepOk === false);
         const grid = el('health');
         grid.replaceChildren(
           stat('Contas', h.players),
@@ -404,10 +405,12 @@
           stat('Pushes pendentes', h.pendingPushes),
           stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
           stat('Órfãos', orphanTotal, orphanTotal > 0),
+          stat('Idade da varredura', sweepAge, sweepFailed),
           stat('Scheduler externo', schedulerAge, Boolean(h.schedulerStale)),
         );
         const parts = [];
         parts.push('Última varredura: ' + (h.lastSweepAt ? sweepAge + ' (' + when(h.lastSweepAt) + ')' : '—'));
+        parts.push('Resultado da varredura: ' + (sweepFailed ? (h.lastSweepStuck ? 'presa' : 'falhou') : h.lastSweepOk === true ? 'ok' : '—'));
         parts.push('Semana finalizada: ' + (h.lastFinalizedWeek || '—'));
         parts.push('Mês finalizado: ' + (h.lastFinalizedMonth || '—'));
         const broken = Object.entries(orphans)
@@ -416,11 +419,23 @@
         if (broken.length > 0) parts.push('Órfãos por tabela: ' + broken.join(', '));
         el('health-meta').textContent = parts.join(' · ');
         const warn = el('health-warn');
+        const warnings = [];
         if (h.schedulerStale) {
-          warn.textContent =
+          warnings.push(
             h.schedulerAgeMs == null
               ? '⚠ Scheduler externo sem sinal: nenhum /api/tick registado.'
-              : '⚠ Scheduler externo parado ' + age(h.schedulerAgeMs) + ': o /api/tick não está a ser chamado.';
+              : '⚠ Scheduler externo parado ' + age(h.schedulerAgeMs) + ': o /api/tick não está a ser chamado.',
+          );
+        }
+        if (sweepFailed) {
+          warnings.push(
+            h.lastSweepStuck
+              ? '⚠ A última varredura ficou presa há mais de 15 min.'
+              : '⚠ A última varredura falhou' + (h.lastSweepError ? ': ' + h.lastSweepError : '.'),
+          );
+        }
+        if (warnings.length > 0) {
+          warn.textContent = warnings.join(' ');
           warn.classList.remove('hidden');
         } else {
           warn.textContent = '';
