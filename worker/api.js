@@ -653,7 +653,7 @@ async function postChat(request, store, origin) {
 
 /** Takes one message down. The admin token is the same the sweep uses. */
 async function deleteChat(request, store, origin, options) {
-  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
   const id = new URL(request.url).pathname.replace(/^\/api\/chat\//, '');
   if (!id) return respond(400, { error: 'Falta o id' }, origin);
   await store.chatDelete(id);
@@ -852,8 +852,8 @@ function adminToken(request) {
 }
 
 /**
- * Legacy check that also accepts `?token=` (the external scheduler and chat
- * moderation). Every `/api/admin/*` route uses `adminHeaderAuthorised`.
+ * Legacy check that also accepts `?token=`, for the external scheduler on
+ * `/api/settle`. All other privileged routes use `adminHeaderAuthorised`.
  */
 export function adminAuthorised(request, options) {
   const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
@@ -862,9 +862,10 @@ export function adminAuthorised(request, options) {
 }
 
 /**
- * Admin routes take the token in a header only. A token in the query string
- * ends up in logs, history and referrers, which is not acceptable for actions
- * that change someone's account or for reports that expose player data.
+ * Privileged routes take the token in a header only. A token in the query
+ * string ends up in logs, history and referrers, which is not acceptable for
+ * actions that change someone's account, delete a chat message, or expose
+ * player data.
  */
 export function adminHeaderAuthorised(request, options) {
   const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';

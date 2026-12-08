@@ -196,9 +196,19 @@ describe('the room', () => {
         store,
         { adminToken: 'segredo' },
       );
+    const viaQuery = (token) =>
+      handleApi(
+        new Request(`https://betbet.test/api/chat/${message.id}?token=${token}`, { method: 'DELETE' }),
+        store,
+        { adminToken: 'segredo' },
+      );
 
     expect((await admin('')).status).toBe(401);
     expect((await admin('errado')).status).toBe(401);
+    expect((await viaQuery('segredo')).status).toBe(401);
+    // The rejected query attempt left the message in place.
+    const stillThere = await (await send(store, 'GET', '/chat', { token: ana.token })).json();
+    expect(stillThere.messages).toHaveLength(1);
     expect((await admin('segredo')).status).toBe(204);
     const left = await (await send(store, 'GET', '/chat', { token: ana.token })).json();
     expect(left.messages).toHaveLength(0);

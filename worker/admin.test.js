@@ -214,7 +214,9 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     const audit = await recentActions(store);
     expect(audit.map((row) => row.action)).toEqual(['reset-peak', 'reset-bank']);
     expect(audit.every((row) => row.targetNickname === 'ana' && row.ok === true)).toBe(true);
-    expect(JSON.stringify(audit)).not.toContain('1234');
+    // Ids and timestamps are not secrets and can contain the PIN by chance.
+    const safe = audit.map(({ id, at, targetId, ...rest }) => rest);
+    expect(JSON.stringify(safe)).not.toContain('1234');
   });
 
   it('deletes a player only with the matching nickname, and audits it', async () => {
