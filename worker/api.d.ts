@@ -331,8 +331,8 @@ export interface SyncStore {
   markSweep(at: number, detail: Omit<SweepResult, 'closed'> & { ok: boolean; cron?: string | null; error?: string }): Promise<void>;
   lastSweep(): Promise<{ at: number; detail: unknown } | null>;
   /** When the external scheduler last pinged `/api/tick`. */
-  markSchedulerPing(at: number): Promise<void>;
-  lastSchedulerPing(): Promise<number | null>;
+  markSchedulerPing(at: number, source?: 'primary' | 'cron'): Promise<void>;
+  lastSchedulerPing(source?: 'primary' | 'cron'): Promise<number | null>;
   /** When the feed last answered every group a sweep asked about. */
   markConfirmed(at: number): Promise<void>;
   lastConfirmed(): Promise<number | null>;
@@ -360,11 +360,13 @@ export interface SyncStore {
 
 export interface ApiOptions {
   adminToken?: string;
+  /** Dedicated secret for the scheduler ping; falls back to adminToken when absent. */
+  tickToken?: string;
   afterPush?: () => void;
   /** Runs after the caller is authenticated and before verdicts are read. */
   beforeSettlements?: () => Promise<unknown> | void;
-  /** The public `/api/tick` sweep an external scheduler pings. */
-  tick?: () => Promise<unknown> | unknown;
+  /** The `/api/tick` sweep; receives the source ('primary' or 'cron'). */
+  tick?: (source?: string) => Promise<unknown> | unknown;
   /** VAPID material for result notifications; absent when not configured. */
   push?: PushConfig | null;
 }
