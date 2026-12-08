@@ -101,3 +101,53 @@ Se um tick ficar vermelho com `HEARTBEAT_PING_URL is not set`, o segredo não
 existe ou tem outro nome — repete o passo 2. Se ficar vermelho com
 `::warning::start ping failed` ou `::warning::failure ping failed`, o segredo
 existe mas o Ping URL está errado.
+
+## 5. Agendamento redundante
+
+O cron do GitHub é *best effort*: sob carga ele atrasa e às vezes larga execuções
+inteiras. A 8 de dezembro de 2026 o `Tick` correu às 11:29 e não voltou a correr
+em quase uma hora, com um cron de cinco em cinco minutos.
+
+### Já no repositório: `.github/workflows/tick-backup.yml`
+
+Corre no minuto `1,6,11,…,56` (um minuto fora da grelha do `Tick`) e é um
+**preenchedor de falhas**, não um segundo heartbeat:
+
+1. lê `/api/scheduler/status`;
+2. se o último tick do scheduler tem menos de 5 minutos, não faz nada (com o
+   primário saudável não gasta nem uma chamada ao feed);
+3. se não há tick recente — ou se o estado vem 503, porque a última varredura
+   falhou — chama `/api/tick` e volta a ler o estado, falhando o run se ainda
+   estiver doente.
+
+Nunca toca no healthchecks: o alarme tem de continuar a ser um sinal só. Se o
+agendamento do GitHub parar, o backup mantém a app a varrer mas o check fica
+**Down** — é isso que te diz que a via primária morreu.
+
+`/api/tick` aguenta chamadas a mais: `sweepIfDue` escreve o claim antes de
+varrer (duas invocações nunca varrem ao mesmo tempo) e a janela do scheduler é de
+50 segundos, por isso um backup atrasado não duplica trabalho.
+
+### Via verdadeiramente externa (opcional)
+
+O backup acima vive no mesmo GitHub, por isso partilha a infraestrutura que
+falhou. Para independência real, um cron HTTP externo a apontar ao endpoint
+público chega — qualquer serviço que faça `GET` a uma URL de 5 em 5 minutos,
+por exemplo o cron-job.org (gratuito, mínimo de 1 minuto):
+
+- **URL**: `https://betbet-1hilb9.freebuff.site/api/tick`
+- **Método**: `GET`, sem cabeçalhos nem corpo (a rota é pública e idempotente)
+- **Intervalo**: 5 minutos
+
+Duas regras:
+
+- **Não** apontes este cron ao Ping URL do healthchecks: o monitor mede o
+  agendamento do GitHub, e um ping externo esconderia exactamente a falha que
+  ele existe para apanhar.
+- Se quiseres alerta do lado externo, cria um segundo job para
+  `https://betbet-1hilb9.freebuff.site/api/scheduler/status` e trata `503` como
+  falha — é o mesmo contrato que o `Scheduler watchdog` usa.
+
+O `worker/index.js` já exporta `scheduled`, o handler de Cron Triggers do
+Cloudflare, para o dia em que o Worker corra num host que aceite `triggers` (o
+manifesto do Sites rejeita esse campo). Aí esta secção deixa de ser necessária.

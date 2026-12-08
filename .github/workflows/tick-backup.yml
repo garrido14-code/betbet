@@ -1,0 +1,53 @@
+name: Tick backup
+
+# GitHub's scheduler drops or delays runs under load: on 8 December 2026 the
+# primary Tick workflow went from 11:29 to past 12:12 without a run on a
+# five-minute cron. This workflow is the same sweep on a different minute grid,
+# so a slot dropped in one schedule is usually covered by the other.
+#
+# It is a gap filler, not a second heartbeat. It first reads
+# /api/scheduler/status and only calls /api/tick when the last scheduler tick is
+# older than five minutes, so while tick.yml works it sweeps nothing and costs
+# the feed no extra upstream fetches. It deliberately never pings the
+# healthchecks check: the dead-man's switch stays a single signal, or a working
+# backup would hide a dead primary scheduler.
+on:
+  schedule:
+    # One minute off the primary grid (2,7,12,...): the two schedules are
+    # dropped independently, so a slot lost above is retried here a minute later.
+    - cron: '1,6,11,16,21,26,31,36,41,46,51,56 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tick-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fill the gap when the primary tick missed its slot
+        run: |
+          set -euo pipefail
+          base=https://betbet-1hilb9.freebuff.site
+          body=$(mktemp)
+          code=$(curl -sS --max-time 20 --retry 2 --retry-delay 5 \
+            -o "$body" -w '%{http_code}' "$base/api/scheduler/status" || true)
+          cat "$body"
+          echo
+          age=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("lastSchedulerAt"); n=d.get("now") or 0; print(-1 if a is None else int(max(0, (n-a)/1000)))' "$body" 2>/dev/null || echo -1)
+          echo "HTTP $code, ultimo tick do scheduler ha ${age}s"
+          if [ "$code" = "200" ] && [ "$age" -ge 0 ] && [ "$age" -lt 300 ]; then
+            echo "O scheduler primario esta fresco: o backup nao varre."
+            exit 0
+          fi
+          echo "Sem tick recente: o backup chama /api/tick."
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 "$base/api/tick"
+          echo
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 "$base/api/scheduler/status"
+          echo
