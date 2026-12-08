@@ -1038,8 +1038,11 @@ async function adminDeletePlayer(request, store, origin, options) {
     return respond(400, { error: 'Escreve o nickname para confirmar' }, origin);
   }
 
-  await store.deleteAccount(player.id);
-  await store.adminRecordAction(auditRow('delete-player', player, { nickname: player.nickname }));
+  const removed = await store.adminDeleteAccount(
+    player.id,
+    auditRow('delete-player', player, { nickname: player.nickname }),
+  );
+  if (!removed) return respond(409, { error: 'O jogador já não existe' }, origin);
   return respond(200, { ok: true, nickname: player.nickname }, origin);
 }
 
@@ -1077,18 +1080,17 @@ async function adminResetPlayer(request, store, origin, options) {
 
   const revision = Number(player.revision) || 0;
   const now = Date.now();
-  const saved = await store.replacePayload(id, payload, revision, now);
-  if (!saved) {
-    await store.adminRecordAction(
-      auditRow(field === 'peak' ? 'reset-peak' : 'reset-bank', player, { field }, false),
-    );
-    return respond(409, { error: 'A banca mudou entretanto; tenta outra vez' }, origin);
-  }
+  const action = field === 'peak' ? 'reset-peak' : 'reset-bank';
+  const saved = await store.adminResetWallet(
+    id,
+    payload,
+    revision,
+    now,
+    auditRow(action, player, { field, value: 100 }),
+  );
+  if (!saved) return respond(409, { error: 'A banca mudou entretanto; tenta outra vez' }, origin);
 
   const updated = { ...player, payload, revision: revision + 1, updatedAt: now };
-  await store.adminRecordAction(
-    auditRow(field === 'peak' ? 'reset-peak' : 'reset-bank', player, { field, value: 100 }),
-  );
   return respond(200, { ok: true, player: adminPlayerRow(updated) }, origin);
 }
 
@@ -1691,12 +1693,12 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
   if (method === 'GET' && path === '/tick') return tick(store, origin, options);
   if (method === 'POST' && path === '/admin/assign-divisions') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await assignDivisions(store);
     return respond(200, { ok: true, ...result }, origin);
   }
   if (method === 'POST' && path === '/admin/finalize') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const now = Date.now();
     const result = await finalizeLeagues(store, now);
     if (result?.week?.finalized || result?.month?.finalized) await creditAllPrizePoints(store);
@@ -1764,7 +1766,7 @@ export async function handleApi(request, store, options = {}) {
     );
   }
   if (method === 'POST' && path === '/admin/reset-league') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await resetLeagueMigration(store);
     return respond(200, { ok: true, ...result }, origin);
   }
@@ -1799,6 +1801,15 @@ export function memoryStore() {
     const adminActions = [];
     let sweepState = null;
   let confirmedAt = null;
+  const forgetAccount = (id) => {
+    accounts.delete(id);
+    for (const [hash, owner] of tokens) if (owner === id) tokens.delete(hash);
+    for (const [key, leg] of legs) if (leg.accountId === id) legs.delete(key);
+    for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
+    for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
+    for (const [seq, row] of pushQueue) if (row.accountId === id) pushQueue.delete(seq);
+    for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
+  };
   const legKey = (accountId, betId, matchId) => `${accountId}|${betId}|${matchId}`;
   const betKey = (accountId, betId) => `${accountId}|${betId}`;
 
@@ -2060,13 +2071,20 @@ export function memoryStore() {
       return next;
     },
     async deleteAccount(id) {
-      accounts.delete(id);
-      for (const [hash, owner] of tokens) if (owner === id) tokens.delete(hash);
-      for (const [key, leg] of legs) if (leg.accountId === id) legs.delete(key);
-      for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
-      for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
-      for (const [seq, row] of pushQueue) if (row.accountId === id) pushQueue.delete(seq);
-      for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
+      forgetAccount(id);
+    },
+    async adminDeleteAccount(id, audit) {
+      if (!accounts.has(id)) return false;
+      forgetAccount(id);
+      if (audit) adminActions.push({ ...audit });
+      return true;
+    },
+    async adminResetWallet(id, payload, baseRevision, updatedAt, audit) {
+      const row = accounts.get(id);
+      if (!row || row.revision !== baseRevision) return false;
+      accounts.set(id, { ...row, payload, revision: baseRevision + 1, updatedAt });
+      if (audit) adminActions.push({ ...audit });
+      return true;
     },
     async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
       chat.set(id, { id, accountId, nickname, body, at });
@@ -2844,6 +2862,56 @@ export function d1Store(db) {
         db.prepare('DELETE FROM chat_messages WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
       ]);
+    },
+    async adminDeleteAccount(id, audit) {
+      await ensure();
+      // The audit insert runs first and only when the account still exists, so
+      // the delete and its record commit or roll back together.
+      const results = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO admin_actions (id, at, action, target_id, target_nickname, detail, ok)
+             SELECT ?, ?, ?, ?, ?, ?, 1 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)`,
+          )
+          .bind(audit.id, audit.at, audit.action, audit.targetId ?? null, audit.targetNickname ?? null, audit.detail ?? null, id),
+        db.prepare('DELETE FROM bet_legs WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM push_queue WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM chat_messages WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
+      ]);
+      return (results?.[0]?.meta?.changes ?? 0) > 0;
+    },
+    async adminResetWallet(id, payload, baseRevision, updatedAt, audit) {
+      await ensure();
+      // The audit insert is guarded by the exact post-update revision and
+      // timestamp, so it only lands when this update is the one that applied.
+      const results = await db.batch([
+        db
+          .prepare('UPDATE accounts SET payload = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?')
+          .bind(payload, updatedAt, id, baseRevision),
+        db
+          .prepare(
+            `INSERT INTO admin_actions (id, at, action, target_id, target_nickname, detail, ok)
+             SELECT ?, ?, ?, ?, ?, ?, 1
+             WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ? AND revision = ? AND updated_at = ? AND payload = ?)`,
+          )
+          .bind(
+            audit.id,
+            audit.at,
+            audit.action,
+            audit.targetId ?? null,
+            audit.targetNickname ?? null,
+            audit.detail ?? null,
+            id,
+            baseRevision + 1,
+            updatedAt,
+            payload,
+          ),
+      ]);
+      return (results?.[0]?.meta?.changes ?? 0) > 0;
     },
     async chatAdd({ id, accountId, nickname, body, at }, keep = CHAT_KEEP) {
       await ensure();

@@ -196,6 +196,16 @@ export interface SyncStore {
   adminRecordAction(row: AdminAction): Promise<void>;
   /** The most recent audit entries, newest first. */
   adminAudit(limit: number): Promise<AdminAction[]>;
+  /** Deletes the account and writes the audit entry in one atomic operation. */
+  adminDeleteAccount(id: string, audit: AdminAction): Promise<boolean>;
+  /** Rewrites the wallet payload and writes the audit entry in one atomic operation. */
+  adminResetWallet(
+    id: string,
+    payload: string,
+    baseRevision: number,
+    updatedAt: number,
+    audit: AdminAction,
+  ): Promise<boolean>;
   bumpAttempt(bucket: string, windowMs: number, now: number): Promise<{ count: number; expiresAt: number }>;
   /** Inserts a message and trims the room to the newest `keep` (200 by default). */
   chatAdd(

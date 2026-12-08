@@ -212,6 +212,30 @@ describe('admin writes: confirmation, audit and header-only token', () => {
       (await post('/admin/player/reset', { id: ana.accountId, field: 'bank', confirm: 'ana' }, ADMIN, 'errado')).status,
     ).toBe(401);
   });
+
+  it('takes the token only in a header on finalize, reset-league and assign-divisions', async () => {
+    for (const route of ['/admin/finalize', '/admin/reset-league', '/admin/assign-divisions']) {
+      const viaQuery = await handleApi(
+        new Request(`https://betbet.test/api${route}?token=${SECRET}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        }),
+        store,
+        ADMIN,
+      );
+      expect(viaQuery.status).toBe(401);
+
+      const viaHeader = await handleApi(
+        new Request(`https://betbet.test/api${route}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-admin-token': SECRET },
+        }),
+        store,
+        ADMIN,
+      );
+      expect(viaHeader.status).toBe(200);
+    }
+  });
 });
 
 function sqliteD1(db) {
@@ -323,6 +347,52 @@ describe('admin read-only panel (D1 store)', () => {
     expect(health.failedPushes).toBe(0);
     expect(health.orphans.tokens).toBe(1);
     expect(health.orphans.bet_legs).toBe(0);
+  });
+
+  it('deletes the account and writes the audit row in the same batch', async () => {
+    await store.createPlayer(player('ana'));
+    const audit = {
+      id: 'd1',
+      at: 100,
+      action: 'delete-player',
+      targetId: 'ana',
+      targetNickname: 'ana',
+      detail: '{"nickname":"ana"}',
+      ok: true,
+    };
+
+    expect(await store.adminDeleteAccount('ana', audit)).toBe(true);
+    expect(await store.accountById('ana')).toBeNull();
+    expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['delete-player']);
+
+    // The account is already gone: nothing is deleted and no new row lands.
+    expect(await store.adminDeleteAccount('ana', { ...audit, id: 'd2' })).toBe(false);
+    expect(await store.adminAudit(10)).toHaveLength(1);
+  });
+
+  it('rewrites the wallet and audits only when the revision matches', async () => {
+    await store.createPlayer(player('ana'));
+    const before = await store.accountById('ana');
+    const payload = JSON.stringify({ wallet: { balance: 100, peak: 50, bets: [] } });
+    const audit = {
+      id: 'r1',
+      at: 100,
+      action: 'reset-bank',
+      targetId: 'ana',
+      targetNickname: 'ana',
+      detail: '{"field":"balance"}',
+      ok: true,
+    };
+
+    expect(await store.adminResetWallet('ana', payload, before.revision, 999, audit)).toBe(true);
+    const after = await store.accountById('ana');
+    expect(after.revision).toBe(before.revision + 1);
+    expect(JSON.parse(after.payload).wallet.balance).toBe(100);
+    expect(await store.adminAudit(10)).toHaveLength(1);
+
+    // A stale revision changes nothing and writes no audit row.
+    expect(await store.adminResetWallet('ana', payload, before.revision, 1000, { ...audit, id: 'r2' })).toBe(false);
+    expect(await store.adminAudit(10)).toHaveLength(1);
   });
 
   it('records and reads admin audit entries, newest first', async () => {
