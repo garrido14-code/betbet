@@ -62,9 +62,31 @@ describe('admin read-only panel (memory store)', () => {
       '/admin/player?id=x',
       '/admin/actions',
       '/admin/action?id=x',
+      '/admin/late-settled',
+      '/admin/arrival-paid',
     ]) {
       expect((await send(store, 'GET', path)).status).toBe(401);
       expect((await asAdmin(store, path, { adminToken: 'errado' })).status).toBe(401);
+    }
+  });
+
+  it('takes the token only in a header on every admin read route', async () => {
+    for (const path of [
+      '/admin/health',
+      '/admin/players',
+      '/admin/player?id=x',
+      '/admin/actions',
+      '/admin/action?id=x',
+      '/admin/late-settled',
+      '/admin/arrival-paid',
+    ]) {
+      const separator = path.includes('?') ? '&' : '?';
+      const viaQuery = await handleApi(
+        new Request(`https://betbet.test/api${path}${separator}token=${SECRET}`),
+        store,
+        ADMIN,
+      );
+      expect(viaQuery.status).toBe(401);
     }
   });
 

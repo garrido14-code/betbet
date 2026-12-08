@@ -16,7 +16,7 @@
  * the same "only write what changed" rule.
  */
 
-import { adminAuthorised } from './api.js';
+import { adminHeaderAuthorised } from './api.js';
 import { feedDayKey } from './feed.js';
 import {
   ODDS_LEAGUES,
@@ -1094,7 +1094,7 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
  * `at` is also the last time the calibration actually moved.
  */
 export async function handleCalibrationReport(request, deps = {}) {
-  if (!adminAuthorised(request, { adminToken: deps.adminToken })) {
+  if (!adminHeaderAuthorised(request, { adminToken: deps.adminToken })) {
     return reply({ error: 'Sem autorização' }, 401);
   }
 

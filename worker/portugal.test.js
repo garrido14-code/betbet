@@ -676,14 +676,26 @@ describe('a calibração do modelo', () => {
     const url = 'https://betbet.test/api/admin/calibration';
     const closed = await handleCalibrationReport(new Request(url), { store, adminToken: 'segredo' });
     expect(closed.status).toBe(401);
-    const wrong = await handleCalibrationReport(new Request(`${url}?token=outro`), { store, adminToken: 'segredo' });
+    const wrong = await handleCalibrationReport(
+      new Request(url, { headers: { 'x-admin-token': 'outro' } }),
+      { store, adminToken: 'segredo' },
+    );
     expect(wrong.status).toBe(401);
-
-    const res = await handleCalibrationReport(new Request(`${url}?token=segredo`), {
+    const viaQuery = await handleCalibrationReport(new Request(`${url}?token=segredo`), {
       store,
       adminToken: 'segredo',
       now: T0 + 1000,
     });
+    expect(viaQuery.status).toBe(401);
+
+    const res = await handleCalibrationReport(
+      new Request(url, { headers: { 'x-admin-token': 'segredo' } }),
+      {
+        store,
+        adminToken: 'segredo',
+        now: T0 + 1000,
+      },
+    );
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toMatchObject({
@@ -719,11 +731,14 @@ describe('a calibração do modelo', () => {
 
     // Sem época guardada, o diagnóstico diz zero e um trio nulo.
     const empty = calibrationStore();
-    const none = await handleCalibrationReport(new Request(`${url}?token=segredo`), {
-      store: empty,
-      adminToken: 'segredo',
-      now: T0,
-    });
+    const none = await handleCalibrationReport(
+      new Request(url, { headers: { 'x-admin-token': 'segredo' } }),
+      {
+        store: empty,
+        adminToken: 'segredo',
+        now: T0,
+      },
+    );
     expect(await none.json()).toMatchObject({
       stored: 0,
       samples: 0,

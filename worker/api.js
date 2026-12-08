@@ -855,9 +855,9 @@ export function adminAuthorised(request, options) {
 }
 
 /**
- * Write routes take the token in a header only. A token in the query string
+ * Admin routes take the token in a header only. A token in the query string
  * ends up in logs, history and referrers, which is not acceptable for actions
- * that change someone's account.
+ * that change someone's account or for reports that expose player data.
  */
 export function adminHeaderAuthorised(request, options) {
   const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
@@ -945,12 +945,12 @@ export async function arrivalPaid(store, options = {}) {
  * Same ADMIN_TOKEN as the rest of the admin routes.
  */
 async function adminArrivalPaid(request, store, origin, options) {
-  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
   return respond(200, { ok: true, ...(await arrivalPaid(store)) }, origin);
 }
 
 async function adminLateSettled(request, store, origin, options) {
-  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
   return respond(200, { ok: true, ...(await lateSettled(store)) }, origin);
 }
 
@@ -1804,7 +1804,7 @@ export async function handleApi(request, store, options = {}) {
     return respond(200, { ok: true, ...result }, origin);
   }
   if (method === 'GET' && path === '/admin/health') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const [health, sweep, lastWeek, lastMonth] = await Promise.all([
       store.adminHealth(),
       store.lastSweep().catch(() => null),
@@ -1824,7 +1824,7 @@ export async function handleApi(request, store, options = {}) {
     );
   }
   if (method === 'GET' && path === '/admin/players') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const url = new URL(request.url);
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 40);
     const { page, size } = pageQuery(url);
@@ -1832,7 +1832,7 @@ export async function handleApi(request, store, options = {}) {
     return respond(200, { ok: true, total, page, size, players: rows.map(adminPlayerRow) }, origin);
   }
   if (method === 'GET' && path === '/admin/player') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const id = (new URL(request.url).searchParams.get('id') ?? '').trim();
     if (!id) return respond(400, { error: 'Falta o id' }, origin);
     const row = await store.accountById(id);
@@ -1853,7 +1853,7 @@ export async function handleApi(request, store, options = {}) {
     );
   }
   if (method === 'GET' && path === '/admin/actions') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const url = new URL(request.url);
     const { page, size } = pageQuery(url);
     const target = (url.searchParams.get('target') ?? '').trim().slice(0, 40);
@@ -1874,7 +1874,7 @@ export async function handleApi(request, store, options = {}) {
     );
   }
   if (method === 'GET' && path === '/admin/action') {
-    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const id = (new URL(request.url).searchParams.get('id') ?? '').trim();
     if (!id) return respond(400, { error: 'Falta o id' }, origin);
     const row = await store.adminActionById(id);
