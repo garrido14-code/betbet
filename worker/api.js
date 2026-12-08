@@ -1859,7 +1859,7 @@ export async function handleApi(request, store, options = {}) {
     const target = (url.searchParams.get('target') ?? '').trim().slice(0, 40);
     const action = (url.searchParams.get('action') ?? '').trim().slice(0, 40);
     const okParam = (url.searchParams.get('ok') ?? '').trim();
-    const ok = okParam === '1' || okParam === 'true' ? true : okParam === '0' || okParam === 'false' ? false : undefined;
+    const ok = okParam === '1' ? true : okParam === '0' ? false : undefined;
     const { total, rows } = await store.adminListActions({
       limit: size,
       offset: (page - 1) * size,
@@ -2147,14 +2147,9 @@ export function memoryStore() {
       adminActions.push({ ...row });
     },
     async adminListActions({ limit, offset, target = '', action = '', ok }) {
-      const targetNeedle = String(target).toLowerCase();
       const actionNeedle = String(action).toLowerCase();
       const ordered = orderedAdminActions().filter((row) => {
-        if (targetNeedle) {
-          const id = String(row.targetId ?? '').toLowerCase();
-          const nickname = String(row.targetNickname ?? '').toLowerCase();
-          if (!id.includes(targetNeedle) && !nickname.includes(targetNeedle)) return false;
-        }
+        if (target && row.targetId !== target && row.targetNickname !== target) return false;
         if (actionNeedle && !String(row.action ?? '').toLowerCase().includes(actionNeedle)) return false;
         if (ok !== undefined && Boolean(Number(row.ok ?? 1)) !== ok) return false;
         return true;
@@ -2977,8 +2972,8 @@ export function d1Store(db) {
       const where = [];
       const args = [];
       if (target) {
-        where.push('(target_nickname LIKE ? OR target_id LIKE ?)');
-        args.push(`%${target}%`, `%${target}%`);
+        where.push('(target_nickname = ? OR target_id = ?)');
+        args.push(target, target);
       }
       if (action) {
         where.push('action LIKE ?');

@@ -394,22 +394,28 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect((await asAdmin(store, '/admin/action')).status).toBe(400);
   });
 
-  it('filters audit actions by target, action and state', async () => {
+  it('filters audit actions by exact target, action and state', async () => {
     await store.adminRecordAction({
-      id: 'a1', at: 100, action: 'reset-bank', targetId: 'ana', targetNickname: 'ana', detail: null, ok: true,
+      id: 'a1', at: 100, action: 'reset-bank', targetId: 'id-ana', targetNickname: 'ana', detail: null, ok: true,
     });
     await store.adminRecordAction({
-      id: 'a2', at: 200, action: 'delete-player', targetId: 'bruno', targetNickname: 'bruno', detail: null, ok: false,
+      id: 'a2', at: 200, action: 'delete-player', targetId: 'id-bruno', targetNickname: 'bruno', detail: null, ok: false,
     });
     await store.adminRecordAction({
       id: 'a3', at: 300, action: 'reset-league', targetId: null, targetNickname: null, detail: null, ok: true,
+    });
+    await store.adminRecordAction({
+      id: 'a4', at: 400, action: 'reset-bank', targetId: 'id-anabela', targetNickname: 'anabela', detail: null, ok: true,
     });
 
     const byTarget = await asAdmin(store, '/admin/actions?target=ana');
     expect((await byTarget.json()).actions.map((a) => a.id)).toEqual(['a1']);
 
+    const byId = await asAdmin(store, '/admin/actions?target=id-ana');
+    expect((await byId.json()).actions.map((a) => a.id)).toEqual(['a1']);
+
     const byAction = await asAdmin(store, '/admin/actions?action=reset');
-    expect((await byAction.json()).actions.map((a) => a.id)).toEqual(['a3', 'a1']);
+    expect((await byAction.json()).actions.map((a) => a.id)).toEqual(['a4', 'a3', 'a1']);
 
     const byState = await asAdmin(store, '/admin/actions?ok=0');
     expect((await byState.json()).actions.map((a) => a.id)).toEqual(['a2']);
@@ -717,18 +723,19 @@ describe('admin read-only panel (D1 store)', () => {
     expect(await store.adminActionById('missing')).toBeNull();
   });
 
-  it('filters audit actions by target, action and state', async () => {
-    for (const [id, at, action, target, ok] of [
-      ['a1', 100, 'reset-bank', 'ana', true],
-      ['a2', 200, 'delete-player', 'bruno', false],
-      ['a3', 300, 'reset-league', null, true],
+  it('filters audit actions by exact target, action and state', async () => {
+    for (const [id, at, action, targetId, targetNickname, ok] of [
+      ['a1', 100, 'reset-bank', 'id-ana', 'ana', true],
+      ['a2', 200, 'delete-player', 'id-bruno', 'bruno', false],
+      ['a3', 300, 'reset-league', null, null, true],
+      ['a4', 400, 'reset-bank', 'id-anabela', 'anabela', true],
     ]) {
       await store.adminRecordAction({
         id,
         at,
         action,
-        targetId: target,
-        targetNickname: target,
+        targetId,
+        targetNickname,
         detail: null,
         ok,
       });
@@ -737,8 +744,11 @@ describe('admin read-only panel (D1 store)', () => {
     const byTarget = await store.adminListActions({ limit: 10, offset: 0, target: 'ana' });
     expect(byTarget.rows.map((row) => row.id)).toEqual(['a1']);
 
+    const byId = await store.adminListActions({ limit: 10, offset: 0, target: 'id-ana' });
+    expect(byId.rows.map((row) => row.id)).toEqual(['a1']);
+
     const byAction = await store.adminListActions({ limit: 10, offset: 0, action: 'reset' });
-    expect(byAction.rows.map((row) => row.id)).toEqual(['a3', 'a1']);
+    expect(byAction.rows.map((row) => row.id)).toEqual(['a4', 'a3', 'a1']);
 
     const byState = await store.adminListActions({ limit: 10, offset: 0, ok: false });
     expect(byState.rows.map((row) => row.id)).toEqual(['a2']);

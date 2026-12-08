@@ -211,8 +211,8 @@
 
       <h2 id="audit-title">Auditoria</h2>
       <form id="actions-filter" class="row" style="margin-bottom: 10px">
-        <input id="actions-target" type="search" placeholder="Alvo (nickname ou id)…" style="flex: 1; min-width: 160px" />
-        <input id="actions-action" type="search" placeholder="Ação…" style="flex: 1; min-width: 140px" />
+        <input id="actions-target" type="search" placeholder="Alvo exato (nickname ou id)…" style="flex: 1; min-width: 160px" />
+        <input id="actions-action" type="search" placeholder="Ação (parte)…" style="flex: 1; min-width: 140px" />
         <select id="actions-state" aria-label="Estado">
           <option value="">Todos os estados</option>
           <option value="1">OK</option>
@@ -574,7 +574,6 @@
       async function loadPlayerActions(player) {
         const params = new URLSearchParams({
           target: player.nickname || player.id,
-          page: '1',
           size: '10',
         });
         renderPlayerActions(await api('/api/admin/actions?' + params.toString()));
