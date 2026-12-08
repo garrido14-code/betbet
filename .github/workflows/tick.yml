@@ -78,6 +78,18 @@ jobs:
             https://betbet-1hilb9.freebuff.site/api/tick
           echo
 
+      # A sweep that ran but failed would otherwise look healthy: /api/tick
+      # answers 200 even when the sweep itself failed. The public status turns
+      # that into a 503, so this step fails the run and the dead-man's switch
+      # receives /fail instead of a success ping.
+      - name: Fail when the last sweep failed or the scheduler is stale
+        if: always()
+        run: |
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 \
+            https://betbet-1hilb9.freebuff.site/api/scheduler/status
+          echo
+
       # Closes the run on the monitor. A ping failure must not turn the tick red,
       # so it only warns: the monitor has its own grace time to notice silence.
       - name: Report the run to the dead-man's switch
