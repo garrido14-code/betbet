@@ -265,6 +265,25 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect((await store.adminAudit(10))[0]).toMatchObject({ action: 'reset-league', ok: true });
   });
 
+  it('orders reset divisions by code unit to match D1 collation', async () => {
+    for (let i = 0; i < 10; i += 1) await store.createPlayer(player(`a${i}`));
+    await store.createPlayer(player('z', { nickname: 'Zé' }));
+    await store.createPlayer(player('acc', { nickname: 'Álvaro' }));
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/reset-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': SECRET },
+      }),
+      store,
+      ADMIN,
+    );
+    expect(response.status).toBe(200);
+    // Binary order puts "Zé" first and "Álvaro" last, unlike localeCompare.
+    expect(Number((await store.accountById('z')).division)).toBe(1);
+    expect(Number((await store.accountById('a9')).division)).toBe(2);
+  });
+
   it('audits a finalize that actually closes a week', async () => {
     const past = Date.now() - 8 * 86400000;
     const week = weekKeyOf(past);

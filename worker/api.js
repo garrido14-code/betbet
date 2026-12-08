@@ -1648,8 +1648,14 @@ export async function resetLeagueMigration(store) {
   const accounts = await store.allAccounts();
   const now = Date.now();
   // After the reset every XP and win is zero, so divisions follow nickname
-  // order — the same result the old reset-then-assign sequence produced.
-  const ranked = [...accounts].sort((a, b) => String(a.nickname).localeCompare(String(b.nickname)));
+  // order — the same result the old reset-then-assign sequence produced. The
+  // comparison is code-unit order to match D1's `ORDER BY nickname ASC`
+  // (localeCompare would reorder accented names differently).
+  const ranked = [...accounts].sort((a, b) => {
+    const an = String(a.nickname);
+    const bn = String(b.nickname);
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  });
   const divisionOf = new Map(ranked.map((row, index) => [row.id, Math.floor(index / 10) + 1]));
   const updates = accounts.map((a) => ({
     id: a.id,
