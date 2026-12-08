@@ -196,6 +196,10 @@ export interface SyncStore {
   adminRecordAction(row: AdminAction): Promise<void>;
   /** The most recent audit entries, newest first. */
   adminAudit(limit: number): Promise<AdminAction[]>;
+  /** One page of audit entries, newest first, with the total count. */
+  adminListActions(query: { limit: number; offset: number }): Promise<{ total: number; rows: AdminAction[] }>;
+  /** One audit entry by id, or null when it does not exist. */
+  adminActionById(id: string): Promise<AdminAction | null>;
   /** Deletes the account and writes the audit entry in one atomic operation. */
   adminDeleteAccount(id: string, audit: AdminAction): Promise<boolean>;
   /** Rewrites the wallet payload and writes the audit entry in one atomic operation. */

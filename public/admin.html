@@ -87,6 +87,12 @@
         border-radius: 10px; padding: 8px 12px; margin-bottom: 14px;
       }
       .empty { color: var(--muted); font-size: 13px; padding: 18px; text-align: center; }
+      pre.detail-json {
+        margin: 16px 0 0; padding: 12px; min-height: 42px;
+        background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+        font-family: var(--mono); font-size: 12px; line-height: 1.6;
+        color: var(--muted); white-space: pre-wrap; word-break: break-word;
+      }
       .note { color: var(--lime); font-size: 13px; min-height: 18px; margin-top: 12px; }
       .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
       .danger { border-color: rgba(255, 85, 51, 0.5); color: var(--ember); }
@@ -134,7 +140,7 @@
 
       <div class="banner">
         Consulta a saúde dos dados e gere jogadores individualmente. As ações de escrita exigem confirmação pelo
-        nickname e ficam registadas na auditoria.
+        nickname e ficam registadas na auditoria, visível em baixo.
       </div>
 
       <h2>Saúde dos dados</h2>
@@ -190,6 +196,43 @@
         </div>
       </section>
 
+      <h2>Auditoria</h2>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Data</th>
+              <th>Ação</th>
+              <th>Alvo</th>
+              <th>Estado</th>
+            </tr>
+          </thead>
+          <tbody id="actions"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span class="meta" id="actions-page-info"></span>
+        <div class="row">
+          <button id="actions-prev" type="button">‹ Anterior</button>
+          <button id="actions-next" type="button">Seguinte ›</button>
+        </div>
+      </div>
+
+      <section id="action-detail-section" class="hidden">
+        <h2>Detalhe da ação</h2>
+        <div class="card">
+          <div class="row" style="justify-content: space-between; margin-bottom: 14px">
+            <div>
+              <div class="brand" id="action-detail-action" style="font-size: 18px"></div>
+              <div class="tag" id="action-detail-id"></div>
+            </div>
+            <button id="action-detail-close" type="button">Fechar</button>
+          </div>
+          <div class="detail-grid" id="action-detail"></div>
+          <pre class="detail-json" id="action-detail-json"></pre>
+        </div>
+      </section>
+
       <div class="note" id="panel-note"></div>
       <div class="err" id="panel-err"></div>
     </main>
@@ -211,7 +254,10 @@
 
     <script>
       const TOKEN_KEY = 'betbet_admin_token';
-      const state = { token: '', page: 1, q: '', total: 0, size: 25, player: null };
+      const state = {
+        token: '', page: 1, q: '', total: 0, size: 25, player: null,
+        actionPage: 1, actionSize: 25, actionTotal: 0, action: null,
+      };
       let noteTimer = null;
       let pendingConfirm = null;
 
@@ -275,7 +321,9 @@
       function logout() {
         state.token = '';
         state.player = null;
+        state.action = null;
         sessionStorage.removeItem(TOKEN_KEY);
+        el('action-detail-section').classList.add('hidden');
         closeConfirm();
         el('panel').classList.add('hidden');
         el('gate').classList.remove('hidden');
@@ -396,6 +444,90 @@
         el('detail-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
 
+      function actionRow(a) {
+        const tr = document.createElement('tr');
+        const cells = [
+          [when(a.at), ''],
+          [a.action || '—', ''],
+          [a.targetNickname || a.targetId || '—', ''],
+          [a.ok ? 'OK' : 'Falhou', ''],
+        ];
+        for (const [value, cls] of cells) {
+          const td = document.createElement('td');
+          if (cls) td.className = cls;
+          td.textContent = String(value);
+          tr.append(td);
+        }
+        tr.addEventListener('click', () => openAction(a.id));
+        return tr;
+      }
+
+      function renderActions(data) {
+        const body = el('actions');
+        body.replaceChildren();
+        if (!data.actions || data.actions.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 4;
+          td.className = 'empty';
+          td.textContent = 'Ainda não há ações registadas.';
+          tr.append(td);
+          body.append(tr);
+        } else {
+          for (const a of data.actions) body.append(actionRow(a));
+        }
+        const from = data.total === 0 ? 0 : (data.page - 1) * data.size + 1;
+        const to = Math.min(data.total, data.page * data.size);
+        el('actions-page-info').textContent = from + '–' + to + ' de ' + data.total;
+        el('actions-prev').disabled = data.page <= 1;
+        el('actions-next').disabled = data.page * data.size >= data.total;
+      }
+
+      function prettyDetail(detail) {
+        if (!detail) return '—';
+        try {
+          return JSON.stringify(JSON.parse(detail), null, 2);
+        } catch {
+          return String(detail);
+        }
+      }
+
+      function renderActionDetail(a) {
+        el('action-detail-action').textContent = a.action || '—';
+        el('action-detail-id').textContent = a.id;
+        el('action-detail-section').classList.remove('hidden');
+        const target = a.targetNickname
+          ? a.targetNickname + (a.targetId ? ' · ' + a.targetId : '')
+          : a.targetId || '—';
+        el('action-detail').replaceChildren(
+          field('Data', when(a.at)),
+          field('Alvo', target),
+          field('Estado', a.ok ? 'OK' : 'Falhou'),
+        );
+        el('action-detail-json').textContent = prettyDetail(a.detail);
+        el('action-detail-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+
+      async function loadActions() {
+        const params = new URLSearchParams({ page: String(state.actionPage), size: String(state.actionSize) });
+        const data = await api('/api/admin/actions?' + params.toString());
+        state.actionTotal = Number(data.total) || 0;
+        state.actionPage = Number(data.page) || 1;
+        state.actionSize = Number(data.size) || state.actionSize;
+        renderActions(data);
+      }
+
+      async function openAction(id) {
+        try {
+          const data = await api('/api/admin/action?id=' + encodeURIComponent(id));
+          state.action = data.action;
+          renderActionDetail(data.action);
+          showError('');
+        } catch (error) {
+          showError(error.message);
+        }
+      }
+
       async function loadHealth() {
         renderHealth(await api('/api/admin/health'));
       }
@@ -424,7 +556,7 @@
       async function refreshAll() {
         showError('');
         try {
-          await Promise.all([loadHealth(), loadPlayers()]);
+          await Promise.all([loadHealth(), loadPlayers(), loadActions()]);
         } catch (error) {
           if (error.message !== 'Token inválido ou expirado') showError(error.message);
         }
@@ -488,6 +620,20 @@
         el('detail-section').classList.add('hidden');
         state.player = null;
       });
+      el('actions-prev').addEventListener('click', () => {
+        if (state.actionPage <= 1) return;
+        state.actionPage -= 1;
+        void loadActions().catch((error) => showError(error.message));
+      });
+      el('actions-next').addEventListener('click', () => {
+        if (state.actionPage * state.actionSize >= state.actionTotal) return;
+        state.actionPage += 1;
+        void loadActions().catch((error) => showError(error.message));
+      });
+      el('action-detail-close').addEventListener('click', () => {
+        el('action-detail-section').classList.add('hidden');
+        state.action = null;
+      });
 
       function askConfirm({ tag, title, message, nickname, run }) {
         pendingConfirm = run;
@@ -530,13 +676,13 @@
       });
 
       async function afterReset(id, message) {
-        await Promise.all([loadHealth(), loadPlayers()]);
+        await Promise.all([loadHealth(), loadPlayers(), loadActions()]);
         await openPlayer(id);
         showNote(message);
       }
 
       async function afterDelete(message) {
-        await Promise.all([loadHealth(), loadPlayers()]);
+        await Promise.all([loadHealth(), loadPlayers(), loadActions()]);
         el('detail-section').classList.add('hidden');
         state.player = null;
         showNote(message);

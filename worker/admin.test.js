@@ -52,7 +52,13 @@ describe('admin read-only panel (memory store)', () => {
   });
 
   it('guards every read route with the admin token', async () => {
-    for (const path of ['/admin/health', '/admin/players', '/admin/player?id=x']) {
+    for (const path of [
+      '/admin/health',
+      '/admin/players',
+      '/admin/player?id=x',
+      '/admin/actions',
+      '/admin/action?id=x',
+    ]) {
       expect((await send(store, 'GET', path)).status).toBe(401);
       expect((await asAdmin(store, path, { adminToken: 'errado' })).status).toBe(401);
     }
@@ -308,6 +314,82 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     expect(JSON.parse(entry.detail).weeks).toContain(week);
   });
 
+  it('records the week and releases the lock when the month step fails', async () => {
+    const past = Date.now() - 8 * 86400000;
+    const week = weekKeyOf(past);
+    await store.createPlayer(
+      player('f1', { weeklyXp: 10, weeklySettled: 1, weekKey: week, division: 1 }),
+    );
+    await store.setLeagueState('lastFinalizedWeek', week);
+
+    const original = store.getLeagueState.bind(store);
+    store.getLeagueState = async (key) => {
+      if (key === 'lastFinalizedMonth') throw new Error('month unavailable');
+      return original(key);
+    };
+
+    await expect(
+      handleApi(
+        new Request('https://betbet.test/api/admin/finalize', {
+          method: 'POST',
+          headers: { 'x-admin-token': SECRET },
+        }),
+        store,
+        ADMIN,
+      ),
+    ).rejects.toThrow('month unavailable');
+
+    expect(await original('lock:finalize')).toBe('0');
+    const entry = (await store.adminAudit(10)).find((row) => row.action === 'finalize-league');
+    expect(entry).toBeTruthy();
+    const detail = JSON.parse(entry.detail);
+    expect(detail.weeks).toContain(week);
+    expect(detail.months).toEqual([]);
+  });
+
+  it('lists audit actions newest first and serves one detail', async () => {
+    for (const [id, at, action] of [
+      ['a1', 100, 'reset-bank'],
+      ['a2', 200, 'delete-player'],
+      ['a3', 300, 'reset-league'],
+    ]) {
+      await store.adminRecordAction({
+        id,
+        at,
+        action,
+        targetId: id === 'a2' ? 'bruno' : null,
+        targetNickname: id === 'a2' ? 'bruno' : null,
+        detail: '{"x":1}',
+        ok: id !== 'a3',
+      });
+    }
+
+    const page = await asAdmin(store, '/admin/actions?page=1&size=2');
+    expect(page.status).toBe(200);
+    const data = await page.json();
+    expect(data.total).toBe(3);
+    expect(data.actions.map((a) => a.action)).toEqual(['reset-league', 'delete-player']);
+    expect(data.actions[0].detail).toBeUndefined();
+    expect(data.actions[0].ok).toBe(false);
+
+    const next = await asAdmin(store, '/admin/actions?page=2&size=2');
+    const nextData = await next.json();
+    expect(nextData.actions.map((a) => a.action)).toEqual(['reset-bank']);
+
+    const detail = await asAdmin(store, '/admin/action?id=a2');
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).action).toMatchObject({
+      id: 'a2',
+      action: 'delete-player',
+      targetNickname: 'bruno',
+      ok: true,
+      detail: '{"x":1}',
+    });
+
+    expect((await asAdmin(store, '/admin/action?id=missing')).status).toBe(404);
+    expect((await asAdmin(store, '/admin/action')).status).toBe(400);
+  });
+
   it('takes the token only in a header on finalize, reset-league and assign-divisions', async () => {
     for (const route of ['/admin/finalize', '/admin/reset-league', '/admin/assign-divisions']) {
       const viaQuery = await handleApi(
@@ -547,6 +629,31 @@ describe('admin read-only panel (D1 store)', () => {
     expect(await store.getLeagueState('resetV2Done')).toBe('1');
     expect(await store.getLeagueState('divisionsAssignedV1')).toBe('1');
     expect((await store.adminAudit(10)).map((row) => row.action)).toEqual(['reset-league']);
+  });
+
+  it('lists audit actions with pagination and reads one by id', async () => {
+    for (const [id, at] of [
+      ['a1', 100],
+      ['a2', 200],
+      ['a3', 300],
+    ]) {
+      await store.adminRecordAction({
+        id,
+        at,
+        action: 'reset-bank',
+        targetId: null,
+        targetNickname: null,
+        detail: null,
+        ok: true,
+      });
+    }
+
+    const page = await store.adminListActions({ limit: 2, offset: 1 });
+    expect(page.total).toBe(3);
+    expect(page.rows.map((row) => row.id)).toEqual(['a2', 'a1']);
+
+    expect(await store.adminActionById('a3')).toMatchObject({ id: 'a3', action: 'reset-bank' });
+    expect(await store.adminActionById('missing')).toBeNull();
   });
 
   it('records and reads admin audit entries, newest first', async () => {

@@ -999,6 +999,19 @@ function adminPlayerRow(row) {
   };
 }
 
+/** Public admin view of one audit entry; `detail` is only included on request. */
+function adminActionRow(row, { detail = false } = {}) {
+  return {
+    id: row.id,
+    at: Number(row.at) || 0,
+    action: row.action,
+    targetId: row.targetId ?? null,
+    targetNickname: row.targetNickname ?? null,
+    ok: Boolean(Number(row.ok ?? 1)),
+    ...(detail ? { detail: row.detail ?? null } : {}),
+  };
+}
+
 /** The audit entry for one admin write, with no token, PIN or payload inside. */
 function auditRow(action, player, detail, ok = true) {
   return {
@@ -1834,6 +1847,28 @@ export async function handleApi(request, store, options = {}) {
       origin,
     );
   }
+  if (method === 'GET' && path === '/admin/actions') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const url = new URL(request.url);
+    const pageParam = Number(url.searchParams.get('page'));
+    const sizeParam = Number(url.searchParams.get('size'));
+    const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.floor(pageParam) : 1;
+    const size = Number.isFinite(sizeParam) && sizeParam >= 1 ? Math.min(50, Math.floor(sizeParam)) : 25;
+    const { total, rows } = await store.adminListActions({ limit: size, offset: (page - 1) * size });
+    return respond(
+      200,
+      { ok: true, total, page, size, actions: rows.map((row) => adminActionRow(row)) },
+      origin,
+    );
+  }
+  if (method === 'GET' && path === '/admin/action') {
+    if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+    const id = (new URL(request.url).searchParams.get('id') ?? '').trim();
+    if (!id) return respond(400, { error: 'Falta o id' }, origin);
+    const row = await store.adminActionById(id);
+    if (!row) return respond(404, { error: 'Ação não encontrada' }, origin);
+    return respond(200, { ok: true, action: adminActionRow(row, { detail: true }) }, origin);
+  }
   if (method === 'POST' && path === '/admin/reset-league') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await resetLeagueMigration(store);
@@ -2100,6 +2135,16 @@ export function memoryStore() {
         .sort((a, b) => b.row.at - a.row.at || b.index - a.index)
         .slice(0, limit)
         .map((entry) => entry.row);
+    },
+    async adminListActions({ limit, offset }) {
+      const ordered = adminActions
+        .map((row, index) => ({ row, index }))
+        .sort((a, b) => b.row.at - a.row.at || b.index - a.index)
+        .map((entry) => entry.row);
+      return { total: ordered.length, rows: ordered.slice(offset, offset + limit) };
+    },
+    async adminActionById(id) {
+      return adminActions.find((row) => row.id === id) ?? null;
     },
 
     async leaderboard(limit) {
@@ -2916,6 +2961,29 @@ export function d1Store(db) {
         .bind(limit)
         .all();
       return rows?.results ?? [];
+    },
+    async adminListActions({ limit, offset }) {
+      await ensure();
+      const totalRow = await db.prepare('SELECT COUNT(*) AS n FROM admin_actions').first();
+      const rows = await db
+        .prepare(
+          `SELECT id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok
+           FROM admin_actions ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`,
+        )
+        .bind(limit, offset)
+        .all();
+      return { total: Number(totalRow?.n) || 0, rows: rows?.results ?? [] };
+    },
+    async adminActionById(id) {
+      await ensure();
+      const row = await db
+        .prepare(
+          `SELECT id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok
+           FROM admin_actions WHERE id = ?`,
+        )
+        .bind(id)
+        .first();
+      return row ?? null;
     },
     async leaderboard(limit) {
       await ensure();
