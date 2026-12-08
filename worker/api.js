@@ -844,24 +844,6 @@ function adminHeaderToken(request) {
 }
 
 /**
- * The token a request carries: the header value, or `?token=` for schedulers
- * that cannot send headers.
- */
-function adminToken(request) {
-  return adminHeaderToken(request) ?? (new URL(request.url).searchParams.get('token') ?? '').trim();
-}
-
-/**
- * Legacy check that also accepts `?token=`, for the external scheduler on
- * `/api/settle`. All other privileged routes use `adminHeaderAuthorised`.
- */
-export function adminAuthorised(request, options) {
-  const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
-  const given = adminToken(request);
-  return expected.length > 0 && given.length > 0 && sameSecret(given, expected);
-}
-
-/**
  * Privileged routes take the token in a header only. A token in the query
  * string ends up in logs, history and referrers, which is not acceptable for
  * actions that change someone's account, delete a chat message, or expose
@@ -960,11 +942,12 @@ async function adminLateSettled(request, store, origin, options) {
 }
 
 /**
- * Sweep for an external scheduler, since this host runs no cron. Safe to call
- * as often as wanted: every leg write is a compare-and-set on `pending`.
+ * Sweep on demand. The external scheduler pings the public `/api/tick`; this
+ * route is for a human or a checker holding the admin token. Safe to call as
+ * often as wanted: every leg write is a compare-and-set on `pending`.
  */
 async function adminSettle(request, store, origin, options) {
-  if (!adminAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
   const result = await sweep(store, { now: Date.now(), push: options.push });
   try {
     await finalizeLeaguesAndNotify(store, Date.now(), options.push);

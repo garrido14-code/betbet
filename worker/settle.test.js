@@ -1009,14 +1009,16 @@ describe('settlement referee', () => {
     expect(stamps).toBe(2);
   });
 
-  it('accepts the sweep token in the query string for simple schedulers', async () => {
+  it('rejects the sweep token in the query string and accepts it in a header', async () => {
     await send(store, 'PUT', '/sync', { body: { payload: playedBank(), baseRevision: 1 }, token: account.token });
     const original = globalThis.fetch;
     globalThis.fetch = fakeEspn(scoreboard('401', 2, 0));
     try {
       const options = { adminToken: 'segredo' };
       expect((await send(store, 'GET', '/settle?token=errado', { options })).status).toBe(401);
-      const response = await send(store, 'GET', '/settle?token=segredo', { options });
+      expect((await send(store, 'GET', '/settle?token=segredo', { options })).status).toBe(401);
+      // The rejected attempts leave the leg pending, so the header call settles it.
+      const response = await send(store, 'GET', '/settle', { options, token: 'segredo' });
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.ok).toBe(true);

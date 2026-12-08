@@ -177,7 +177,7 @@ async function checkReferee() {
     console.log('· /api/settle não verificado (SMOKE_ADMIN_TOKEN não definido)');
     return;
   }
-  const res = await request(`/api/settle?token=${encodeURIComponent(ADMIN_TOKEN)}`);
+  const res = await request('/api/settle', { headers: { 'x-admin-token': ADMIN_TOKEN } });
   const body = await json(res);
   record('varredura com token', res.ok && body?.ok === true, `HTTP ${res.status}`);
 }
