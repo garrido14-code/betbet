@@ -107,9 +107,11 @@ export async function sweepIfDue(store, trigger, options = {}) {
   const now = Date.now();
   // The admin panel warns when the scheduler stops pinging, even if a
   // request-triggered sweep has run since.
-  if (trigger === 'scheduler') {
+  // The GitHub schedule and an external cron record separate pings: a cron that
+  // keeps sweeping must not hide a stopped GitHub schedule from the watchdog.
+  if (trigger === 'scheduler' || trigger === 'scheduler-cron') {
     try {
-      await store.markSchedulerPing?.(now);
+      await store.markSchedulerPing?.(now, trigger === 'scheduler-cron' ? 'cron' : 'primary');
     } catch {
       /* a failed ping write must not break the sweep */
     }
@@ -333,7 +335,7 @@ export default {
         // before the legs are read. Bounded, throttled, and never fatal.
         // The external scheduler's ping: same bounded sweep, no deadline, so a
         // result closes even with nobody on the site.
-        tick: async () => {
+        tick: async (source) => {
           // Before the first visitor opens the app, the scheduler fills the day's
           // feed and the live boards. The sweep goes first because the two share
           // the twenty subrequests an invocation gets: the warm then asks for
@@ -341,7 +343,7 @@ export default {
           // competitions and the table fills in about twelve ticks. The answer
           // waits for both, so neither is cut short by an idle timer, and the
           // reply says how much of the feed landed.
-          const swept = await sweepIfDue(store, 'scheduler', {
+          const swept = await sweepIfDue(store, source === 'cron' ? 'scheduler-cron' : 'scheduler', {
             every: SCHEDULER_SWEEP_MS,
             maxGroups: SCHEDULER_GROUPS,
             push,

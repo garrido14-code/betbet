@@ -112,10 +112,19 @@ describe('admin read-only panel (memory store)', () => {
     expect(fresh.lastSchedulerAt).toBe(now - 60_000);
     expect(fresh.schedulerAgeMs).toBeGreaterThanOrEqual(60_000);
     expect(fresh.schedulerStale).toBe(false);
+    expect(fresh.cronAgeMs).toBeNull();
+    expect(fresh.cronStale).toBe(true);
 
     await store.markSchedulerPing(now - 20 * 60_000);
     const stale = await (await asAdmin(store, '/admin/health')).json();
     expect(stale.schedulerStale).toBe(true);
+
+    // A live external cron is reported apart and never masks the GitHub gap.
+    await store.markSchedulerPing(now - 2 * 60_000, 'cron');
+    const split = await (await asAdmin(store, '/admin/health')).json();
+    expect(split.schedulerStale).toBe(true);
+    expect(split.cronStale).toBe(false);
+    expect(split.cronAgeMs).toBeGreaterThanOrEqual(2 * 60_000);
   });
 
   it('lists, searches and paginates players without leaking secrets', async () => {

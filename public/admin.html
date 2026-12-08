@@ -396,6 +396,7 @@
         const orphanTotal = Object.values(orphans).reduce((sum, n) => sum + (Number(n) || 0), 0);
         const sweepAge = h.lastSweepAgeMs == null ? '—' : age(h.lastSweepAgeMs);
         const schedulerAge = h.schedulerAgeMs == null ? 'sem sinal' : age(h.schedulerAgeMs);
+        const cronAge = h.cronAgeMs == null ? '—' : age(h.cronAgeMs);
         const sweepFailed = Boolean(h.sweepFailed || h.lastSweepOk === false);
         const grid = el('health');
         grid.replaceChildren(
@@ -406,7 +407,8 @@
           stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
           stat('Órfãos', orphanTotal, orphanTotal > 0),
           stat('Idade da varredura', sweepAge, sweepFailed),
-          stat('Scheduler externo', schedulerAge, Boolean(h.schedulerStale)),
+          stat('Scheduler GitHub', schedulerAge, Boolean(h.schedulerStale)),
+          stat('Cron externo', cronAge, Boolean(h.cronStale && h.cronAgeMs != null)),
         );
         const parts = [];
         parts.push('Última varredura: ' + (h.lastSweepAt ? sweepAge + ' (' + when(h.lastSweepAt) + ')' : '—'));
@@ -423,9 +425,12 @@
         if (h.schedulerStale) {
           warnings.push(
             h.schedulerAgeMs == null
-              ? '⚠ Scheduler externo sem sinal: nenhum /api/tick registado.'
-              : '⚠ Scheduler externo parado ' + age(h.schedulerAgeMs) + ': o /api/tick não está a ser chamado.',
+              ? '⚠ Scheduler do GitHub sem sinal: nenhum /api/tick do GitHub registado.'
+              : '⚠ Scheduler do GitHub parado ' + age(h.schedulerAgeMs) + ': o tick.yml e o seu backup não estão a chamar /api/tick.',
           );
+        }
+        if (h.cronStale && h.cronAgeMs != null) {
+          warnings.push('⚠ Cron externo sem tick há ' + age(h.cronAgeMs) + ': o agendamento externo parou.');
         }
         if (sweepFailed) {
           warnings.push(

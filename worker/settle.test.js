@@ -1082,6 +1082,40 @@ describe('heartbeat freshness', () => {
     expect((await send(store, 'GET', '/scheduler/status')).status).toBe(503);
   });
 
+  it('keeps the external cron ticks apart from the GitHub schedule', async () => {
+    const cronStore = memoryStore();
+    const asked = [];
+    const tickOption = async (source) => {
+      asked.push(source);
+      await cronStore.markSchedulerPing(Date.now(), source);
+      return null;
+    };
+
+    const viaCron = await send(cronStore, 'GET', '/tick?source=cron', { options: { tick: tickOption } });
+    expect(viaCron.status).toBe(200);
+    expect((await viaCron.json()).source).toBe('cron');
+
+    // A cron that keeps sweeping must not clear the watchdog: the GitHub
+    // schedule is what it measures.
+    const cronOnly = await send(cronStore, 'GET', '/scheduler/status');
+    expect(cronOnly.status).toBe(503);
+    const cronOnlyBody = await cronOnly.json();
+    expect(cronOnlyBody.stale).toBe(true);
+    expect(cronOnlyBody.lastSchedulerAt).toBeNull();
+    expect(cronOnlyBody.cronStale).toBe(false);
+    expect(cronOnlyBody.lastCronAt).toBeGreaterThan(0);
+
+    const viaGithub = await send(cronStore, 'GET', '/tick', { options: { tick: tickOption } });
+    expect((await viaGithub.json()).source).toBe('primary');
+    expect(asked).toEqual(['cron', 'primary']);
+
+    const both = await send(cronStore, 'GET', '/scheduler/status');
+    expect(both.status).toBe(200);
+    const bothBody = await both.json();
+    expect(bothBody.stale).toBe(false);
+    expect(bothBody.cronStale).toBe(false);
+  });
+
   it('fails the scheduler status when the last sweep failed', async () => {
     await store.markSchedulerPing(Date.now());
     await store.markSweep(Date.now(), { ok: false, trigger: 'scheduler', error: 'ESPN em baixo' });

@@ -837,6 +837,15 @@ describe('sweep state', () => {
     expect((await store.lastSweep()).at).toBe(NOW + HOUR);
   });
 
+  it('keeps the external cron ping in its own row', async () => {
+    await store.markSchedulerPing(NOW);
+    await store.markSchedulerPing(NOW + 60_000, 'cron');
+
+    expect(await store.lastSchedulerPing()).toBe(NOW);
+    expect(await store.lastSchedulerPing('primary')).toBe(NOW);
+    expect(await store.lastSchedulerPing('cron')).toBe(NOW + 60_000);
+  });
+
   it('keeps the scheduler ping when a later sweep runs', async () => {
     await store.markSchedulerPing(NOW);
     await store.markSweep(NOW + HOUR, { ok: true, groups: 0, fetched: 0, failed: 0 });

@@ -949,16 +949,26 @@ const SCHEDULER_STALE_MS = 15 * 60 * 1000;
  * panel and the public watchdog. A scheduler-triggered sweep is the fallback for
  * deployments that predate the dedicated ping row.
  *
+ * Two signals live here on purpose. `scheduler` is the GitHub schedule
+ * (`tick.yml`, its backup, or a manual dispatch); `cron` is an external cron
+ * calling `/api/tick?source=cron`. Only the first decides `schedulerStale`: an
+ * external cron that keeps the sweep alive would otherwise keep the watchdog
+ * green while the GitHub schedule is dead, which is the one failure the
+ * watchdog exists to catch.
+ *
  * A sweep that starts writes `running: true` before it fetches anything. If the
  * Worker dies mid-sweep that row never becomes `ok: false`, so a run still
  * marked as running after the scheduler window counts as a failed sweep too.
  */
 async function schedulerState(store, now = Date.now()) {
-  const [sweep, schedulerPing] = await Promise.all([
+  const [sweep, primaryPing, cronPing] = await Promise.all([
     store.lastSweep().catch(() => null),
-    store.lastSchedulerPing ? store.lastSchedulerPing().catch(() => null) : null,
+    store.lastSchedulerPing ? store.lastSchedulerPing('primary').catch(() => null) : null,
+    store.lastSchedulerPing ? store.lastSchedulerPing('cron').catch(() => null) : null,
   ]);
-  const schedulerAt = schedulerPing ?? (sweep?.detail?.trigger === 'scheduler' ? sweep.at : null);
+  const trigger = sweep?.detail?.trigger;
+  const schedulerAt = primaryPing ?? (trigger === 'scheduler' ? sweep.at : null);
+  const cronAt = cronPing ?? (trigger === 'scheduler-cron' ? sweep.at : null);
   const detail = sweep?.detail && typeof sweep.detail === 'object' ? sweep.detail : null;
   const lastSweepRunning = detail?.running === true;
   const lastSweepStuck =
@@ -975,13 +985,17 @@ async function schedulerState(store, now = Date.now()) {
     lastSchedulerAt: schedulerAt,
     schedulerAgeMs: schedulerAt == null ? null : Math.max(0, now - schedulerAt),
     schedulerStale: schedulerAt == null || now - schedulerAt > SCHEDULER_STALE_MS,
+    lastCronAt: cronAt,
+    cronAgeMs: cronAt == null ? null : Math.max(0, now - cronAt),
+    cronStale: cronAt == null || now - cronAt > SCHEDULER_STALE_MS,
   };
 }
 
 /**
- * Public watchdog: 503 while the external scheduler has not pinged recently,
- * or while its last sweep failed. The second condition is what makes a sweep
- * that runs but cannot reach the feed alert the dead-man's switch.
+ * Public watchdog: 503 while the GitHub scheduler has not pinged recently, or
+ * while the last sweep failed. The second condition is what makes a sweep that
+ * runs but cannot reach the feed alert the dead-man's switch. An external cron
+ * ticking in between does not clear the first: see `schedulerState`.
  */
 async function schedulerStatus(store, origin) {
   const state = await schedulerState(store);
@@ -999,6 +1013,9 @@ async function schedulerStatus(store, origin) {
       lastSweepStuck: state.lastSweepStuck,
       lastSchedulerAt: state.lastSchedulerAt,
       schedulerAgeMs: state.schedulerAgeMs,
+      lastCronAt: state.lastCronAt,
+      cronAgeMs: state.cronAgeMs,
+      cronStale: state.cronStale,
       now: Date.now(),
     },
     origin,
@@ -1217,10 +1234,10 @@ function subscriptionOf(value) {
  * and the sweep is throttled to the same window the app itself uses, so there
  * is nothing to abuse and nothing to configure but the URL.
  */
-async function tick(store, origin, options) {
+async function tick(store, origin, options, source = 'primary') {
   let result = null;
   try {
-    result = (await options.tick?.()) ?? null;
+    result = (await options.tick?.(source)) ?? null;
   } catch {
     /* the site is alive even when the sweep failed */
   }
@@ -1252,7 +1269,7 @@ async function tick(store, origin, options) {
   // sweep itself, so both shapes answer the same thing.
   const sweep = result && typeof result === 'object' && 'sweep' in result ? result.sweep : result;
   const feed = result && typeof result === 'object' ? (result.feed ?? null) : null;
-  return respond(200, { ok: true, sweep, ...(feed ? { feed } : {}) }, origin);
+  return respond(200, { ok: true, source, sweep, ...(feed ? { feed } : {}) }, origin);
 }
 
 async function pushSubscribe(request, store, origin) {
@@ -1827,7 +1844,13 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'GET' && path === '/heartbeat') return heartbeat(store, origin);
   if (method === 'GET' && path === '/scheduler/status') return schedulerStatus(store, origin);
   if (method === 'GET' && path === '/interest') return matchInterest(request, store, origin);
-  if (method === 'GET' && path === '/tick') return tick(store, origin, options);
+  if (method === 'GET' && path === '/tick') {
+    // `?source=cron` marks the ping as the external cron's, so the watchdog
+    // still notices a GitHub schedule that stopped. Anything else is GitHub:
+    // tick.yml, its backup, or a manual dispatch.
+    const source = new URL(request.url).searchParams.get('source') === 'cron' ? 'cron' : 'primary';
+    return tick(store, origin, options, source);
+  }
   if (method === 'POST' && path === '/admin/assign-divisions') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const result = await assignDivisionsWithAudit(store);
@@ -1976,6 +1999,7 @@ export function memoryStore() {
     let sweepState = null;
   let confirmedAt = null;
   let schedulerPingAt = null;
+  let cronPingAt = null;
   const forgetAccount = (id) => {
     accounts.delete(id);
     for (const [hash, owner] of tokens) if (owner === id) tokens.delete(hash);
@@ -2401,11 +2425,12 @@ export function memoryStore() {
     async lastSweep() {
       return sweepState;
     },
-    async markSchedulerPing(at) {
-      schedulerPingAt = at;
+    async markSchedulerPing(at, source = 'primary') {
+      if (source === 'cron') cronPingAt = at;
+      else schedulerPingAt = at;
     },
-    async lastSchedulerPing() {
-      return schedulerPingAt;
+    async lastSchedulerPing(source = 'primary') {
+      return source === 'cron' ? cronPingAt : schedulerPingAt;
     },
     async markConfirmed(at) {
       confirmedAt = at;
@@ -3536,18 +3561,24 @@ export function d1Store(db) {
       }
       return { at: Number(row.at) || 0, detail };
     },
-    async markSchedulerPing(at) {
+    // Two rows: `scheduler` is the GitHub schedule, `scheduler-cron` an external
+    // cron calling `/api/tick?source=cron`. Kept apart so one cannot answer for
+    // the other in `/api/scheduler/status`.
+    async markSchedulerPing(at, source = 'primary') {
       await ensure();
       await db
         .prepare(
-          "INSERT INTO sweep_state (id, at, detail) VALUES ('scheduler', ?, NULL)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at",
+          "INSERT INTO sweep_state (id, at, detail) VALUES (?, ?, NULL)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at",
         )
-        .bind(at)
+        .bind(source === 'cron' ? 'scheduler-cron' : 'scheduler', at)
         .run();
     },
-    async lastSchedulerPing() {
+    async lastSchedulerPing(source = 'primary') {
       await ensure();
-      const row = await db.prepare("SELECT at FROM sweep_state WHERE id = 'scheduler'").first();
+      const row = await db
+        .prepare('SELECT at FROM sweep_state WHERE id = ?')
+        .bind(source === 'cron' ? 'scheduler-cron' : 'scheduler')
+        .first();
       return row ? Number(row.at) || 0 : null;
     },
     // The feed's last clean answer lives apart from the sweep's own row, so a

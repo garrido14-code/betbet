@@ -135,9 +135,20 @@ falhou. Para independência real, um cron HTTP externo a apontar ao endpoint
 público chega — qualquer serviço que faça `GET` a uma URL de 5 em 5 minutos,
 por exemplo o cron-job.org (gratuito, mínimo de 1 minuto):
 
-- **URL**: `https://betbet-1hilb9.freebuff.site/api/tick`
+- **URL**: `https://betbet-1hilb9.freebuff.site/api/tick?source=cron`
 - **Método**: `GET`, sem cabeçalhos nem corpo (a rota é pública e idempotente)
 - **Intervalo**: 5 minutos
+
+O `?source=cron` não é decorativo: o ping fica gravado numa linha própria
+(`scheduler-cron`) e `/api/scheduler/status` distingue os dois sinais:
+
+- `lastSchedulerAt` / `schedulerAgeMs` / `stale` — o agendamento do **GitHub**
+  (`tick.yml`, o seu backup, ou um dispatch manual);
+- `lastCronAt` / `cronAgeMs` / `cronStale` — o **cron externo**;
+- `stale` continua a mandar no código HTTP, por isso o `Scheduler watchdog`
+  fica vermelho quando o GitHub para **mesmo com o cron externo a bombear**. Sem
+  o `?source=cron`, o cron externo contaria como GitHub e o watchdog nunca
+  acordaria para um agendador do GitHub parado.
 
 Duas regras:
 
@@ -146,7 +157,8 @@ Duas regras:
   ele existe para apanhar.
 - Se quiseres alerta do lado externo, cria um segundo job para
   `https://betbet-1hilb9.freebuff.site/api/scheduler/status` e trata `503` como
-  falha — é o mesmo contrato que o `Scheduler watchdog` usa.
+  falha. Desde a separação dos pings, esse `503` significa o que interessa: o
+  agendador do GitHub parou (ou a última varredura falhou).
 
 O `worker/index.js` já exporta `scheduled`, o handler de Cron Triggers do
 Cloudflare, para o dia em que o Worker corra num host que aceite `triggers` (o

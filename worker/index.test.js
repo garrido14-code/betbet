@@ -6,7 +6,7 @@ const T0 = 1_800_000_000_000;
 
 /** A store with nothing to settle: sweep() then only records the run. */
 function fakeStore() {
-  const state = { last: null, writes: [], pings: 0 };
+  const state = { last: null, writes: [], pings: 0, pingSources: [] };
   return {
     state,
     async lastSweep() {
@@ -16,8 +16,9 @@ function fakeStore() {
       state.writes.push({ at, detail });
       state.last = { at, detail };
     },
-    async markSchedulerPing() {
+    async markSchedulerPing(at, source = 'primary') {
       state.pings += 1;
+      state.pingSources.push(source);
     },
     async dueLegGroups() {
       return [];
@@ -366,6 +367,11 @@ describe('sweepIfDue', () => {
 
     expect(await sweepIfDue(store, 'scheduler')).toBeNull();
     expect(store.state.pings).toBe(1);
+    expect(store.state.pingSources).toEqual(['primary']);
+
+    // The external cron's ping is recorded apart from the GitHub schedule.
+    expect(await sweepIfDue(store, 'scheduler-cron')).toBeNull();
+    expect(store.state.pingSources).toEqual(['primary', 'cron']);
   });
 
   it('keeps the ten-minute rhythm for ordinary requests', async () => {
