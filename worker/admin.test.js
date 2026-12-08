@@ -6,6 +6,15 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
 
 const SECRET = 'segredo-de-teste';
 const ADMIN = { adminToken: SECRET };
+const ADMIN_READ_ROUTES = [
+  '/admin/health',
+  '/admin/players',
+  '/admin/player?id=x',
+  '/admin/actions',
+  '/admin/action?id=x',
+  '/admin/late-settled',
+  '/admin/arrival-paid',
+];
 
 const bank = (balance) =>
   JSON.stringify({
@@ -56,30 +65,14 @@ describe('admin read-only panel (memory store)', () => {
   });
 
   it('guards every read route with the admin token', async () => {
-    for (const path of [
-      '/admin/health',
-      '/admin/players',
-      '/admin/player?id=x',
-      '/admin/actions',
-      '/admin/action?id=x',
-      '/admin/late-settled',
-      '/admin/arrival-paid',
-    ]) {
+    for (const path of ADMIN_READ_ROUTES) {
       expect((await send(store, 'GET', path)).status).toBe(401);
       expect((await asAdmin(store, path, { adminToken: 'errado' })).status).toBe(401);
     }
   });
 
   it('takes the token only in a header on every admin read route', async () => {
-    for (const path of [
-      '/admin/health',
-      '/admin/players',
-      '/admin/player?id=x',
-      '/admin/actions',
-      '/admin/action?id=x',
-      '/admin/late-settled',
-      '/admin/arrival-paid',
-    ]) {
+    for (const path of ADMIN_READ_ROUTES) {
       const separator = path.includes('?') ? '&' : '?';
       const viaQuery = await handleApi(
         new Request(`https://betbet.test/api${path}${separator}token=${SECRET}`),

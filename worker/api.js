@@ -835,22 +835,29 @@ function sameSecret(a, b) {
   return diff === 0;
 }
 
-/**
- * The token that authorises a sweep: a bearer header, an `x-admin-token`
- * header, or `?token=` for schedulers that cannot send headers.
- */
-function adminTokenOf(request) {
+/** The header token, or null when neither header carries one. */
+function adminHeaderToken(request) {
   const bearer = request.headers.get('authorization') ?? '';
   if (bearer.startsWith('Bearer ')) return bearer.slice(7).trim();
   const direct = (request.headers.get('x-admin-token') ?? '').trim();
-  if (direct.length > 0) return direct;
-  return (new URL(request.url).searchParams.get('token') ?? '').trim();
+  return direct.length > 0 ? direct : null;
 }
 
-/** Whether this request carries the token the environment expects. */
+/**
+ * The token a request carries: the header value, or `?token=` for schedulers
+ * that cannot send headers.
+ */
+function adminToken(request) {
+  return adminHeaderToken(request) ?? (new URL(request.url).searchParams.get('token') ?? '').trim();
+}
+
+/**
+ * Legacy check that also accepts `?token=` (the external scheduler and chat
+ * moderation). Every `/api/admin/*` route uses `adminHeaderAuthorised`.
+ */
 export function adminAuthorised(request, options) {
   const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
-  const given = adminTokenOf(request);
+  const given = adminToken(request);
   return expected.length > 0 && given.length > 0 && sameSecret(given, expected);
 }
 
@@ -862,10 +869,7 @@ export function adminAuthorised(request, options) {
 export function adminHeaderAuthorised(request, options) {
   const expected = typeof options.adminToken === 'string' ? options.adminToken.trim() : '';
   if (expected.length === 0) return false;
-  const bearer = request.headers.get('authorization') ?? '';
-  const given = bearer.startsWith('Bearer ')
-    ? bearer.slice(7).trim()
-    : (request.headers.get('x-admin-token') ?? '').trim();
+  const given = adminHeaderToken(request) ?? '';
   return given.length > 0 && sameSecret(given, expected);
 }
 
