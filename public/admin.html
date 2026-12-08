@@ -87,6 +87,12 @@
       .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 18px; }
       .field span { display: block; font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
       .field b { font-size: 15px; font-weight: 600; word-break: break-word; }
+      .field button.link {
+        background: none; border: 0; border-radius: 0; padding: 0;
+        font: inherit; color: var(--lime); text-decoration: underline; text-underline-offset: 2px;
+        cursor: pointer;
+      }
+      .field button.link:hover { color: var(--text); }
       .banner {
         font-size: 12px; color: var(--muted); border: 1px dashed var(--line-2);
         border-radius: 10px; padding: 8px 12px; margin-bottom: 14px;
@@ -436,9 +442,20 @@
         const s = document.createElement('span');
         s.textContent = label;
         const b = document.createElement('b');
-        b.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+        if (value instanceof Node) b.append(value);
+        else b.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
         box.append(s, b);
         return box;
+      }
+
+      function playerLink(id, label) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'link';
+        button.textContent = label;
+        button.title = 'Abrir detalhe do jogador';
+        button.addEventListener('click', () => openPlayer(id));
+        return button;
       }
 
       function renderDetail(p) {
@@ -523,7 +540,7 @@
           : a.targetId || '—';
         el('action-detail').replaceChildren(
           field('Data', when(a.at)),
-          field('Alvo', target),
+          field('Alvo', a.targetId ? playerLink(a.targetId, target) : target),
           field('Estado', a.ok ? 'OK' : 'Falhou'),
         );
         el('action-detail-json').textContent = prettyDetail(a.detail);
