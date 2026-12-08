@@ -41,6 +41,7 @@ export interface RemoteSnapshot {
   revision: number;
   updatedAt: number;
   payload: string | null;
+  player?: Player;
 }
 
 export class ApiError extends Error {
@@ -395,5 +396,6 @@ export function adoptRemote(remote: RemoteSnapshot) {
     ...current,
     revision: remote.revision,
     synced: remote.payload === null ? null : fingerprint(remote.payload),
+    player: remote.player ? playerOf(remote.player) : current.player,
   });
 }

@@ -737,8 +737,8 @@ describe('settlement referee', () => {
     await store.syncLegs(account.accountId, [seen], 3000);
     // The matchId comes back with the row: a ticket's price is read per match.
     expect(await store.legsOfBet(account.accountId, 'b-1')).toEqual([
-      { matchId: '401', status: 'pending', realKickoff: null, indexedAt: 1000, reason: null },
-      { matchId: '402', status: 'pending', realKickoff: null, indexedAt: 2000, reason: null },
+      { matchId: '401', status: 'pending', realKickoff: null, indexedAt: 1000, placedAt: 0, reason: null },
+      { matchId: '402', status: 'pending', realKickoff: null, indexedAt: 2000, placedAt: 0, reason: null },
     ]);
   });
 

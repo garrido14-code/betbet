@@ -665,7 +665,7 @@ async function pull(request, store, origin) {
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
   return respond(
     200,
-    { revision: account.revision, updatedAt: account.updatedAt, payload: account.payload },
+    { revision: account.revision, updatedAt: account.updatedAt, payload: account.payload, player: playerOf(account) },
     origin,
   );
 }
@@ -803,7 +803,10 @@ async function push(request, store, origin, options) {
 
   // The ranking is never read from the payload: it moves only when the sweep
   // closes a ticket. The reply carries the current score so the app can show it.
-  return respond(200, { revision: base + 1, updatedAt: now, player: playerOf(account) }, origin);
+  // Re-read the account: a late settlement above (or a sweep that closed a
+  // ticket in between) may have moved the ranking since this request started.
+  const latest = await store.accountById(account.id);
+  return respond(200, { revision: base + 1, updatedAt: now, player: playerOf(latest ?? account) }, origin);
 }
 
 /** Settled legs this device has not applied yet, oldest first. */
@@ -2445,7 +2448,7 @@ export function memoryStore() {
       for (const leg of indexed.slice(0, SWEEP.legs)) {
         const key = legKey(accountId, leg.betId, leg.matchId);
         if (legs.has(key)) continue;
-        legs.set(key, { accountId, ...leg, status: 'pending', score: null, settledAt: null, indexedAt: now });
+        legs.set(key, { accountId, ...leg, status: 'pending', score: null, settledAt: null, indexedAt: now, placedAt: Number(leg.placedAt) || 0 });
         added.push(leg);
       }
       return added;
@@ -2561,6 +2564,7 @@ export function memoryStore() {
           status: leg.status,
           realKickoff: leg.realKickoff ?? null,
           indexedAt: leg.indexedAt ?? 0,
+          placedAt: leg.placedAt ?? 0,
           reason: leg.reason ?? null,
         }));
     },
@@ -3471,7 +3475,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          'SELECT match_id AS matchId, status, real_kickoff AS realKickoff, indexed_at AS indexedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
+          'SELECT match_id AS matchId, status, real_kickoff AS realKickoff, indexed_at AS indexedAt, placed_at AS placedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
         )
         .bind(accountId, betId)
         .all();
@@ -3480,6 +3484,7 @@ export function d1Store(db) {
         status: row.status,
         realKickoff: row.realKickoff === null || row.realKickoff === undefined ? null : Number(row.realKickoff),
         indexedAt: Number(row.indexedAt) || 0,
+        placedAt: Number(row.placedAt) || 0,
         reason: row.reason ?? null,
       }));
     },
@@ -3764,9 +3769,14 @@ async function closeTicket(store, { accountId, betId }, now) {
   // not lose its ranking credit because one selection was postponed or its
   // scoreboard never answered.
   const decided = legs.filter((leg) => leg.status !== 'void');
+  // A bet placed before the kick-off but synced later must not lose its XP:
+  // `placedAt` is the moment the player actually made the bet (the app records
+  // it); `indexedAt` is only when the server first heard about it. Fall back to
+  // `indexedAt` for rows written by older builds that never recorded `placedAt`.
+  const arrivalAt = (leg) => (Number(leg.placedAt) > 0 ? Number(leg.placedAt) : Number(leg.indexedAt) || 0);
   const countable =
     decided.length > 0 &&
-    decided.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= leg.indexedAt);
+    decided.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= arrivalAt(leg));
   if (countable) {
     // Stake and effective odds come from the synced bank (verified by the referee);
     // a won ticket pays (stake × odd) / 10, nothing otherwise.
