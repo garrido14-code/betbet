@@ -837,6 +837,13 @@ describe('sweep state', () => {
     expect((await store.lastSweep()).at).toBe(NOW + HOUR);
   });
 
+  it('keeps the scheduler ping when a later sweep runs', async () => {
+    await store.markSchedulerPing(NOW);
+    await store.markSweep(NOW + HOUR, { ok: true, groups: 0, fetched: 0, failed: 0 });
+    expect(await store.lastSchedulerPing()).toBe(NOW);
+    expect((await store.lastSweep()).at).toBe(NOW + HOUR);
+  });
+
   it('does not let a sweep overwrite the confirmation row', async () => {
     await store.markSweep(NOW, { ok: true, groups: 0, fetched: 0, failed: 0 });
     await store.markConfirmed(NOW - HOUR);

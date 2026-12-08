@@ -105,6 +105,15 @@ function storeFor(env) {
 export async function sweepIfDue(store, trigger, options = {}) {
   const every = Number(options.every) > 0 ? Number(options.every) : SWEEP_EVERY_MS;
   const now = Date.now();
+  // The admin panel warns when the scheduler stops pinging, even if a
+  // request-triggered sweep has run since.
+  if (trigger === 'scheduler') {
+    try {
+      await store.markSchedulerPing?.(now);
+    } catch {
+      /* a failed ping write must not break the sweep */
+    }
+  }
   try {
     const last = await store.lastSweep();
     if (last && now - last.at < every) return null;

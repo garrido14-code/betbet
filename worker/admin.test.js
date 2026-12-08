@@ -101,6 +101,23 @@ describe('admin read-only panel (memory store)', () => {
     expect(data.orphans.bet_legs).toBe(0);
   });
 
+  it('reports the sweep age and warns when the scheduler has gone quiet', async () => {
+    const now = Date.now();
+    await store.markSweep(now - 60_000, { ok: true, trigger: 'request', groups: 0, fetched: 0, failed: 0 });
+    await store.markSchedulerPing(now - 60_000);
+
+    const fresh = await (await asAdmin(store, '/admin/health')).json();
+    expect(fresh.lastSweepAt).toBe(now - 60_000);
+    expect(fresh.lastSweepAgeMs).toBeGreaterThanOrEqual(60_000);
+    expect(fresh.lastSchedulerAt).toBe(now - 60_000);
+    expect(fresh.schedulerAgeMs).toBeGreaterThanOrEqual(60_000);
+    expect(fresh.schedulerStale).toBe(false);
+
+    await store.markSchedulerPing(now - 10 * 60_000);
+    const stale = await (await asAdmin(store, '/admin/health')).json();
+    expect(stale.schedulerStale).toBe(true);
+  });
+
   it('lists, searches and paginates players without leaking secrets', async () => {
     for (const nickname of ['ana', 'bruno', 'carla']) await register(store, nickname);
 

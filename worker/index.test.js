@@ -6,7 +6,7 @@ const T0 = 1_800_000_000_000;
 
 /** A store with nothing to settle: sweep() then only records the run. */
 function fakeStore() {
-  const state = { last: null, writes: [] };
+  const state = { last: null, writes: [], pings: 0 };
   return {
     state,
     async lastSweep() {
@@ -15,6 +15,9 @@ function fakeStore() {
     async markSweep(at, detail) {
       state.writes.push({ at, detail });
       state.last = { at, detail };
+    },
+    async markSchedulerPing() {
+      state.pings += 1;
     },
     async dueLegGroups() {
       return [];
@@ -355,6 +358,14 @@ describe('sweepIfDue', () => {
     // The claim comes before the sweep, so a second request cannot start one.
     expect(store.state.writes[0].detail).toMatchObject({ trigger: 'request', running: true });
     expect(store.state.writes.at(-1).detail).toMatchObject({ trigger: 'request', settled: 0 });
+  });
+
+  it('records the scheduler ping even when the sweep is throttled', async () => {
+    const store = fakeStore();
+    store.state.last = { at: Date.now(), detail: null };
+
+    expect(await sweepIfDue(store, 'scheduler')).toBeNull();
+    expect(store.state.pings).toBe(1);
   });
 
   it('keeps the ten-minute rhythm for ordinary requests', async () => {

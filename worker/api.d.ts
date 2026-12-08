@@ -330,6 +330,9 @@ export interface SyncStore {
   /** Records a scheduled sweep, so a run is visible even when it changes nothing. */
   markSweep(at: number, detail: Omit<SweepResult, 'closed'> & { ok: boolean; cron?: string | null; error?: string }): Promise<void>;
   lastSweep(): Promise<{ at: number; detail: unknown } | null>;
+  /** When the external scheduler last pinged `/api/tick`. */
+  markSchedulerPing(at: number): Promise<void>;
+  lastSchedulerPing(): Promise<number | null>;
   /** When the feed last answered every group a sweep asked about. */
   markConfirmed(at: number): Promise<void>;
   lastConfirmed(): Promise<number | null>;

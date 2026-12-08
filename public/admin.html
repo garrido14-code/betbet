@@ -76,6 +76,7 @@
       .stat.alert b { color: var(--ember); }
       h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin: 26px 0 10px; font-family: var(--mono); }
       .meta { color: var(--muted); font-size: 12px; font-family: var(--mono); line-height: 1.7; }
+      .warn { color: var(--ember); font-size: 13px; line-height: 1.6; margin: 10px 0 0; }
       table { width: 100%; border-collapse: collapse; font-size: 13px; }
       th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
       th { font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
@@ -160,6 +161,7 @@
       <h2>Saúde dos dados</h2>
       <div class="grid" id="health"></div>
       <p class="meta" id="health-meta"></p>
+      <p class="warn hidden" id="health-warn"></p>
 
       <h2>Jogadores</h2>
       <form id="search-form" class="row" style="margin-bottom: 10px">
@@ -306,6 +308,19 @@
         return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('pt-PT');
       }
 
+      function age(ms) {
+        if (ms === null || ms === undefined) return '—';
+        const n = Number(ms);
+        if (!Number.isFinite(n)) return '—';
+        const seconds = Math.max(0, Math.round(n / 1000));
+        if (seconds < 60) return 'há ' + seconds + ' s';
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) return 'há ' + minutes + ' min';
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) return 'há ' + hours + ' h';
+        return 'há ' + Math.floor(hours / 24) + ' d';
+      }
+
       async function api(path) {
         const res = await fetch(path, {
           headers: { 'x-admin-token': state.token },
@@ -373,6 +388,8 @@
       function renderHealth(h) {
         const orphans = h.orphans || {};
         const orphanTotal = Object.values(orphans).reduce((sum, n) => sum + (Number(n) || 0), 0);
+        const sweepAge = h.lastSweepAgeMs == null ? '—' : age(h.lastSweepAgeMs);
+        const schedulerAge = h.schedulerAgeMs == null ? 'sem sinal' : age(h.schedulerAgeMs);
         const grid = el('health');
         grid.replaceChildren(
           stat('Contas', h.players),
@@ -381,9 +398,10 @@
           stat('Pushes pendentes', h.pendingPushes),
           stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
           stat('Órfãos', orphanTotal, orphanTotal > 0),
+          stat('Scheduler externo', schedulerAge, Boolean(h.schedulerStale)),
         );
         const parts = [];
-        parts.push('Última varredura: ' + when(h.lastSweepAt));
+        parts.push('Última varredura: ' + (h.lastSweepAt ? sweepAge + ' (' + when(h.lastSweepAt) + ')' : '—'));
         parts.push('Semana finalizada: ' + (h.lastFinalizedWeek || '—'));
         parts.push('Mês finalizado: ' + (h.lastFinalizedMonth || '—'));
         const broken = Object.entries(orphans)
@@ -391,6 +409,17 @@
           .map(([table, n]) => table + ' ' + n);
         if (broken.length > 0) parts.push('Órfãos por tabela: ' + broken.join(', '));
         el('health-meta').textContent = parts.join(' · ');
+        const warn = el('health-warn');
+        if (h.schedulerStale) {
+          warn.textContent =
+            h.schedulerAgeMs == null
+              ? '⚠ Scheduler externo sem sinal: nenhum /api/tick registado.'
+              : '⚠ Scheduler externo parado ' + age(h.schedulerAgeMs) + ': o /api/tick não está a ser chamado.';
+          warn.classList.remove('hidden');
+        } else {
+          warn.textContent = '';
+          warn.classList.add('hidden');
+        }
       }
 
       function playerRow(p) {

@@ -941,6 +941,9 @@ async function adminLateSettled(request, store, origin, options) {
   return respond(200, { ok: true, ...(await lateSettled(store)) }, origin);
 }
 
+/** How long without a scheduler ping before the admin panel calls it stopped. */
+const SCHEDULER_STALE_MS = 5 * 60 * 1000;
+
 /**
  * Sweep on demand. The external scheduler pings the public `/api/tick`; this
  * route is for a human or a checker holding the admin token. Safe to call as
@@ -1793,18 +1796,27 @@ export async function handleApi(request, store, options = {}) {
   }
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-    const [health, sweep, lastWeek, lastMonth] = await Promise.all([
+    const [health, sweep, schedulerPing, lastWeek, lastMonth] = await Promise.all([
       store.adminHealth(),
       store.lastSweep().catch(() => null),
+      store.lastSchedulerPing ? store.lastSchedulerPing().catch(() => null) : null,
       store.getLeagueState('lastFinalizedWeek').catch(() => null),
       store.getLeagueState('lastFinalizedMonth').catch(() => null),
     ]);
+    const now = Date.now();
+    // A scheduler-triggered sweep is the fallback for deployments that predate
+    // the dedicated ping row.
+    const schedulerAt = schedulerPing ?? (sweep?.detail?.trigger === 'scheduler' ? sweep.at : null);
     return respond(
       200,
       {
         ok: true,
         ...health,
         lastSweepAt: sweep?.at ?? null,
+        lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
+        lastSchedulerAt: schedulerAt,
+        schedulerAgeMs: schedulerAt == null ? null : Math.max(0, now - schedulerAt),
+        schedulerStale: schedulerAt == null || now - schedulerAt > SCHEDULER_STALE_MS,
         lastFinalizedWeek: lastWeek,
         lastFinalizedMonth: lastMonth,
       },
@@ -1910,6 +1922,7 @@ export function memoryStore() {
         .map((entry) => entry.row);
     let sweepState = null;
   let confirmedAt = null;
+  let schedulerPingAt = null;
   const forgetAccount = (id) => {
     accounts.delete(id);
     for (const [hash, owner] of tokens) if (owner === id) tokens.delete(hash);
@@ -2334,6 +2347,12 @@ export function memoryStore() {
     },
     async lastSweep() {
       return sweepState;
+    },
+    async markSchedulerPing(at) {
+      schedulerPingAt = at;
+    },
+    async lastSchedulerPing() {
+      return schedulerPingAt;
     },
     async markConfirmed(at) {
       confirmedAt = at;
@@ -3463,6 +3482,20 @@ export function d1Store(db) {
         detail = null;
       }
       return { at: Number(row.at) || 0, detail };
+    },
+    async markSchedulerPing(at) {
+      await ensure();
+      await db
+        .prepare(
+          "INSERT INTO sweep_state (id, at, detail) VALUES ('scheduler', ?, NULL)\n           ON CONFLICT(id) DO UPDATE SET at = excluded.at",
+        )
+        .bind(at)
+        .run();
+    },
+    async lastSchedulerPing() {
+      await ensure();
+      const row = await db.prepare("SELECT at FROM sweep_state WHERE id = 'scheduler'").first();
+      return row ? Number(row.at) || 0 : null;
     },
     // The feed's last clean answer lives apart from the sweep's own row, so a
     // failing sweep can never age it into looking fresh.
