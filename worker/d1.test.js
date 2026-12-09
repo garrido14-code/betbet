@@ -899,7 +899,10 @@ describe('/admin/repair-league over D1', () => {
       { adminToken: 'segredo' },
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ repaired: 1, ids: ['a1'] });
+    expect(await response.json()).toMatchObject({
+      repaired: 1,
+      changes: [{ id: 'a1', weeklyXp: 2, weeklySettled: 1 }],
+    });
 
     const row = db
       .prepare(

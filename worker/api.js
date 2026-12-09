@@ -3895,18 +3895,22 @@ async function closeTicket(store, { accountId, betId }, now) {
  * this week are written, and `finalizedWeek` / `finalizedMonth` are left alone,
  * so a second call changes nothing. `force=1` rewrites a week that is already
  * there.
+ *
+ * `dry=1` answers with the same list of values and saves nothing, so the result
+ * can be read before it is applied.
  */
 async function adminRepairLeague(request, store, origin, options) {
   if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-  const force = new URL(request.url).searchParams.get('force') === '1';
+  const query = new URL(request.url).searchParams;
+  const force = query.get('force') === '1';
+  const dry = query.get('dry') === '1';
   const now = Date.now();
   const wk = weekKeyOf(now);
   const mk = monthKeyOf(now);
   // Both are UTC midnights of the Lisbon week and month the keys name.
   const weekStart = Date.parse(`${wk}T00:00:00Z`);
   const monthStart = Date.parse(`${mk}-01T00:00:00Z`);
-  let repaired = 0;
-  const ids = [];
+  const changes = [];
   for (const a of await store.allAccounts()) {
     if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
     const week = await store.claimTotals(a.id, weekStart);
@@ -3916,19 +3920,30 @@ async function adminRepairLeague(request, store, origin, options) {
     // already written under this key is left as it is.
     if (!force && a.weekKey === wk && Number(a.weeklyXp) > 0) continue;
     const month = await store.claimTotals(a.id, monthStart);
+    // The month is weighted by the division the player is in now, as
+    // recordLeagueXp does when it adds a ticket.
+    const monthlyXp = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
+    changes.push({
+      id: a.id,
+      nickname: a.nickname ?? '',
+      weeklyXp: week.xp,
+      monthlyXp,
+      weeklySettled: week.tickets,
+    });
+    if (dry) continue;
     await store.repairLeagueCounters(a.id, {
       weeklyXp: week.xp,
-      // The month is weighted by the division the player is in now, as
-      // recordLeagueXp does when it adds a ticket.
-      monthlyXp: Math.round(month.xp * divisionWeight(a.division) * 100) / 100,
+      monthlyXp,
       weekKey: wk,
       monthKey: mk,
       weeklySettled: week.tickets,
     });
-    repaired += 1;
-    ids.push(a.id);
   }
-  return respond(200, { ok: true, repaired, ids, weekKey: wk, monthKey: mk }, origin);
+  return respond(
+    200,
+    { ok: true, dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk },
+    origin,
+  );
 }
 
 /**

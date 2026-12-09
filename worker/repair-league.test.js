@@ -118,7 +118,9 @@ describe('/admin/repair-league', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.repaired).toBe(1);
-    expect(body.ids).toEqual(['old']);
+    expect(body.changes).toEqual([
+      { id: 'old', nickname: 'old', weeklyXp: 1.8, monthlyXp: 6.8, weeklySettled: 1 },
+    ]);
     const row = await store.accountById('old');
     expect(Number(row.weeklyXp)).toBe(1.8);
     expect(row.weekKey).toBe(weekKeyOf(NOW));
@@ -189,6 +191,24 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklyXp)).toBe(2);
     // Division 3: 1 - 0.2 = 0.8 of the raw XP.
     expect(Number(row.monthlyXp)).toBe(1.6);
+  });
+
+  it('dry=1 lists the values it would write and saves nothing', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b1', 2);
+    const res = await send(store, 'POST', '/admin/repair-league?dry=1');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.dry).toBe(true);
+    expect(body.repaired).toBe(1);
+    expect(body.changes).toEqual([
+      { id: 'p1', nickname: 'p1', weeklyXp: 2, monthlyXp: 2, weeklySettled: 1 },
+    ]);
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(0);
+    expect(Number(row.monthlyXp)).toBe(0);
+    expect(Number(row.weeklySettled)).toBe(0);
+    expect(row.weekKey).toBe(null);
   });
 
   it('is idempotent on repeated calls', async () => {
