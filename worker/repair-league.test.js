@@ -96,8 +96,10 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklyXp)).toBe(0);
   });
 
-  it('skips accounts whose counters are already non-zero (without force)', async () => {
-    await store.createPlayer(player('p1', { weeklyXp: 3, monthlyXp: 2 }));
+  it('skips a week that is already written under this week key', async () => {
+    await store.createPlayer(
+      player('p1', { weeklyXp: 3, monthlyXp: 2, weekKey: weekKeyOf(NOW), monthKey: monthKeyOf(NOW) }),
+    );
     await closed('p1', 'b1', 4);
     const res = await send(store, 'POST', '/admin/repair-league');
     expect((await res.json()).repaired).toBe(0);
@@ -152,7 +154,7 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklySettled)).toBe(0);
   });
 
-  it('counts the week since Monday and the month since the 1st', async () => {
+  it('adds an earlier ticket of this month to the month only', async () => {
     await store.createPlayer(player('p1'));
     await closed('p1', 'b-month', 2, MONTH_START + 60 * 60 * 1000);
     await closed('p1', 'b-week', 3, WEEK_START + 60 * 60 * 1000);
@@ -161,6 +163,22 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklyXp)).toBe(3);
     expect(Number(row.monthlyXp)).toBe(5);
     expect(Number(row.weeklySettled)).toBe(1);
+  });
+
+  // Tuesday 1 December: the week started on Monday 30 November, so the week
+  // holds a ticket from the old month and the month must not.
+  it('counts the week from Monday and the month from the 1st', async () => {
+    const now = Date.parse('2026-12-01T12:00:00Z');
+    vi.setSystemTime(now);
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b-nov', 2, Date.parse('2026-11-30T22:00:00Z'));
+    await closed('p1', 'b-dec', 3, Date.parse('2026-12-01T09:00:00Z'));
+    await send(store, 'POST', '/admin/repair-league');
+    const row = await store.accountById('p1');
+    expect(row.weekKey).toBe(weekKeyOf(now));
+    expect(Number(row.weeklyXp)).toBe(5);
+    expect(Number(row.monthlyXp)).toBe(3);
+    expect(Number(row.weeklySettled)).toBe(2);
   });
 
   it('weights the monthly counter by the current division', async () => {
@@ -184,8 +202,26 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklyXp)).toBe(5);
   });
 
+  // A week left behind by a failed write keeps the old key. Its XP is not this
+  // week's, so it must not block the repair.
+  it('repairs a week that still carries the key of the previous week', async () => {
+    const before = new Date(WEEK_START - 24 * 60 * 60 * 1000).toISOString();
+    await store.createPlayer(
+      player('p1', { weeklyXp: 4, weeklySettled: 2, weekKey: weekKeyOf(Date.parse(before)) }),
+    );
+    await closed('p1', 'b1', 1.5);
+    const res = await send(store, 'POST', '/admin/repair-league');
+    expect((await res.json()).repaired).toBe(1);
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(1.5);
+    expect(Number(row.weeklySettled)).toBe(1);
+    expect(row.weekKey).toBe(weekKeyOf(NOW));
+  });
+
   it('force=1 re-repairs even with non-zero counters', async () => {
-    await store.createPlayer(player('p1', { weeklyXp: 3, monthlyXp: 2 }));
+    await store.createPlayer(
+      player('p1', { weeklyXp: 3, monthlyXp: 2, weekKey: weekKeyOf(NOW), monthKey: monthKeyOf(NOW) }),
+    );
     await closed('p1', 'b1', 4);
     const res = await send(store, 'POST', '/admin/repair-league?force=1');
     expect(res.status).toBe(200);

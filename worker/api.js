@@ -1463,6 +1463,9 @@ export function monthKeyOf(ms) {
   return lisbonDateStr(ms).slice(0, 7);
 }
 
+/** The share of its XP a player keeps in the monthly table, by division. */
+const divisionWeight = (division) => Math.max(0.1, 1 - ((Number(division) || 1) - 1) * 0.1);
+
 /** The division each player would get from the current XP ranking. */
 async function plannedDivisions(store) {
   const players = await store.leaderboard(100000);
@@ -2069,8 +2072,7 @@ export function memoryStore() {
       let weeklySettled = Number(row.weeklySettled) || 0;
       if (weekKey !== wk) { weeklyXp = 0; weeklySettled = 0; weekKey = wk; }
       if (monthKey !== mk) { monthlyXp = 0; monthKey = mk; }
-      const division = Number(row.division) || 1;
-      const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
+      const weight = divisionWeight(row.division);
       weeklyXp = Math.round((weeklyXp + (Number(xp) || 0)) * 100) / 100;
       monthlyXp = Math.round((monthlyXp + (Number(xp) || 0) * weight) * 100) / 100;
       weeklySettled += settledInc;
@@ -2890,8 +2892,7 @@ export function d1Store(db) {
       let weeklySettled = Number(row.weekly_settled) || 0;
       if (weekKey !== wk) { weeklyXp = 0; weeklySettled = 0; weekKey = wk; }
       if (monthKey !== mk) { monthlyXp = 0; monthKey = mk; }
-      const division = Number(row.division) || 1;
-      const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
+      const weight = divisionWeight(row.division);
       weeklyXp = Math.round((weeklyXp + (Number(xp) || 0)) * 100) / 100;
       monthlyXp = Math.round((monthlyXp + (Number(xp) || 0) * weight) * 100) / 100;
       weeklySettled += settledInc;
@@ -3881,24 +3882,19 @@ async function closeTicket(store, { accountId, betId }, now) {
 }
 
 /**
- * Decides the legs whose matches already have a final score, and annuls the
- * ones whose match will never be played as scheduled.
- *
- * Every write is a compare-and-set on `status = 'pending'`, so running this
- * twice (cron overlap, a sync and a cron at once) settles each leg once.
- */
-/**
  * Permanent, idempotent repair of the weekly/monthly league counters.
  *
- * Each ticket the referee closed keeps the XP it paid and the moment it paid
- * it, so the counters are rebuilt from the close dates that fall inside the
- * week and the month. An account from an earlier week is repaired too when it
- * played this week, because the total is never used: only the tickets closed
- * since Monday count. A ticket the league paid nothing for (a loss, a refund or
- * a bet that arrived after its match) never reached the counters, so it neither
- * adds XP nor proves a week of play — an idle account is left at zero instead of
- * being given a week it did not play. Guarded by `finalizedWeek` /
- * `finalizedMonth`, and a second call changes nothing.
+ * A closed ticket keeps the XP it paid and the moment it paid it, so the week
+ * is the sum of the tickets closed since Monday and the month the sum of those
+ * closed since the 1st, weighted by the division. The lifetime total is never
+ * used, so an account from an earlier week is repaired too when it played this
+ * week. A ticket that paid nothing is not counted: a lost, a refunded and a
+ * late ticket all read as zero XP here, so counting one could invent a week of
+ * play. The league only ranks a player whose week has XP, so counting paying
+ * tickets alone still lets a repaired player in. Only accounts that played
+ * this week are written, and `finalizedWeek` / `finalizedMonth` are left alone,
+ * so a second call changes nothing. `force=1` rewrites a week that is already
+ * there.
  */
 async function adminRepairLeague(request, store, origin, options) {
   if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
@@ -3916,15 +3912,15 @@ async function adminRepairLeague(request, store, origin, options) {
     const week = await store.claimTotals(a.id, weekStart);
     // No paid ticket since Monday: this account did not play this week.
     if (week.xp <= 0) continue;
-    if (!force && Number(a.weeklyXp) > 0) continue;
+    // Counters of another week are the broken ones this repairs; only a week
+    // already written under this key is left as it is.
+    if (!force && a.weekKey === wk && Number(a.weeklyXp) > 0) continue;
     const month = await store.claimTotals(a.id, monthStart);
-    const division = Number(a.division) || 1;
-    const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
     await store.repairLeagueCounters(a.id, {
       weeklyXp: week.xp,
-      // The monthly counter is weighted by the division the player is in now;
-      // the tickets of this month are the ones closed since the 1st.
-      monthlyXp: Math.round(month.xp * weight * 100) / 100,
+      // The month is weighted by the division the player is in now, as
+      // recordLeagueXp does when it adds a ticket.
+      monthlyXp: Math.round(month.xp * divisionWeight(a.division) * 100) / 100,
       weekKey: wk,
       monthKey: mk,
       weeklySettled: week.tickets,
@@ -3935,6 +3931,13 @@ async function adminRepairLeague(request, store, origin, options) {
   return respond(200, { ok: true, repaired, ids, weekKey: wk, monthKey: mk }, origin);
 }
 
+/**
+ * Decides the legs whose matches already have a final score, and annuls the
+ * ones whose match will never be played as scheduled.
+ *
+ * Every write is a compare-and-set on `status = 'pending'`, so running this
+ * twice (cron overlap, a sync and a cron at once) settles each leg once.
+ */
 export async function sweep(store, options = {}) {
   const now = Number(options.now) || Date.now();
   const fetchImpl = options.fetch ?? fetch;
