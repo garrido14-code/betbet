@@ -166,7 +166,7 @@
       <h2>Acima da semana</h2>
       <p class="meta">
         Contas com XP semanal acima do que os bilhetes desta semana justificam. A reparação automática não baixa
-        estes valores; só com force. Um excesso grande costuma ser um contador antigo ou um reset.
+        estes valores; só com force.
       </p>
       <div class="tablewrap">
         <table>
@@ -176,7 +176,7 @@
               <th class="num">Semanal</th>
               <th class="num">Justificado</th>
               <th class="num">Excesso</th>
-              <th class="num">Liquidadas</th>
+              <th class="num">Bilhetes</th>
             </tr>
           </thead>
           <tbody id="over"></tbody>
@@ -416,7 +416,7 @@
         const orphans = h.orphans || {};
         const orphanTotal = Object.values(orphans).reduce((sum, n) => sum + (Number(n) || 0), 0);
         const sweepAge = h.lastSweepAgeMs == null ? '—' : age(h.lastSweepAgeMs);
-        const repairAge = h.lastRepairAgeMs == null ? '—' : age(h.lastRepairAgeMs);
+        const repairAge = age(h.lastRepairAgeMs);
         const schedulerAge = h.schedulerAgeMs == null ? 'sem sinal' : age(h.schedulerAgeMs);
         const cronAge = h.cronAgeMs == null ? '—' : age(h.cronAgeMs);
         const sweepFailed = Boolean(h.sweepFailed || h.lastSweepOk === false);
@@ -430,14 +430,13 @@
           stat('Órfãos', orphanTotal, orphanTotal > 0),
           stat('Idade da varredura', sweepAge, sweepFailed),
           stat('Idade da reparação', repairAge, Boolean(h.repairStale)),
-          stat('Reparações automáticas', h.lastSweepRepaired == null ? '—' : h.lastSweepRepaired),
+          stat('Reparações automáticas', fmt(h.lastSweepRepaired)),
           stat('Scheduler GitHub', schedulerAge, Boolean(h.schedulerStale)),
           stat('Cron externo', cronAge, Boolean(h.cronStale && h.cronAgeMs != null)),
         );
         const parts = [];
         parts.push('Última varredura: ' + (h.lastSweepAt ? sweepAge + ' (' + when(h.lastSweepAt) + ')' : '—'));
         parts.push('Resultado da varredura: ' + (sweepFailed ? (h.lastSweepStuck ? 'presa' : 'falhou') : h.lastSweepOk === true ? 'ok' : '—'));
-        parts.push('Contadores reparados: ' + (h.lastSweepRepaired == null ? '—' : h.lastSweepRepaired));
         parts.push('Última reparação: ' + (h.lastRepairAt ? repairAge + ' (' + when(h.lastRepairAt) + ')' : '—'));
         parts.push('Semana finalizada: ' + (h.lastFinalizedWeek || '—'));
         parts.push('Mês finalizado: ' + (h.lastFinalizedMonth || '—'));
