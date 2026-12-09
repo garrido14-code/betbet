@@ -969,6 +969,8 @@ const SCHEDULER_STALE_MS = 15 * 60 * 1000;
 const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
 /** A repair that changed something stays on the panel for a day. */
 const REPAIR_ALERT_MS = 24 * 60 * 60 * 1000;
+/** Names the panel alert carries; the audit keeps every account. */
+const REPAIR_ALERT_NAMES = 10;
 
 /**
  * The scheduler's last signal and the last sweep's outcome, shared by the admin
@@ -4051,7 +4053,9 @@ export async function repairLeague(store, options = {}) {
   // A repair that changed something is never silent: the panel shows it for a
   // day, and the audit trail keeps what each account held before and after.
   if (!dry && changes.length > 0) {
-    const accounts = changes.slice(0, 10).map((c) => ({
+    // The audit keeps every account, so "the before and after are in the audit"
+    // is always true. The alert on the panel only needs a few names.
+    const accounts = changes.map((c) => ({
       nickname: c.nickname,
       before: c.before,
       after: { weeklyXp: c.weeklyXp, monthlyXp: c.monthlyXp, weeklySettled: c.weeklySettled },
@@ -4059,7 +4063,7 @@ export async function repairLeague(store, options = {}) {
     try {
       await store.setLeagueState(
         'leagueRepairAlert',
-        JSON.stringify({ at: now, force, repaired: changes.length, accounts }),
+        JSON.stringify({ at: now, force, repaired: changes.length, accounts: accounts.slice(0, REPAIR_ALERT_NAMES) }),
       );
       await store.adminRecordAction?.(auditRow('repair-league', null, { force, repaired: changes.length, accounts }));
     } catch {

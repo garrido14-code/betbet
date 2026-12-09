@@ -436,30 +436,29 @@ describe('/admin/repair-league', () => {
 
   // A repair that changes something must not pass unseen: one audit row keeps
   // what each account held before and after, and the panel shows it for a day.
-  it('audits a repair that changed something, and keeps it for the panel', async () => {
-    await store.createPlayer(player('p1'));
-    await closed('p1', 'b1', 4);
+  it('audits every account a repair changed, and caps the panel alert', async () => {
+    for (let i = 1; i <= 12; i += 1) {
+      await store.createPlayer(player(`p${i}`));
+      await closed(`p${i}`, `b${i}`, 1);
+    }
     await send(store, 'POST', '/admin/repair-league');
 
     const audit = await store.adminListActions({ limit: 10, offset: 0 });
     expect(audit.total).toBe(1);
     const row = audit.rows[0];
     expect(row).toMatchObject({ action: 'repair-league', ok: true, targetId: null });
-    expect(JSON.parse(row.detail)).toEqual({
-      force: false,
-      repaired: 1,
-      accounts: [
-        {
-          nickname: 'p1',
-          before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
-          after: { weeklyXp: 4, monthlyXp: 4, weeklySettled: 1 },
-        },
-      ],
+    const detail = JSON.parse(row.detail);
+    expect(detail).toMatchObject({ force: false, repaired: 12 });
+    expect(detail.accounts).toHaveLength(12);
+    expect(detail.accounts[0]).toEqual({
+      nickname: 'p1',
+      before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
+      after: { weeklyXp: 1, monthlyXp: 1, weeklySettled: 1 },
     });
-    expect(JSON.parse(await store.getLeagueState('leagueRepairAlert'))).toMatchObject({
-      force: false,
-      repaired: 1,
-    });
+
+    const alert = JSON.parse(await store.getLeagueState('leagueRepairAlert'));
+    expect(alert).toMatchObject({ force: false, repaired: 12 });
+    expect(alert.accounts).toHaveLength(10);
 
     // A dry run changes nothing, so it writes nothing.
     await send(store, 'POST', '/admin/repair-league?dry=1');

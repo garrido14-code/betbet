@@ -460,7 +460,8 @@
         }
         const repairAlert = h.repairAlert;
         if (repairAlert && Array.isArray(repairAlert.accounts) && repairAlert.accounts.length > 0) {
-          const names = repairAlert.accounts.map((a) => a.nickname).join(', ');
+          const shown = repairAlert.accounts.slice(0, 5).map((a) => a.nickname).join(', ');
+          const more = Number(repairAlert.repaired || 0) - Math.min(5, repairAlert.accounts.length);
           warnings.push(
             '⚠ Reparação ' +
               (repairAlert.force ? 'forçada' : 'automática') +
@@ -469,8 +470,9 @@
               ' conta(s) ' +
               age(Date.now() - Number(repairAlert.at)) +
               ': ' +
-              names +
-              '. O antes e o depois estão na auditoria.',
+              shown +
+              (more > 0 ? ' e mais ' + more : '') +
+              '. O antes e o depois de todas estão na auditoria.',
           );
         }
         if (sweepFailed) {
