@@ -1078,6 +1078,8 @@ function adminPlayerRow(row) {
     xp: Number(row.xp) || 0,
     weeklyXp: Number(row.weeklyXp) || 0,
     monthlyXp: Number(row.monthlyXp) || 0,
+    // The tickets that counted for this week, the number the league gates on.
+    weeklySettled: Number(row.weeklySettled) || 0,
     wins: Number(row.wins) || 0,
     settled: Number(row.settled) || 0,
     trophies: Number(row.trophies) || 0,

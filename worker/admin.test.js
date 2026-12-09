@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { d1Store, handleApi, memoryStore, weekKeyOf } from './api.js';
+import { d1Store, handleApi, memoryStore, monthKeyOf, weekKeyOf } from './api.js';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
 
@@ -392,6 +392,22 @@ describe('admin writes: confirmation, audit and header-only token', () => {
     const detail = JSON.parse(entry.detail);
     expect(detail.weeks).toContain(week);
     expect(detail.months).toEqual([]);
+  });
+
+  it('shows the tickets counted for the week on the list and the detail', async () => {
+    const ana = await (await register(store, 'ana')).json();
+    await store.repairLeagueCounters(ana.accountId, {
+      weeklyXp: 2,
+      monthlyXp: 2,
+      weekKey: weekKeyOf(Date.now()),
+      monthKey: monthKeyOf(Date.now()),
+      weeklySettled: 3,
+    });
+
+    const detail = await (await asAdmin(store, `/admin/player?id=${ana.accountId}`)).json();
+    expect(detail.player.weeklySettled).toBe(3);
+    const list = await (await asAdmin(store, '/admin/players?q=ana')).json();
+    expect(list.players[0].weeklySettled).toBe(3);
   });
 
   it('lists audit actions newest first and serves one detail', async () => {
