@@ -2617,6 +2617,19 @@ export function memoryStore() {
       }
       return out;
     },
+    async claimTotals(accountId, since) {
+      const prefix = `${accountId}|`;
+      let xp = 0;
+      let tickets = 0;
+      for (const [key, claim] of scored) {
+        if (!key.startsWith(prefix)) continue;
+        const paid = Number(claim.xp) || 0;
+        if (paid <= 0 || (Number(claim.at) || 0) < since) continue;
+        xp += paid;
+        tickets += 1;
+      }
+      return { xp: Math.round(xp * 100) / 100, tickets };
+    },
     async accountsWithPayload(limit) {
       return [...accounts.values()]
         .filter((row) => typeof row.payload === 'string' && row.payload.length > 0 && typeof row.nickname === 'string')
@@ -3557,6 +3570,16 @@ export function d1Store(db) {
         .all();
       return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.xp) || 0]));
     },
+    async claimTotals(accountId, since) {
+      await ensure();
+      const row = await db
+        .prepare(
+          'SELECT COUNT(*) AS tickets, COALESCE(SUM(xp), 0) AS xp FROM scored_bets WHERE account_id = ? AND at >= ? AND xp > 0',
+        )
+        .bind(accountId, since)
+        .first();
+      return { xp: Math.round((Number(row?.xp) || 0) * 100) / 100, tickets: Number(row?.tickets) || 0 };
+    },
     async accountsWithPayload(limit) {
       await ensure();
       const rows = await db
@@ -3867,12 +3890,15 @@ async function closeTicket(store, { accountId, betId }, now) {
 /**
  * Permanent, idempotent repair of the weekly/monthly league counters.
  *
- * The lifetime XP is only this week's XP when the account did not exist before
- * the week, so only those accounts are repaired. An older account keeps its
- * counters: its total cannot be split by week, and guessing would let an idle
- * week win a prize it did not play for. `weeklySettled` is taken from the
- * account's own settled count for the same reason, never invented. Guarded by
- * `finalizedWeek` / `finalizedMonth`, and a second call changes nothing.
+ * Each ticket the referee closed keeps the XP it paid and the moment it paid
+ * it, so the counters are rebuilt from the close dates that fall inside the
+ * week and the month. An account from an earlier week is repaired too when it
+ * played this week, because the total is never used: only the tickets closed
+ * since Monday count. A ticket the league paid nothing for (a loss, a refund or
+ * a bet that arrived after its match) never reached the counters, so it neither
+ * adds XP nor proves a week of play — an idle account is left at zero instead of
+ * being given a week it did not play. Guarded by `finalizedWeek` /
+ * `finalizedMonth`, and a second call changes nothing.
  */
 async function adminRepairLeague(request, store, origin, options) {
   if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
@@ -3887,24 +3913,21 @@ async function adminRepairLeague(request, store, origin, options) {
   const ids = [];
   for (const a of await store.allAccounts()) {
     if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
-    const xp = Number(a.xp) || 0;
-    const joined = Number(a.createdAt) || 0;
-    // Joined before this week: the total says nothing about this week.
-    if (xp <= 0 || joined < weekStart) continue;
-    const weeklyXp = Math.round(xp * 100) / 100;
+    const week = await store.claimTotals(a.id, weekStart);
+    // No paid ticket since Monday: this account did not play this week.
+    if (week.xp <= 0) continue;
+    if (!force && Number(a.weeklyXp) > 0) continue;
+    const month = await store.claimTotals(a.id, monthStart);
     const division = Number(a.division) || 1;
     const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
-    const monthlyXp = Math.round(xp * weight * 100) / 100;
-    // A week that starts in the old month also holds days of that month, so
-    // the total cannot be split and the monthly counter stays as it was.
-    const monthlyKnown = joined >= monthStart;
-    if (!force && Number(a.weeklyXp) > 0 && (!monthlyKnown || Number(a.monthlyXp) > 0)) continue;
     await store.repairLeagueCounters(a.id, {
-      weeklyXp,
-      monthlyXp: monthlyKnown ? monthlyXp : Number(a.monthlyXp) || 0,
+      weeklyXp: week.xp,
+      // The monthly counter is weighted by the division the player is in now;
+      // the tickets of this month are the ones closed since the 1st.
+      monthlyXp: Math.round(month.xp * weight * 100) / 100,
       weekKey: wk,
-      monthKey: monthlyKnown ? mk : a.monthKey ?? null,
-      weeklySettled: Number(a.settled) || 0,
+      monthKey: mk,
+      weeklySettled: week.tickets,
     });
     repaired += 1;
     ids.push(a.id);

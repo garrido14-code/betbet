@@ -273,6 +273,8 @@ export interface SyncStore {
   /** Records what a claimed ticket actually paid, so the card can show it. */
   setClaimScore(accountId: string, betId: string, xp: number): Promise<void>;
   claimScores(accountId: string): Promise<Map<string, number>>;
+  /** The XP and the number of paying tickets closed since `since`. */
+  claimTotals(accountId: string, since: number): Promise<{ xp: number; tickets: number }>;
   accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
   /** People with an open ticket per game, counting only games that have not started. */

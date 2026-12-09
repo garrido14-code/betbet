@@ -1,8 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleApi, memoryStore, weekKeyOf, monthKeyOf } from './api.js';
 
 const SECRET = 'segredo-de-teste';
 const ADMIN = { adminToken: SECRET };
+// A Wednesday in the middle of a week and a month, so both windows are known.
+const NOW = Date.parse('2026-12-09T12:00:00Z');
+const WEEK_START = Date.parse(`${weekKeyOf(NOW)}T00:00:00Z`);
+const MONTH_START = Date.parse(`${monthKeyOf(NOW)}-01T00:00:00Z`);
+const OLD = Date.parse('2026-10-01T00:00:00Z');
 
 function send(store, method, path, { options } = {}) {
   const headers = { 'content-type': 'application/json', 'x-admin-token': SECRET };
@@ -21,7 +26,7 @@ function player(id, overrides = {}) {
     nicknameKey: id,
     payload: JSON.stringify({ wallet: { balance: 50, peak: 50, bets: [] } }),
     revision: 0,
-    updatedAt: Date.now(),
+    updatedAt: NOW,
     pinHash: 'h',
     pinSalt: 's',
     xp: 0,
@@ -37,15 +42,26 @@ function player(id, overrides = {}) {
     prizePoints: 0,
     finalizedWeek: null,
     finalizedMonth: null,
-    createdAt: Date.now(),
+    createdAt: OLD,
     tokenHash: `t-${id}`,
     ...overrides,
   };
 }
 
+/** A ticket the referee closed at `at`, worth `xp` to the league. */
+async function closed(id, betId, xp, at = NOW) {
+  await store.claimTicket(id, betId, at);
+  await store.setClaimScore(id, betId, xp);
+}
+
 let store;
 beforeEach(() => {
   store = memoryStore();
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('/admin/repair-league', () => {
@@ -69,77 +85,97 @@ describe('/admin/repair-league', () => {
   });
 
   it('skips finalized accounts', async () => {
-    const now = Date.now();
-    const wk = weekKeyOf(now);
-    const mk = monthKeyOf(now);
-    await store.createPlayer(player('p1', { xp: 10, finalizedWeek: wk, finalizedMonth: mk }));
+    const wk = weekKeyOf(NOW);
+    const mk = monthKeyOf(NOW);
+    await store.createPlayer(player('p1', { finalizedWeek: wk, finalizedMonth: mk }));
+    await closed('p1', 'b1', 4);
     const res = await send(store, 'POST', '/admin/repair-league');
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.repaired).toBe(0);
+    expect((await res.json()).repaired).toBe(0);
     const row = await store.accountById('p1');
     expect(Number(row.weeklyXp)).toBe(0);
   });
 
   it('skips accounts whose counters are already non-zero (without force)', async () => {
-    await store.createPlayer(player('p1', { xp: 10, weeklyXp: 3, monthlyXp: 2 }));
+    await store.createPlayer(player('p1', { weeklyXp: 3, monthlyXp: 2 }));
+    await closed('p1', 'b1', 4);
     const res = await send(store, 'POST', '/admin/repair-league');
-    const body = await res.json();
-    expect(body.repaired).toBe(0);
+    expect((await res.json()).repaired).toBe(0);
     const row = await store.accountById('p1');
     expect(Number(row.weeklyXp)).toBe(3);
     expect(Number(row.monthlyXp)).toBe(2);
   });
 
-  it('repairs the counters of an account created this week', async () => {
-    // Joined inside both this week and this month, so its whole total is this
-    // week's XP: the only case where the split is known.
-    const weekStart = Date.parse(`${weekKeyOf(Date.now())}T00:00:00Z`);
-    const monthStart = Date.parse(`${monthKeyOf(Date.now())}-01T00:00:00Z`);
-    const createdAt = Math.max(weekStart, monthStart) + 1;
-    await store.createPlayer(player('p1', { xp: 1.31, settled: 2, division: 1, createdAt }));
+  // The lifetime XP is not used: an account that joined long ago still gets its
+  // week rebuilt from the tickets that closed since Monday.
+  it('repairs an account from an earlier week from the close date of its bets', async () => {
+    await store.createPlayer(player('old', { xp: 40, settled: 9 }));
+    await closed('old', 'b-old', 5, WEEK_START - 2 * 24 * 60 * 60 * 1000);
+    await closed('old', 'b-new', 1.8, WEEK_START + 60 * 60 * 1000);
     const res = await send(store, 'POST', '/admin/repair-league');
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.repaired).toBe(1);
-    expect(body.ids).toEqual(['p1']);
-    const row = await store.accountById('p1');
-    expect(Number(row.weeklyXp)).toBe(1.31);
-    expect(Number(row.monthlyXp)).toBe(1.31);
-    expect(row.weekKey).toBe(weekKeyOf(Date.now()));
-    expect(row.monthKey).toBe(monthKeyOf(Date.now()));
-    // Its own settled count, not an invented 1.
-    expect(Number(row.weeklySettled)).toBe(2);
+    expect(body.ids).toEqual(['old']);
+    const row = await store.accountById('old');
+    expect(Number(row.weeklyXp)).toBe(1.8);
+    expect(row.weekKey).toBe(weekKeyOf(NOW));
+    // The older ticket is inside this month, so the month adds it too.
+    expect(Number(row.monthlyXp)).toBe(6.8);
+    expect(row.monthKey).toBe(monthKeyOf(NOW));
+    // One ticket closed and paid this week, not its lifetime settled count.
+    expect(Number(row.weeklySettled)).toBe(1);
   });
 
-  // A player from an earlier week may be idle today. Giving it its lifetime XP
-  // as this week's XP (and a settled count) would win it a prize it did not
-  // play for.
-  it('leaves an account from an earlier week alone', async () => {
-    const weekStart = Date.parse(`${weekKeyOf(Date.now())}T00:00:00Z`);
-    await store.createPlayer(player('old', { xp: 40, settled: 9, createdAt: weekStart - 1 }));
+  // A player whose last closed ticket is from an earlier week may be idle
+  // today. Giving it a week of play would win it a prize it did not play for.
+  it('does not invent a week for an account with no ticket closed this week', async () => {
+    await store.createPlayer(player('idle', { xp: 40, settled: 9 }));
+    await closed('idle', 'b-old', 5, MONTH_START + 60 * 60 * 1000);
     const res = await send(store, 'POST', '/admin/repair-league');
-    const body = await res.json();
-    expect(body.repaired).toBe(0);
-    const row = await store.accountById('old');
+    expect((await res.json()).repaired).toBe(0);
+    const row = await store.accountById('idle');
     expect(Number(row.weeklyXp)).toBe(0);
     expect(Number(row.monthlyXp)).toBe(0);
     expect(Number(row.weeklySettled)).toBe(0);
   });
 
-  it('never invents weeklySettled', async () => {
-    const weekStart = Date.parse(`${weekKeyOf(Date.now())}T00:00:00Z`);
-    const monthStart = Date.parse(`${monthKeyOf(Date.now())}-01T00:00:00Z`);
-    const createdAt = Math.max(weekStart, monthStart) + 1;
-    await store.createPlayer(player('idle', { xp: 5, settled: 0, weeklySettled: 0, createdAt }));
-    await send(store, 'POST', '/admin/repair-league');
-    const row = await store.accountById('idle');
-    expect(Number(row.weeklyXp)).toBe(5);
+  // A loss, a refund or a bet placed after its match closed keeps a row but
+  // paid nothing, so it is not a week of play.
+  it('does not count a ticket that paid nothing', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b1', 0);
+    const res = await send(store, 'POST', '/admin/repair-league');
+    expect((await res.json()).repaired).toBe(0);
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(0);
     expect(Number(row.weeklySettled)).toBe(0);
   });
 
+  it('counts the week since Monday and the month since the 1st', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b-month', 2, MONTH_START + 60 * 60 * 1000);
+    await closed('p1', 'b-week', 3, WEEK_START + 60 * 60 * 1000);
+    await send(store, 'POST', '/admin/repair-league');
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(3);
+    expect(Number(row.monthlyXp)).toBe(5);
+    expect(Number(row.weeklySettled)).toBe(1);
+  });
+
+  it('weights the monthly counter by the current division', async () => {
+    await store.createPlayer(player('p1', { division: 3 }));
+    await closed('p1', 'b1', 2);
+    await send(store, 'POST', '/admin/repair-league');
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(2);
+    // Division 3: 1 - 0.2 = 0.8 of the raw XP.
+    expect(Number(row.monthlyXp)).toBe(1.6);
+  });
+
   it('is idempotent on repeated calls', async () => {
-    await store.createPlayer(player('p1', { xp: 5 }));
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b1', 5);
     const first = await send(store, 'POST', '/admin/repair-league');
     expect((await first.json()).repaired).toBe(1);
     const second = await send(store, 'POST', '/admin/repair-league');
@@ -149,19 +185,18 @@ describe('/admin/repair-league', () => {
   });
 
   it('force=1 re-repairs even with non-zero counters', async () => {
-    await store.createPlayer(player('p1', { xp: 10, weeklyXp: 3, monthlyXp: 2 }));
+    await store.createPlayer(player('p1', { weeklyXp: 3, monthlyXp: 2 }));
+    await closed('p1', 'b1', 4);
     const res = await send(store, 'POST', '/admin/repair-league?force=1');
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.repaired).toBe(1);
+    expect((await res.json()).repaired).toBe(1);
     const row = await store.accountById('p1');
-    expect(Number(row.weeklyXp)).toBe(10);
+    expect(Number(row.weeklyXp)).toBe(4);
   });
 
-  it('skips accounts with zero XP', async () => {
-    await store.createPlayer(player('p1', { xp: 0 }));
+  it('skips accounts with no closed ticket', async () => {
+    await store.createPlayer(player('p1', { xp: 10, settled: 3 }));
     const res = await send(store, 'POST', '/admin/repair-league');
-    const body = await res.json();
-    expect(body.repaired).toBe(0);
+    expect((await res.json()).repaired).toBe(0);
   });
 });

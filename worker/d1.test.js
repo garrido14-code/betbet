@@ -879,24 +879,16 @@ describe('sweep state', () => {
 });
 
 describe('/admin/repair-league over D1', () => {
-  // The repair skips an account whose creation date it cannot read, so the
-  // column must survive the store's own SELECT: without this, the endpoint
-  // repairs nobody in production and nothing looks wrong.
-  it('returns createdAt from allAccounts', async () => {
-    addAccount('a1', { nickname: 'ana', xp: 3, createdAt: NOW });
-
-    const [row] = await store.allAccounts();
-    expect(row.createdAt).toBe(NOW);
-  });
-
-  it('updates the weekly and monthly counters through D1', async () => {
+  // The repair rebuilds the counters from the close dates of the tickets the
+  // referee paid, so the aggregate must run in D1 and reach an account that
+  // joined long before this week.
+  it('rebuilds an older account from the close dates in scored_bets', async () => {
     const now = Date.now();
-    // Joined inside both this week and this month: the only case where the
-    // lifetime total is provably this week's XP.
     const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
-    const monthStart = Date.parse(`${monthKeyOf(now)}-01T00:00:00Z`);
-    const createdAt = Math.max(weekStart, monthStart) + 1;
-    addAccount('a1', { nickname: 'ana', xp: 5, settled: 2, createdAt });
+    addAccount('a1', { nickname: 'ana', xp: 40, settled: 9, createdAt: weekStart - 60 * DAY_MS });
+    const claim = db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)');
+    claim.run('a1', 'b-old', weekStart - DAY_MS, 5);
+    claim.run('a1', 'b-new', weekStart + HOUR, 2);
 
     const response = await handleApi(
       new Request('https://betbet.test/api/admin/repair-league', {
@@ -911,15 +903,14 @@ describe('/admin/repair-league over D1', () => {
 
     const row = db
       .prepare(
-        `SELECT weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, weekly_settled AS weeklySettled,
+        `SELECT weekly_xp AS weeklyXp, weekly_settled AS weeklySettled,
                 week_key AS weekKey, month_key AS monthKey
          FROM accounts WHERE id = ?`,
       )
       .get('a1');
-    expect(row.weeklyXp).toBe(5);
-    expect(row.monthlyXp).toBe(5);
-    // Its own settled count, not an invented 1.
-    expect(row.weeklySettled).toBe(2);
+    // Only the ticket closed since Monday, not the lifetime total of 40.
+    expect(row.weeklyXp).toBe(2);
+    expect(row.weeklySettled).toBe(1);
     expect(row.weekKey).toBe(weekKeyOf(now));
     expect(row.monthKey).toBe(monthKeyOf(now));
   });
