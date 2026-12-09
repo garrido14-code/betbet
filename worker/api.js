@@ -3963,8 +3963,8 @@ async function closeTicket(store, { accountId, betId }, now) {
  */
 export async function repairLeague(store, options = {}) {
   const now = Number(options.now) || Date.now();
-  const force = options.force === true;
-  const dry = options.dry === true;
+  const force = Boolean(options.force);
+  const dry = Boolean(options.dry);
   const wk = weekKeyOf(now);
   const mk = monthKeyOf(now);
   // Both are UTC midnights of the Lisbon week and month the keys name.
@@ -3985,17 +3985,12 @@ export async function repairLeague(store, options = {}) {
       monthlyXp: Number(a.monthlyXp) || 0,
       weeklySettled: storedTickets,
     };
-    let weeklyXp = week.xp;
-    let weeklySettled = week.tickets;
-    let monthlyXp;
-    if (week.xp <= 0 && week.tickets <= 0) {
-      // Nothing this week the total backs. With XP stored for this week or this
-      // month, a reset took it away, so the counters are cleared instead of kept.
-      if (storedWeek <= 0 && storedMonth <= 0) continue;
-      weeklyXp = 0;
-      weeklySettled = 0;
-      monthlyXp = force ? 0 : storedMonth;
-    } else {
+    // Nothing this week the total backs. With XP stored for this week or this
+    // month, a reset took it away, so the counters are cleared instead of kept.
+    const empty = week.xp <= 0 && week.tickets <= 0;
+    if (empty && storedWeek <= 0 && storedMonth <= 0) continue;
+    let monthlyXp = force ? 0 : storedMonth;
+    if (!empty) {
       const month = await store.claimTotals(a.id, monthStart, cap);
       // The month is weighted by the division the player is in now, as
       // recordLeagueXp does when it adds a ticket. A month already counted
@@ -4003,14 +3998,19 @@ export async function repairLeague(store, options = {}) {
       const counted = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
       monthlyXp = force ? counted : Math.max(storedMonth, counted);
     }
+    const weeklyXp = empty ? 0 : week.xp;
+    const weeklySettled = empty ? 0 : week.tickets;
     // A week already written as this reports is left alone, so a second call
     // changes nothing.
-    const written =
+    if (
+      !force &&
       a.weekKey === wk &&
       storedWeek === weeklyXp &&
       storedMonth === monthlyXp &&
-      storedTickets === weeklySettled;
-    if (!force && written) continue;
+      storedTickets === weeklySettled
+    ) {
+      continue;
+    }
     changes.push({ id: a.id, nickname: a.nickname ?? '', before, weeklyXp, monthlyXp, weeklySettled });
     if (dry) continue;
     await store.repairLeagueCounters(a.id, {
