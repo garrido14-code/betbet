@@ -9,9 +9,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import App from '../App';
 import { ApiError, holdSession, login, register, useAccount } from '../lib/account';
+import { Onboarding } from './Onboarding';
 import { createBackup, restoreBackup } from '../lib/backup';
 import { pts } from '../lib/format';
 import { loginBankDecision, noteConflict } from '../lib/sync';
+import { closeTour, useTour } from '../lib/tour';
 import { useWallet } from '../lib/wallet';
 
 type Mode = 'register' | 'login';
@@ -21,7 +23,15 @@ const PIN = /^[0-9]{4,6}$/;
 
 export function Gate() {
   const session = useAccount();
-  return session ? <App /> : <AuthScreen />;
+  const tour = useTour();
+  // The tour comes before the way in: someone new reads it first, then makes
+  // the account it tells them about.
+  return (
+    <>
+      {session ? <App /> : <AuthScreen />}
+      {tour && <Onboarding onDone={closeTour} />}
+    </>
+  );
 }
 
 function AuthScreen() {
