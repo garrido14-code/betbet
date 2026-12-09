@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { d1Store } from './api.js';
+import { d1Store, handleApi, monthKeyOf, weekKeyOf } from './api.js';
 
 // Loaded through require so the Vite module resolver never has to know
 // `node:sqlite`: it is a builtin this test only needs at run time.
@@ -94,13 +94,16 @@ const statuses = async (betId = 'b-1') =>
   (await store.legsOfBet(ACCOUNT, betId)).map((leg) => leg.status).sort();
 
 /** An accounts row, for the routes that only read the profile and the ranking. */
-const addAccount = (id, { nickname = null, revision = 0, xp = 0, wins = 0, settled = 0 } = {}) =>
+const addAccount = (
+  id,
+  { nickname = null, revision = 0, xp = 0, wins = 0, settled = 0, createdAt = null } = {},
+) =>
   db
     .prepare(
-      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled)
-       VALUES (?, ?, ?, 'Nome', ?, ?, ?, ?, ?)`,
+      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled, created_at)
+       VALUES (?, ?, ?, 'Nome', ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, revision, NOW, nickname, nickname?.toLowerCase() ?? null, xp, wins, settled);
+    .run(id, revision, NOW, nickname, nickname?.toLowerCase() ?? null, xp, wins, settled, createdAt);
 
 describe('D1 chat messages', () => {
   it('keeps the newest page, oldest first, and drops what was deleted', async () => {
@@ -872,5 +875,52 @@ describe('sweep state', () => {
     await store.markSweep(NOW, { ok: true, groups: 0, fetched: 0, failed: 0 });
     await store.markConfirmed(NOW - HOUR);
     expect(await store.lastConfirmed()).toBe(NOW - HOUR);
+  });
+});
+
+describe('/admin/repair-league over D1', () => {
+  // The repair skips an account whose creation date it cannot read, so the
+  // column must survive the store's own SELECT: without this, the endpoint
+  // repairs nobody in production and nothing looks wrong.
+  it('returns createdAt from allAccounts', async () => {
+    addAccount('a1', { nickname: 'ana', xp: 3, createdAt: NOW });
+
+    const [row] = await store.allAccounts();
+    expect(row.createdAt).toBe(NOW);
+  });
+
+  it('updates the weekly and monthly counters through D1', async () => {
+    const now = Date.now();
+    // Joined inside both this week and this month: the only case where the
+    // lifetime total is provably this week's XP.
+    const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
+    const monthStart = Date.parse(`${monthKeyOf(now)}-01T00:00:00Z`);
+    const createdAt = Math.max(weekStart, monthStart) + 1;
+    addAccount('a1', { nickname: 'ana', xp: 5, settled: 2, createdAt });
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/repair-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': 'segredo' },
+      }),
+      store,
+      { adminToken: 'segredo' },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ repaired: 1, ids: ['a1'] });
+
+    const row = db
+      .prepare(
+        `SELECT weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, weekly_settled AS weeklySettled,
+                week_key AS weekKey, month_key AS monthKey
+         FROM accounts WHERE id = ?`,
+      )
+      .get('a1');
+    expect(row.weeklyXp).toBe(5);
+    expect(row.monthlyXp).toBe(5);
+    // Its own settled count, not an invented 1.
+    expect(row.weeklySettled).toBe(2);
+    expect(row.weekKey).toBe(weekKeyOf(now));
+    expect(row.monthKey).toBe(monthKeyOf(now));
   });
 });

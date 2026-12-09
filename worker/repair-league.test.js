@@ -91,8 +91,13 @@ describe('/admin/repair-league', () => {
     expect(Number(row.monthlyXp)).toBe(2);
   });
 
-  it('repairs empty counters from total XP', async () => {
-    await store.createPlayer(player('p1', { xp: 1.31, division: 1 }));
+  it('repairs the counters of an account created this week', async () => {
+    // Joined inside both this week and this month, so its whole total is this
+    // week's XP: the only case where the split is known.
+    const weekStart = Date.parse(`${weekKeyOf(Date.now())}T00:00:00Z`);
+    const monthStart = Date.parse(`${monthKeyOf(Date.now())}-01T00:00:00Z`);
+    const createdAt = Math.max(weekStart, monthStart) + 1;
+    await store.createPlayer(player('p1', { xp: 1.31, settled: 2, division: 1, createdAt }));
     const res = await send(store, 'POST', '/admin/repair-league');
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -103,7 +108,34 @@ describe('/admin/repair-league', () => {
     expect(Number(row.monthlyXp)).toBe(1.31);
     expect(row.weekKey).toBe(weekKeyOf(Date.now()));
     expect(row.monthKey).toBe(monthKeyOf(Date.now()));
-    expect(Number(row.weeklySettled)).toBeGreaterThanOrEqual(1);
+    // Its own settled count, not an invented 1.
+    expect(Number(row.weeklySettled)).toBe(2);
+  });
+
+  // A player from an earlier week may be idle today. Giving it its lifetime XP
+  // as this week's XP (and a settled count) would win it a prize it did not
+  // play for.
+  it('leaves an account from an earlier week alone', async () => {
+    const weekStart = Date.parse(`${weekKeyOf(Date.now())}T00:00:00Z`);
+    await store.createPlayer(player('old', { xp: 40, settled: 9, createdAt: weekStart - 1 }));
+    const res = await send(store, 'POST', '/admin/repair-league');
+    const body = await res.json();
+    expect(body.repaired).toBe(0);
+    const row = await store.accountById('old');
+    expect(Number(row.weeklyXp)).toBe(0);
+    expect(Number(row.monthlyXp)).toBe(0);
+    expect(Number(row.weeklySettled)).toBe(0);
+  });
+
+  it('never invents weeklySettled', async () => {
+    const weekStart = Date.parse(`${weekKeyOf(Date.now())}T00:00:00Z`);
+    const monthStart = Date.parse(`${monthKeyOf(Date.now())}-01T00:00:00Z`);
+    const createdAt = Math.max(weekStart, monthStart) + 1;
+    await store.createPlayer(player('idle', { xp: 5, settled: 0, weeklySettled: 0, createdAt }));
+    await send(store, 'POST', '/admin/repair-league');
+    const row = await store.accountById('idle');
+    expect(Number(row.weeklyXp)).toBe(5);
+    expect(Number(row.weeklySettled)).toBe(0);
   });
 
   it('is idempotent on repeated calls', async () => {

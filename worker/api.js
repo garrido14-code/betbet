@@ -2700,7 +2700,7 @@ const SUB_COLUMNS = [
 const QUEUE_COLUMNS = ['attempts INTEGER NOT NULL DEFAULT 0'];
 
 const PLAYER_COLUMNS =
-  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth';
+  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth, created_at AS createdAt';
 
 const ADMIN_ACTION_COLUMNS =
   'id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok';
@@ -3857,37 +3857,45 @@ async function closeTicket(store, { accountId, betId }, now) {
 /**
  * Permanent, idempotent repair of the weekly/monthly league counters.
  *
- * Recredits `weeklyXp` and `monthlyXp` from the authoritative total XP, but only
- * for accounts whose week/month has not yet been finalized and whose counter is
- * still empty (or when `force=1` is passed). Guarded by `finalizedWeek` /
- * `finalizedMonth` so a finalized player is never touched and the call can be
- * repeated safely.
+ * The lifetime XP is only this week's XP when the account did not exist before
+ * the week, so only those accounts are repaired. An older account keeps its
+ * counters: its total cannot be split by week, and guessing would let an idle
+ * week win a prize it did not play for. `weeklySettled` is taken from the
+ * account's own settled count for the same reason, never invented. Guarded by
+ * `finalizedWeek` / `finalizedMonth`, and a second call changes nothing.
  */
 async function adminRepairLeague(request, store, origin, options) {
   if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-  const url = new URL(request.url);
-  const force = url.searchParams.get('force') === '1';
+  const force = new URL(request.url).searchParams.get('force') === '1';
   const now = Date.now();
   const wk = weekKeyOf(now);
   const mk = monthKeyOf(now);
-  const accounts = await store.allAccounts();
+  // Both are UTC midnights of the Lisbon week and month the keys name.
+  const weekStart = Date.parse(`${wk}T00:00:00Z`);
+  const monthStart = Date.parse(`${mk}-01T00:00:00Z`);
   let repaired = 0;
   const ids = [];
-  for (const a of accounts) {
+  for (const a of await store.allAccounts()) {
     if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
     const xp = Number(a.xp) || 0;
-    if (xp <= 0) continue;
-    const currentWeekly = Number(a.weeklyXp) || 0;
-    const currentMonthly = Number(a.monthlyXp) || 0;
-    if (!force && currentWeekly > 0 && currentMonthly > 0) continue;
+    const joined = Number(a.createdAt) || 0;
+    // Joined before this week: the total says nothing about this week.
+    if (xp <= 0 || joined < weekStart) continue;
+    const weeklyXp = Math.round(xp * 100) / 100;
     const division = Number(a.division) || 1;
     const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
-    const weeklyXp = Math.round(xp * 100) / 100;
     const monthlyXp = Math.round(xp * weight * 100) / 100;
-    const weekKey = wk;
-    const monthKey = mk;
-    const weeklySettled = Math.max(Number(a.weeklySettled) || 0, 1);
-    await store.repairLeagueCounters(a.id, { weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled });
+    // A week that starts in the old month also holds days of that month, so
+    // the total cannot be split and the monthly counter stays as it was.
+    const monthlyKnown = joined >= monthStart;
+    if (!force && Number(a.weeklyXp) > 0 && (!monthlyKnown || Number(a.monthlyXp) > 0)) continue;
+    await store.repairLeagueCounters(a.id, {
+      weeklyXp,
+      monthlyXp: monthlyKnown ? monthlyXp : Number(a.monthlyXp) || 0,
+      weekKey: wk,
+      monthKey: monthlyKnown ? mk : a.monthKey ?? null,
+      weeklySettled: Number(a.settled) || 0,
+    });
     repaired += 1;
     ids.push(a.id);
   }
