@@ -119,7 +119,14 @@ describe('/admin/repair-league', () => {
     const body = await res.json();
     expect(body.repaired).toBe(1);
     expect(body.changes).toEqual([
-      { id: 'old', nickname: 'old', weeklyXp: 1.8, monthlyXp: 6.8, weeklySettled: 1 },
+      {
+        id: 'old',
+        nickname: 'old',
+        before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
+        weeklyXp: 1.8,
+        monthlyXp: 6.8,
+        weeklySettled: 1,
+      },
     ]);
     const row = await store.accountById('old');
     expect(Number(row.weeklyXp)).toBe(1.8);
@@ -202,13 +209,63 @@ describe('/admin/repair-league', () => {
     expect(body.dry).toBe(true);
     expect(body.repaired).toBe(1);
     expect(body.changes).toEqual([
-      { id: 'p1', nickname: 'p1', weeklyXp: 2, monthlyXp: 2, weeklySettled: 1 },
+      {
+        id: 'p1',
+        nickname: 'p1',
+        before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
+        weeklyXp: 2,
+        monthlyXp: 2,
+        weeklySettled: 1,
+      },
     ]);
     const row = await store.accountById('p1');
     expect(Number(row.weeklyXp)).toBe(0);
     expect(Number(row.monthlyXp)).toBe(0);
     expect(Number(row.weeklySettled)).toBe(0);
     expect(row.weekKey).toBe(null);
+  });
+
+  // A month already counted keeps its value when this month's tickets add up to
+  // less, so a repair cannot take XP away without force=1.
+  it('never lowers the month without force=1', async () => {
+    await store.createPlayer(
+      player('p1', { monthlyXp: 40, monthKey: monthKeyOf(NOW), weekKey: weekKeyOf(NOW) }),
+    );
+    await closed('p1', 'b1', 2);
+    await send(store, 'POST', '/admin/repair-league');
+    let row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(2);
+    expect(Number(row.monthlyXp)).toBe(40);
+
+    const forced = await send(store, 'POST', '/admin/repair-league?force=1');
+    expect((await forced.json()).changes[0].monthlyXp).toBe(2);
+    row = await store.accountById('p1');
+    expect(Number(row.monthlyXp)).toBe(2);
+  });
+
+  it('shows the stored counters beside the ones it would write', async () => {
+    await store.createPlayer(
+      player('p1', {
+        weekKey: weekKeyOf(NOW),
+        monthKey: monthKeyOf(NOW),
+        weeklyXp: 9,
+        monthlyXp: 40,
+        weeklySettled: 4,
+      }),
+    );
+    await closed('p1', 'b1', 2);
+    const res = await send(store, 'POST', '/admin/repair-league?dry=1&force=1');
+    const body = await res.json();
+    expect(body.changes).toEqual([
+      {
+        id: 'p1',
+        nickname: 'p1',
+        before: { weeklyXp: 9, monthlyXp: 40, weeklySettled: 4 },
+        weeklyXp: 2,
+        monthlyXp: 2,
+        weeklySettled: 1,
+      },
+    ]);
   });
 
   it('is idempotent on repeated calls', async () => {

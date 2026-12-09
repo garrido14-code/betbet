@@ -3896,8 +3896,13 @@ async function closeTicket(store, { accountId, betId }, now) {
  * so a second call changes nothing. `force=1` rewrites a week that is already
  * there.
  *
+ * The monthly counter is never lowered without `force=1`: a month already
+ * counted keeps its value when the tickets of this month add up to less, so a
+ * repair can only give the month XP, not take it away.
+ *
  * `dry=1` answers with the same list of values and saves nothing, so the result
- * can be read before it is applied.
+ * can be read before it is applied. Each row carries the stored counters in
+ * `before` and the ones it would write beside them.
  */
 async function adminRepairLeague(request, store, origin, options) {
   if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
@@ -3921,11 +3926,19 @@ async function adminRepairLeague(request, store, origin, options) {
     if (!force && a.weekKey === wk && Number(a.weeklyXp) > 0) continue;
     const month = await store.claimTotals(a.id, monthStart);
     // The month is weighted by the division the player is in now, as
-    // recordLeagueXp does when it adds a ticket.
-    const monthlyXp = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
+    // recordLeagueXp does when it adds a ticket. A month already counted keeps
+    // its larger value unless the caller forces the numbers.
+    const stored = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
+    const counted = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
+    const monthlyXp = force ? counted : Math.max(stored, counted);
     changes.push({
       id: a.id,
       nickname: a.nickname ?? '',
+      before: {
+        weeklyXp: Number(a.weeklyXp) || 0,
+        monthlyXp: Number(a.monthlyXp) || 0,
+        weeklySettled: Number(a.weeklySettled) || 0,
+      },
       weeklyXp: week.xp,
       monthlyXp,
       weeklySettled: week.tickets,
