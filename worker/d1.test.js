@@ -409,6 +409,7 @@ describe('D1 lateArrivals', () => {
         day: DAY,
         kickoff: KICKOFF,
         indexedAt: KICKOFF + 20 * 60 * 1000,
+        placedAt: 0,
       },
     ]);
 
@@ -580,6 +581,20 @@ describe('D1 leaderboard', () => {
     addAccount('a3', { nickname: 'caio', xp: 10 });
 
     expect((await store.leaderboard(2)).map((row) => row.nickname)).toEqual(['ana', 'bia']);
+  });
+
+  // Regression: the D1 leaderboard query must expose weekly/monthly XP, or the
+  // ranking screen shows 0 for every player in production.
+  it('exposes weeklyXp and monthlyXp (regression)', async () => {
+    db.prepare(
+      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled, weekly_xp, monthly_xp)
+       VALUES (?, 0, ?, 'Nome', ?, ?, ?, ?, ?, ?, ?)`,
+    ).run('w1', NOW, 'wendy', 'wendy', 10, 1, 1, 7.5, 4.2);
+
+    const rows = await store.leaderboard(10);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].weeklyXp).toBe(7.5);
+    expect(rows[0].monthlyXp).toBe(4.2);
   });
 });
 

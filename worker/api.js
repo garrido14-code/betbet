@@ -9,6 +9,13 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
+import { fetchPortugalScores } from './portugal.js';
+
+/**
+ * Leagues that are "external" for the ESPN feed but still have a dedicated
+ * score provider (Liga Portugal), so the server sweep can grade them.
+ */
+const PORTUGAL_SLUGS = new Set(['por.2', 'por.taca.liga']);
 import {
   TEST_KIND,
   flushMorning,
@@ -28,7 +35,7 @@ const MAX_BODY = MAX_PAYLOAD + 4 * 1024;
 const MAX_BETS = 5000;
 
 /** How long after kick-off a match may still be missing a final score. */
-const MATCH_ENDED_AFTER_MS = 150 * 60 * 1000;
+const MATCH_ENDED_AFTER_MS = 0;
 
 /**
  * A match that never shows up in its scoreboard — postponed, cancelled, moved
@@ -271,16 +278,20 @@ function payloadOf(value) {
  * guessed.
  */
 function slugOfLeg(leg) {
-  if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) {
-    // The second provider's competitions have no ESPN board: indexing one would
-    // only ask ESPN for a league that does not exist.
-    return EXTERNAL_SLUGS.has(leg.leagueSlug) ? null : leg.leagueSlug;
-  }
+    if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) {
+    // Portugal leagues are verified via Liga Portugal, not ESPN: keep them
+    // indexable even though they are "external" for the feed.
+    if (PORTUGAL_SLUGS.has(leg.leagueSlug)) return leg.leagueSlug;
+     // The second provider's competitions have no ESPN board: indexing one would
+     // only ask ESPN for a league that does not exist.
+     return EXTERNAL_SLUGS.has(leg.leagueSlug) ? null : leg.leagueSlug;
+   }
   if (typeof leg.league !== 'string') return null;
   const raw = leg.league.trim();
   if (raw.length === 0) return null;
   const code = raw.toUpperCase();
-  if (EXTERNAL_SLUGS.has(raw)) return null;
+     if (PORTUGAL_SLUGS.has(raw)) return raw;
+   if (EXTERNAL_SLUGS.has(raw)) return null;
   if (Object.prototype.hasOwnProperty.call(LEAGUE_SLUGS, code)) return LEAGUE_SLUGS[code];
   return FEED_SLUGS.has(raw) ? raw : null;
 }
@@ -1882,6 +1893,7 @@ export async function handleApi(request, store, options = {}) {
     }
     return respond(200, { ok: true, ...result }, origin);
   }
+  if (method === 'POST' && path === '/admin/repair-league') return adminRepairLeague(request, store, origin, options);
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const [health, scheduler, lastWeek, lastMonth] = await Promise.all([
@@ -2056,6 +2068,11 @@ export function memoryStore() {
       weeklyXp = Math.round((weeklyXp + (Number(xp) || 0)) * 100) / 100;
       monthlyXp = Math.round((monthlyXp + (Number(xp) || 0) * weight) * 100) / 100;
       weeklySettled += settledInc;
+      accounts.set(id, { ...row, weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled });
+    },
+    async repairLeagueCounters(id, { weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled }) {
+      const row = accounts.get(id);
+      if (!row) return;
       accounts.set(id, { ...row, weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled });
     },
     async setDivision(id, division) {
@@ -2471,13 +2488,14 @@ export function memoryStore() {
       return [...legs.values()]
         .filter((leg) => leg.status === 'pending' && leg.league === league && leg.day === day && leg.kickoff <= cutoff)
         .slice(0, limit)
-        .map(({ accountId, betId, matchId, market, kickoff, indexedAt }) => ({
+        .map(({ accountId, betId, matchId, market, kickoff, indexedAt, placedAt }) => ({
           accountId,
           betId,
           matchId,
           market,
           kickoff,
           indexedAt: indexedAt ?? 0,
+          placedAt: placedAt ?? 0,
         }));
     },
     async matchInterest(ids, now) {
@@ -2526,14 +2544,15 @@ export function memoryStore() {
         .filter((leg) => leg.status === 'pending' && (leg.indexedAt ?? 0) > leg.kickoff + grace)
         .sort((a, b) => b.indexedAt - a.indexedAt)
         .slice(0, limit)
-        .map(({ accountId, betId, matchId, league, day, kickoff, indexedAt }) => ({
+        .map(({ accountId, betId, matchId, league, day, kickoff, indexedAt, placedAt }) => ({
           accountId,
           betId,
           matchId,
           league,
           day,
           kickoff,
-          indexedAt,
+          indexedAt: indexedAt ?? 0,
+          placedAt: placedAt ?? 0,
         }));
     },
     // Annuls every leg of one ticket, so the whole bet is refunded instead of
@@ -2859,6 +2878,13 @@ export function d1Store(db) {
         .bind(weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled, id)
         .run();
     },
+    async repairLeagueCounters(id, { weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled }) {
+      await ensure();
+      await db
+        .prepare('UPDATE accounts SET weekly_xp = ?, monthly_xp = ?, week_key = ?, month_key = ?, weekly_settled = ? WHERE id = ?')
+        .bind(weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled, id)
+        .run();
+    },
     async setDivision(id, division) {
       await ensure();
       await db.prepare('UPDATE accounts SET division = ? WHERE id = ?').bind(division, id).run();
@@ -3097,7 +3123,12 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          `SELECT id, name, nickname, xp, wins, settled, division FROM accounts
+          `SELECT id, name, nickname, xp, wins, settled, division,
+                  weekly_xp AS weeklyXp, monthly_xp AS monthlyXp,
+                  week_key AS weekKey, month_key AS monthKey,
+                  weekly_settled AS weeklySettled, trophies,
+                  prize_points AS prizePoints
+           FROM accounts
            WHERE nickname IS NOT NULL
            ORDER BY xp DESC, wins DESC, nickname ASC LIMIT ?`,
         )
@@ -3403,7 +3434,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, market, kickoff, indexed_at AS indexedAt FROM bet_legs WHERE status = 'pending' AND league = ? AND day = ? AND kickoff <= ? LIMIT ?",
+          "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, market, kickoff, indexed_at AS indexedAt, placed_at AS placedAt FROM bet_legs WHERE status = 'pending' AND league = ? AND day = ? AND kickoff <= ? LIMIT ?",
         )
         .bind(league, day, cutoff, limit)
         .all();
@@ -3453,7 +3484,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, league, day, kickoff, indexed_at AS indexedAt FROM bet_legs WHERE status = 'pending' AND indexed_at > kickoff + ? ORDER BY indexed_at DESC LIMIT ?",
+          "SELECT account_id AS accountId, bet_id AS betId, match_id AS matchId, league, day, kickoff, indexed_at AS indexedAt, placed_at AS placedAt FROM bet_legs WHERE status = 'pending' AND indexed_at > kickoff + ? ORDER BY indexed_at DESC LIMIT ?",
         )
         .bind(grace, limit)
         .all();
@@ -3776,7 +3807,14 @@ async function closeTicket(store, { accountId, betId }, now) {
   const arrivalAt = (leg) => (Number(leg.placedAt) > 0 ? Number(leg.placedAt) : Number(leg.indexedAt) || 0);
   const countable =
     decided.length > 0 &&
-    decided.every((leg) => leg.realKickoff !== null && leg.realKickoff + LATE_LEG_GRACE_MS >= arrivalAt(leg));
+    decided.every((leg) => {
+      // When the scoreboard never reported the real start, fall back to the
+      // leg's own scheduled kick-off: a bet placed before that whistle and synced
+      // within the grace must still earn its XP.
+      const start = leg.realKickoff != null ? Number(leg.realKickoff) : Number(leg.kickoff) || 0;
+      return start > 0 && start + LATE_LEG_GRACE_MS >= arrivalAt(leg);
+    });
+  let earnedXp = 0;
   if (countable) {
     // Stake and effective odds come from the synced bank (verified by the referee);
     // a won ticket pays (stake × odd) / 10, nothing otherwise.
@@ -3790,22 +3828,23 @@ async function closeTicket(store, { accountId, betId }, now) {
     await store.recordLeagueXp(accountId, score.xp, now, 1);
     // What the ticket actually paid, so a profile can show it.
     await store.setClaimScore(accountId, betId, score.xp);
+    earnedXp = score.xp;
   }
   // The verdict is the whole message of the notification: won, lost or refunded.
   const status =
     decided.length === 0 ? 'void' : decided.every((leg) => leg.status === 'won') ? 'won' : 'lost';
-  if (status === 'lost') return { accountId, betId, status, reason: null, refund: null, payout: null };
+  if (status === 'lost') return { accountId, betId, status, reason: null, refund: null, payout: null, xp: earnedXp };
   // Both messages are read from the bank the phone synced: the stake that came
   // back on a refund, the payout on a win.
   const payload = (await store.accountById(accountId))?.payload;
   if (status === 'won') {
-    return { accountId, betId, status, reason: null, refund: null, payout: payoutOfBet(ticketOf(payload, betId), legs) };
+    return { accountId, betId, status, reason: null, refund: null, payout: payoutOfBet(ticketOf(payload, betId), legs), xp: earnedXp };
   }
   // A refunded ticket is told with its cause and the points that came back, the
   // same words the app puts in its toast and its history: the reason is on the
   // annulled leg, the stake in the backup.
   const reason = legs.find((leg) => leg.reason)?.reason ?? null;
-  return { accountId, betId, status, reason, refund: stakeOfBet(payload, betId), payout: null };
+  return { accountId, betId, status, reason, refund: stakeOfBet(payload, betId), payout: null, xp: earnedXp };
 }
 
 /**
@@ -3815,6 +3854,46 @@ async function closeTicket(store, { accountId, betId }, now) {
  * Every write is a compare-and-set on `status = 'pending'`, so running this
  * twice (cron overlap, a sync and a cron at once) settles each leg once.
  */
+/**
+ * Permanent, idempotent repair of the weekly/monthly league counters.
+ *
+ * Recredits `weeklyXp` and `monthlyXp` from the authoritative total XP, but only
+ * for accounts whose week/month has not yet been finalized and whose counter is
+ * still empty (or when `force=1` is passed). Guarded by `finalizedWeek` /
+ * `finalizedMonth` so a finalized player is never touched and the call can be
+ * repeated safely.
+ */
+async function adminRepairLeague(request, store, origin, options) {
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  const url = new URL(request.url);
+  const force = url.searchParams.get('force') === '1';
+  const now = Date.now();
+  const wk = weekKeyOf(now);
+  const mk = monthKeyOf(now);
+  const accounts = await store.allAccounts();
+  let repaired = 0;
+  const ids = [];
+  for (const a of accounts) {
+    if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
+    const xp = Number(a.xp) || 0;
+    if (xp <= 0) continue;
+    const currentWeekly = Number(a.weeklyXp) || 0;
+    const currentMonthly = Number(a.monthlyXp) || 0;
+    if (!force && currentWeekly > 0 && currentMonthly > 0) continue;
+    const division = Number(a.division) || 1;
+    const weight = Math.max(0.1, 1 - (division - 1) * 0.1);
+    const weeklyXp = Math.round(xp * 100) / 100;
+    const monthlyXp = Math.round(xp * weight * 100) / 100;
+    const weekKey = wk;
+    const monthKey = mk;
+    const weeklySettled = Math.max(Number(a.weeklySettled) || 0, 1);
+    await store.repairLeagueCounters(a.id, { weeklyXp, monthlyXp, weekKey, monthKey, weeklySettled });
+    repaired += 1;
+    ids.push(a.id);
+  }
+  return respond(200, { ok: true, repaired, ids, weekKey: wk, monthKey: mk }, origin);
+}
+
 export async function sweep(store, options = {}) {
   const now = Number(options.now) || Date.now();
   const fetchImpl = options.fetch ?? fetch;
@@ -3868,7 +3947,11 @@ export async function sweep(store, options = {}) {
     if (sheets.has(key)) return sheets.get(key);
     let sheet = null;
     try {
-      sheet = await fetchFinalScores(fetchImpl, league, day);
+      if (PORTUGAL_SLUGS.has(league)) {
+        sheet = await fetchPortugalScores(fetchImpl, league, day);
+      } else {
+        sheet = await fetchFinalScores(fetchImpl, league, day);
+      }
       fetched += 1;
     } catch {
       failed += 1;

@@ -175,6 +175,7 @@ function confirmedClock(now) {
 /** How the message reads: one ticket or a handful, and how they went. */
 export function messageFor(counts, now) {
   const payout = Number(counts.payout) || 0;
+  const xp = Number(counts.xp) || 0;
   const won = Number(counts.won) || 0;
   const lost = Number(counts.lost) || 0;
   const voided = Number(counts.voided) || 0;
@@ -192,6 +193,7 @@ export function messageFor(counts, now) {
   const parts = [];
   // A win now says what it paid too; a refund already names its points.
   if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
+  if (xp > 0) parts.push(`+${xp} XP`);
   if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
   if (voided) parts.push(refundLine(counts));
   // One ticket in the message is one ticket to open: the tap lands on it. With
@@ -534,6 +536,7 @@ export async function notifySettled(store, closed, config, options = {}) {
       voided: 0,
       refund: 0,
       payout: 0,
+      xp: 0,
       causes: [],
       bets: [],
     };
@@ -546,6 +549,7 @@ export async function notifySettled(store, closed, config, options = {}) {
       counts.refund += Number(ticket.refund) || 0;
       if (ticket.reason) counts.causes.push(ticket.reason);
     } else counts.lost += 1;
+    counts.xp += Number(ticket.xp) || 0;
     perAccount.set(ticket.accountId, counts);
   }
 

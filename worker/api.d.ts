@@ -243,6 +243,7 @@ export interface SyncStore {
   finalizeWeekPlayer(id: string, prizePoints: number, trophies: number, division: number, weekKey: string): Promise<void>;
   finalizeMonthPlayer(id: string, prizePoints: number, trophies: number, monthKey: string): Promise<void>;
   recordLeagueXp(id: string, xp: number, now: number, settledInc?: number): Promise<void>;
+  repairLeagueCounters(id: string, payload: { weeklyXp: number; monthlyXp: number; weekKey: string | null; monthKey: string | null; weeklySettled: number }): Promise<void>;
   resetWeekly(id: string): Promise<void>;
   resetMonthly(id: string): Promise<void>;
   creditPrizePoints(id: string, points: number): Promise<void>;

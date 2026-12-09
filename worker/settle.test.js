@@ -182,7 +182,7 @@ describe('referee extraction', () => {
   });
 
   it('drops a leg from a competition the ESPN referee cannot read', () => {
-    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: 'por.2', league: 'POR2' })])]));
+    const parsed = indexedLegs(bank([pendingBet([leg({ leagueSlug: 'tur.turkiye_cup', league: 'TUR' })])]));
     expect(parsed).toEqual([]);
   });
 
@@ -828,13 +828,13 @@ describe('settlement referee', () => {
     expect((await store.dueLegGroups(soon, 10)).length).toBe(1);
   });
 
-  it('does not settle a leg before the match could have ended', async () => {
+  it('settles a leg as soon as the scoreboard has a final score', async () => {
     await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
     const espn = fakeEspn(scoreboard('401', 3, 0));
     const soon = Date.parse(KICKOFF) + 60_000;
     const result = await sweep(store, { now: soon, fetch: espn });
-    expect(result.groups).toBe(0);
-    expect(result.settled).toBe(0);
+    expect(result.groups).toBe(1);
+    expect(result.settled).toBe(1);
   });
 
   it('survives ESPN being down', async () => {

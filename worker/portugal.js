@@ -895,6 +895,53 @@ function pricedOdds(quoted, fixture, league, standing, status, damping, provider
  * page that has not priced the fixture yet travels with no odds at all, and
  * the screen says there is no market instead of showing a guess.
  */
+/**
+ * Final scores for a Portuguese competition, in the same shape as ESPN's
+ * `fetchFinalScores`, so the sweep can decide `por.2` and `por.taca.liga`
+ * tickets. Only the calendar is fetched: no standings or odds.
+ */
+export async function fetchPortugalScores(fetchImpl, leagueSlug, day) {
+  const league = PORTUGAL_LEAGUES.find((l) => l.slug === leagueSlug);
+  if (!league) throw new Error('unknown league');
+  const key = String(day).replace(/-/g, '');
+  const season = portugalSeason(key);
+  if (!season) throw new Error('dia inválido');
+  const month = monthOf(key);
+  const calendar = await getJson(
+    fetchImpl,
+    `${BASE}/v1/calendar/matches/month/${month}?season=${season}&competition=${league.competition}`,
+  );
+  const sameDay = (fixture) => {
+    const kickoff = Date.parse(fixture?.matchDate ?? fixture?.fixtureDate ?? '');
+    return Number.isFinite(kickoff) && feedDayKey(kickoff) === key;
+  };
+  const fixtures = (Array.isArray(calendar) ? calendar : [])
+    .flatMap((group) => (Array.isArray(group?.fixtures) ? group.fixtures : []))
+    .filter(sameDay);
+
+  const scores = new Map();
+  const voids = new Set();
+  const starts = new Map();
+  const live = new Set();
+  for (const fixture of fixtures) {
+    const status = stateOf(fixture);
+    const id = `pt-${fixture?.fixtureCode ?? `${fixture?.matchweekNumber}-${fixture?.fixtureNumber}`}`;
+    const kickoff = Date.parse(fixture?.matchDate ?? fixture?.fixtureDate ?? '');
+    if (Number.isFinite(kickoff)) starts.set(id, kickoff);
+    if (status === STATUS.postponed || status === STATUS.cancelled) {
+      voids.add(id);
+      continue;
+    }
+    if (status.state === 'in') live.add(id);
+    if (!status.completed) continue;
+    const gh = Number(fixture?.homeTeamGoals);
+    const ga = Number(fixture?.awayTeamGoals);
+    if (!Number.isFinite(gh) || !Number.isFinite(ga)) continue;
+    scores.set(id, { gh, ga });
+  }
+  return { scores, voids, starts, live };
+}
+
 export function trimPortugalEvent(
   fixture,
   league,
