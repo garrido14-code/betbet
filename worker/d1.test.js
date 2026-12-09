@@ -953,4 +953,17 @@ describe('/admin/repair-league over D1', () => {
     expect(row.weeklyXp).toBe(0);
     expect(row.weeklySettled).toBe(1);
   });
+
+  // The ledger reads the closed tickets of the week from D1, newest first.
+  it('lists the week claims of one account', async () => {
+    addAccount('a1', { nickname: 'ana', xp: 2 });
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)').run('a1', 'b-old', 1_000, 5);
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)').run('a1', 'b-new', 3_000, 2);
+
+    expect(await store.claimsSince('a1', 2_000)).toEqual([{ betId: 'b-new', at: 3_000, xp: 2 }]);
+    expect(await store.claimsSince('a1', 0)).toEqual([
+      { betId: 'b-new', at: 3_000, xp: 2 },
+      { betId: 'b-old', at: 1_000, xp: 5 },
+    ]);
+  });
 });

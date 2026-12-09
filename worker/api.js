@@ -1931,6 +1931,7 @@ export async function handleApi(request, store, options = {}) {
   }
   if (method === 'POST' && path === '/admin/repair-league') return adminRepairLeague(request, store, origin, options);
   if (method === 'GET' && path === '/admin/league-over') return adminOverWeek(request, store, origin, options);
+  if (method === 'GET' && path === '/admin/player/tickets') return adminWeekTickets(request, store, origin, options);
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const [health, scheduler, lastWeek, lastMonth] = await Promise.all([
@@ -2646,6 +2647,18 @@ export function memoryStore() {
         if (key.startsWith(prefix)) out.set(key.slice(prefix.length), Number(claim.xp) || 0);
       }
       return out;
+    },
+    async claimsSince(accountId, since) {
+      const prefix = `${accountId}|`;
+      const rows = [];
+      for (const [key, claim] of scored) {
+        if (!key.startsWith(prefix)) continue;
+        const at = Number(claim.at) || 0;
+        if (at < since) continue;
+        rows.push({ betId: key.slice(prefix.length), at, xp: Number(claim.xp) || 0 });
+      }
+      rows.sort((a, b) => b.at - a.at || (a.betId < b.betId ? 1 : -1));
+      return rows;
     },
     async claimTotals(accountId, since, cap) {
       const prefix = `${accountId}|`;
@@ -3623,6 +3636,20 @@ export function d1Store(db) {
         .all();
       return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.xp) || 0]));
     },
+    async claimsSince(accountId, since) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          'SELECT bet_id AS betId, at, xp FROM scored_bets WHERE account_id = ? AND at >= ? ORDER BY at DESC, bet_id DESC',
+        )
+        .bind(accountId, since)
+        .all();
+      return (rows?.results ?? []).map((row) => ({
+        betId: row.betId,
+        at: Number(row.at) || 0,
+        xp: Number(row.xp) || 0,
+      }));
+    },
     async claimTotals(accountId, since, cap) {
       await ensure();
       // The running sum, newest ticket first, is the order the total XP was
@@ -4101,6 +4128,77 @@ export async function overWeekXp(store, options = {}) {
   }
   accounts.sort((x, y) => y.extraXp - x.extraXp);
   return { weekKey: wk, accounts };
+}
+
+/**
+ * Read-only: the tickets the server closed for one account this week, and which
+ * of them the counters count. It mirrors `claimTotals`: newest first, a paid
+ * ticket only while the total XP still covers it, and a ticket without XP counts
+ * as play only when the referee decided a leg.
+ */
+export async function weekTickets(store, accountId, options = {}) {
+  const now = Number(options.now) || Date.now();
+  const wk = weekKeyOf(now);
+  const weekStart = Date.parse(`${wk}T00:00:00Z`);
+  const a = await store.accountById(accountId);
+  if (!a) return null;
+  const cap = Number(a.xp) || 0;
+  const tickets = [];
+  let paid = 0;
+  let countedXp = 0;
+  let countedTickets = 0;
+  let beyond = false;
+  for (const claim of await store.claimsSince(a.id, weekStart)) {
+    let status = 'lost';
+    if (claim.xp > 0) status = 'won';
+    else {
+      const legs = await store.legsOfBet(a.id, claim.betId);
+      // Legs are pruned after a week: without them a refund cannot be told from
+      // a loss, and the repair does not count the ticket either.
+      status = legs.length === 0 ? 'unknown' : legs.every((leg) => leg.status === 'void') ? 'void' : 'lost';
+    }
+    let counts = false;
+    let reason;
+    if (claim.xp > 0) {
+      paid = Math.round((paid + claim.xp) * 100) / 100;
+      if (!beyond && paid <= cap) {
+        counts = true;
+        countedXp = paid;
+        reason = 'conta pelo XP';
+      } else {
+        beyond = true;
+        reason = 'acima do teto';
+      }
+    } else if (status === 'lost') {
+      counts = true;
+      reason = 'conta pela perna decidida';
+    } else if (status === 'void') {
+      reason = 'reembolso';
+    } else {
+      reason = 'sem pernas na base';
+    }
+    if (counts) countedTickets += 1;
+    tickets.push({ betId: claim.betId, at: claim.at, status, xp: claim.xp, counts, reason });
+  }
+  return {
+    id: a.id,
+    nickname: a.nickname ?? '',
+    weekKey: wk,
+    weeklyXp: Number(a.weeklyXp) || 0,
+    weeklySettled: Number(a.weeklySettled) || 0,
+    countedXp,
+    countedTickets,
+    tickets,
+  };
+}
+
+async function adminWeekTickets(request, store, origin, options) {
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  const id = new URL(request.url).searchParams.get('id') ?? '';
+  if (!id) return respond(400, { error: 'Falta o id' }, origin);
+  const result = await weekTickets(store, id);
+  if (!result) return respond(404, { error: 'Jogador não encontrado' }, origin);
+  return respond(200, { ok: true, ...result }, origin);
 }
 
 async function adminOverWeek(request, store, origin, options) {

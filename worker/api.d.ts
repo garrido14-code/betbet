@@ -280,6 +280,8 @@ export interface SyncStore {
    * the tickets the account's total XP (`cap`) still pays for.
    */
   claimTotals(accountId: string, since: number, cap: number): Promise<{ xp: number; tickets: number }>;
+  /** The tickets closed since `since`, newest first: what a ledger reads. */
+  claimsSince(accountId: string, since: number): Promise<{ betId: string; at: number; xp: number }[]>;
   accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
   /** People with an open ticket per game, counting only games that have not started. */
@@ -441,6 +443,21 @@ export function fetchFinalScores(
   /** Events the scoreboard shows under way, by event id. */
   live: Set<string>;
 }>;
+/** Read-only: the tickets of one account's week, and which ones the counters count. */
+export function weekTickets(
+  store: SyncStore,
+  accountId: string,
+  options?: { now?: number },
+): Promise<{
+  id: string;
+  nickname: string;
+  weekKey: string;
+  weeklyXp: number;
+  weeklySettled: number;
+  countedXp: number;
+  countedTickets: number;
+  tickets: { betId: string; at: number; status: 'won' | 'lost' | 'void' | 'unknown'; xp: number; counts: boolean; reason: string }[];
+} | null>;
 /** Read-only: the accounts whose stored week is above what its tickets justify. */
 export function overWeekXp(
   store: SyncStore,
