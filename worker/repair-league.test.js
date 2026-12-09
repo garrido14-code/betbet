@@ -48,10 +48,14 @@ function player(id, overrides = {}) {
   };
 }
 
-/** A ticket the referee closed at `at`, worth `xp` to the league. */
+/**
+ * A ticket the referee closed at `at`, worth `xp` to the league. The total XP
+ * grows with it, as closeTicket does, so the repair accepts the ticket.
+ */
 async function closed(id, betId, xp, at = NOW) {
   await store.claimTicket(id, betId, at);
   await store.setClaimScore(id, betId, xp);
+  if (xp > 0) await store.addScore(id, { xp, wins: 0, settled: 0 });
 }
 
 let store;
@@ -266,6 +270,58 @@ describe('/admin/repair-league', () => {
         weeklySettled: 1,
       },
     ]);
+  });
+
+  // A reset puts the total back to zero. The old tickets keep their rows, but
+  // the week must not pay them again.
+  it('clears XP that a reset took away', async () => {
+    await store.createPlayer(
+      player('p1', {
+        weekKey: weekKeyOf(NOW),
+        monthKey: monthKeyOf(NOW),
+        weeklyXp: 3.38,
+        monthlyXp: 343.38,
+        weeklySettled: 1,
+      }),
+    );
+    // Paid before the reset: the rows are there, the total is still 0.
+    await store.claimTicket('p1', 'b-old', WEEK_START + 60_000);
+    await store.setClaimScore('p1', 'b-old', 340);
+    await store.claimTicket('p1', 'b-week', WEEK_START + 120_000);
+    await store.setClaimScore('p1', 'b-week', 3.38);
+
+    const dry = await (await send(store, 'POST', '/admin/repair-league?dry=1')).json();
+    expect(dry.changes).toEqual([
+      {
+        id: 'p1',
+        nickname: 'p1',
+        before: { weeklyXp: 3.38, monthlyXp: 343.38, weeklySettled: 1 },
+        weeklyXp: 0,
+        // The month only goes down with force=1.
+        monthlyXp: 343.38,
+        weeklySettled: 0,
+      },
+    ]);
+    const forced = await (await send(store, 'POST', '/admin/repair-league?dry=1&force=1')).json();
+    expect(forced.changes[0]).toMatchObject({ weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 });
+
+    await send(store, 'POST', '/admin/repair-league?force=1');
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(0);
+    expect(Number(row.monthlyXp)).toBe(0);
+    expect(Number(row.weeklySettled)).toBe(0);
+  });
+
+  it('counts only the tickets the total XP still backs', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b-week', 2);
+    // Older than the reset: the row is there, the total of 2 does not hold it.
+    await store.claimTicket('p1', 'b-old', MONTH_START + 60_000);
+    await store.setClaimScore('p1', 'b-old', 40);
+    await send(store, 'POST', '/admin/repair-league');
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(2);
+    expect(Number(row.monthlyXp)).toBe(2);
   });
 
   it('is idempotent on repeated calls', async () => {

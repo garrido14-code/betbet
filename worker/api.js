@@ -2619,15 +2619,24 @@ export function memoryStore() {
       }
       return out;
     },
-    async claimTotals(accountId, since) {
+    async claimTotals(accountId, since, cap) {
       const prefix = `${accountId}|`;
-      let xp = 0;
-      let tickets = 0;
+      const rows = [];
       for (const [key, claim] of scored) {
         if (!key.startsWith(prefix)) continue;
         const paid = Number(claim.xp) || 0;
-        if (paid <= 0 || (Number(claim.at) || 0) < since) continue;
-        xp += paid;
+        if (paid > 0) rows.push({ at: Number(claim.at) || 0, xp: paid });
+      }
+      rows.sort((a, b) => b.at - a.at);
+      let xp = 0;
+      let tickets = 0;
+      let run = 0;
+      for (const row of rows) {
+        run += row.xp;
+        // The total XP stops paying: everything older is already outside it.
+        if (Math.round(run * 100) / 100 > cap) break;
+        if (row.at < since) continue;
+        xp += row.xp;
         tickets += 1;
       }
       return { xp: Math.round(xp * 100) / 100, tickets };
@@ -3571,13 +3580,18 @@ export function d1Store(db) {
         .all();
       return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.xp) || 0]));
     },
-    async claimTotals(accountId, since) {
+    async claimTotals(accountId, since, cap) {
       await ensure();
+      // The running sum, newest ticket first, is the order the total XP was
+      // built in: a ticket that does not fit in `cap` was paid before a reset.
       const row = await db
         .prepare(
-          'SELECT COUNT(*) AS tickets, COALESCE(SUM(xp), 0) AS xp FROM scored_bets WHERE account_id = ? AND at >= ? AND xp > 0',
+          `SELECT COUNT(*) AS tickets, COALESCE(SUM(xp), 0) AS xp FROM (
+             SELECT xp, at, SUM(xp) OVER (ORDER BY at DESC, bet_id DESC) AS run
+             FROM scored_bets WHERE account_id = ? AND xp > 0
+           ) WHERE ROUND(run, 2) <= ? AND at >= ?`,
         )
-        .bind(accountId, since)
+        .bind(accountId, Number(cap) || 0, since)
         .first();
       return { xp: Math.round((Number(row?.xp) || 0) * 100) / 100, tickets: Number(row?.tickets) || 0 };
     },
@@ -3896,6 +3910,11 @@ async function closeTicket(store, { accountId, betId }, now) {
  * so a second call changes nothing. `force=1` rewrites a week that is already
  * there.
  *
+ * The account's total XP is the ceiling: the tickets that build it are the
+ * newest ones, so a ticket older than a reset (the reset put the total back to
+ * zero) is not counted again. When the week holds XP that nothing backs, the
+ * counters are cleared, because a reset already took that XP away.
+ *
  * The monthly counter is never lowered without `force=1`: a month already
  * counted keeps its value when the tickets of this month add up to less, so a
  * repair can only give the month XP, not take it away.
@@ -3918,27 +3937,47 @@ async function adminRepairLeague(request, store, origin, options) {
   const changes = [];
   for (const a of await store.allAccounts()) {
     if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
-    const week = await store.claimTotals(a.id, weekStart);
-    // No paid ticket since Monday: this account did not play this week.
-    if (week.xp <= 0) continue;
+    // Only the tickets the total still pays for count: an older one was paid
+    // before a reset and must not come back.
+    const cap = Number(a.xp) || 0;
+    const week = await store.claimTotals(a.id, weekStart, cap);
+    const storedWeek = a.weekKey === wk ? Number(a.weeklyXp) || 0 : 0;
+    const storedMonth = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
+    const before = {
+      weeklyXp: Number(a.weeklyXp) || 0,
+      monthlyXp: Number(a.monthlyXp) || 0,
+      weeklySettled: Number(a.weeklySettled) || 0,
+    };
+    if (week.xp <= 0) {
+      // Nothing this week the total backs. With XP stored for this week or this
+      // month, a reset took it away, so the counters are cleared instead of kept.
+      if (storedWeek <= 0 && storedMonth <= 0) continue;
+      const monthlyXp = force ? 0 : storedMonth;
+      changes.push({ id: a.id, nickname: a.nickname ?? '', before, weeklyXp: 0, monthlyXp, weeklySettled: 0 });
+      if (!dry) {
+        await store.repairLeagueCounters(a.id, {
+          weeklyXp: 0,
+          monthlyXp,
+          weekKey: wk,
+          monthKey: mk,
+          weeklySettled: 0,
+        });
+      }
+      continue;
+    }
     // Counters of another week are the broken ones this repairs; only a week
     // already written under this key is left as it is.
-    if (!force && a.weekKey === wk && Number(a.weeklyXp) > 0) continue;
-    const month = await store.claimTotals(a.id, monthStart);
+    if (!force && a.weekKey === wk && storedWeek > 0) continue;
+    const month = await store.claimTotals(a.id, monthStart, cap);
     // The month is weighted by the division the player is in now, as
     // recordLeagueXp does when it adds a ticket. A month already counted keeps
     // its larger value unless the caller forces the numbers.
-    const stored = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
     const counted = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
-    const monthlyXp = force ? counted : Math.max(stored, counted);
+    const monthlyXp = force ? counted : Math.max(storedMonth, counted);
     changes.push({
       id: a.id,
       nickname: a.nickname ?? '',
-      before: {
-        weeklyXp: Number(a.weeklyXp) || 0,
-        monthlyXp: Number(a.monthlyXp) || 0,
-        weeklySettled: Number(a.weeklySettled) || 0,
-      },
+      before,
       weeklyXp: week.xp,
       monthlyXp,
       weeklySettled: week.tickets,

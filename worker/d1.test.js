@@ -885,7 +885,9 @@ describe('/admin/repair-league over D1', () => {
   it('rebuilds an older account from the close dates in scored_bets', async () => {
     const now = Date.now();
     const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
-    addAccount('a1', { nickname: 'ana', xp: 40, settled: 9, createdAt: weekStart - 60 * DAY_MS });
+    // The total of 2 backs the newest ticket only: the older one was paid
+    // before a reset, and the window sum must drop it.
+    addAccount('a1', { nickname: 'ana', xp: 2, settled: 9, createdAt: weekStart - 60 * DAY_MS });
     const claim = db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)');
     claim.run('a1', 'b-old', weekStart - DAY_MS, 5);
     claim.run('a1', 'b-new', weekStart + HOUR, 2);
@@ -906,13 +908,14 @@ describe('/admin/repair-league over D1', () => {
 
     const row = db
       .prepare(
-        `SELECT weekly_xp AS weeklyXp, weekly_settled AS weeklySettled,
+        `SELECT weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, weekly_settled AS weeklySettled,
                 week_key AS weekKey, month_key AS monthKey
          FROM accounts WHERE id = ?`,
       )
       .get('a1');
-    // Only the ticket closed since Monday, not the lifetime total of 40.
+    // Only the paid ticket that fits the total, not the older 5 or a total of 40.
     expect(row.weeklyXp).toBe(2);
+    expect(row.monthlyXp).toBe(2);
     expect(row.weeklySettled).toBe(1);
     expect(row.weekKey).toBe(weekKeyOf(now));
     expect(row.monthKey).toBe(monthKeyOf(now));
