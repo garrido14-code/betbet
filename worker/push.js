@@ -172,6 +172,14 @@ function confirmedClock(now) {
   return at.toISOString().slice(11, 16);
 }
 
+/**
+ * XP as the app shows it: two decimals and a Portuguese comma, so the message
+ * and the screen never disagree about what a win was worth.
+ */
+function xpText(value) {
+  return (Number(value) || 0).toFixed(2).replace('.', ',');
+}
+
 /** How the message reads: one ticket or a handful, and how they went. */
 export function messageFor(counts, now) {
   const payout = Number(counts.payout) || 0;
@@ -193,7 +201,7 @@ export function messageFor(counts, now) {
   const parts = [];
   // A win now says what it paid too; a refund already names its points.
   if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
-  if (xp > 0) parts.push(`+${xp} XP`);
+  if (xp > 0) parts.push(`+${xpText(xp)} XP`);
   if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
   if (voided) parts.push(refundLine(counts));
   // One ticket in the message is one ticket to open: the tap lands on it. With
@@ -579,7 +587,7 @@ export function messageForWeeklyRecap(recap, now = Date.now()) {
       : newDiv > oldDiv
         ? `Desciste para a ${newDiv}ª divisão.`
         : `Mantiveste a ${newDiv}ª divisão.`;
-  const parts = [`${xp} XP esta semana.`, change];
+  const parts = [`${xpText(xp)} XP esta semana.`, change];
   if (prize > 0) parts.push(`+${prize} pts de prémio.`);
   if (rank) parts.push(`#${rank} na divisão.`);
   return {

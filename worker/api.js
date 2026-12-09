@@ -9,13 +9,7 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
-import { fetchPortugalScores } from './portugal.js';
-
-/**
- * Leagues that are "external" for the ESPN feed but still have a dedicated
- * score provider (Liga Portugal), so the server sweep can grade them.
- */
-const PORTUGAL_SLUGS = new Set(['por.2', 'por.taca.liga']);
+import { PORTUGAL_LEAGUES, fetchPortugalScores } from './portugal.js';
 import {
   TEST_KIND,
   flushMorning,
@@ -26,6 +20,14 @@ import {
   queueForMorning,
   quietHours,
 } from './push.js';
+
+/**
+ * Leagues that are "external" for the ESPN feed but still have a dedicated
+ * score provider (Liga Portugal), so the server sweep can grade them. Read from
+ * the provider's own list, so a competition added there is settled too; asked
+ * at use time because portugal.js imports this file.
+ */
+const isPortugalLeague = (slug) => PORTUGAL_LEAGUES.some((league) => league.slug === slug);
 
 /** Ceiling for the synced backup and, with a little slack for the wrapper, for
  *  the whole request body. A backup of ~1000 bets fits; anything larger is
@@ -282,20 +284,20 @@ function payloadOf(value) {
  * guessed.
  */
 function slugOfLeg(leg) {
-    if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) {
+  if (typeof leg.leagueSlug === 'string' && leg.leagueSlug.length > 0) {
     // Portugal leagues are verified via Liga Portugal, not ESPN: keep them
     // indexable even though they are "external" for the feed.
-    if (PORTUGAL_SLUGS.has(leg.leagueSlug)) return leg.leagueSlug;
-     // The second provider's competitions have no ESPN board: indexing one would
-     // only ask ESPN for a league that does not exist.
-     return EXTERNAL_SLUGS.has(leg.leagueSlug) ? null : leg.leagueSlug;
-   }
+    if (isPortugalLeague(leg.leagueSlug)) return leg.leagueSlug;
+    // The second provider's competitions have no ESPN board: indexing one would
+    // only ask ESPN for a league that does not exist.
+    return EXTERNAL_SLUGS.has(leg.leagueSlug) ? null : leg.leagueSlug;
+  }
   if (typeof leg.league !== 'string') return null;
   const raw = leg.league.trim();
   if (raw.length === 0) return null;
   const code = raw.toUpperCase();
-     if (PORTUGAL_SLUGS.has(raw)) return raw;
-   if (EXTERNAL_SLUGS.has(raw)) return null;
+  if (isPortugalLeague(raw)) return raw;
+  if (EXTERNAL_SLUGS.has(raw)) return null;
   if (Object.prototype.hasOwnProperty.call(LEAGUE_SLUGS, code)) return LEAGUE_SLUGS[code];
   return FEED_SLUGS.has(raw) ? raw : null;
 }
@@ -3963,7 +3965,7 @@ export async function sweep(store, options = {}) {
     if (sheets.has(key)) return sheets.get(key);
     let sheet = null;
     try {
-      if (PORTUGAL_SLUGS.has(league)) {
+      if (isPortugalLeague(league)) {
         sheet = await fetchPortugalScores(fetchImpl, league, day);
       } else {
         sheet = await fetchFinalScores(fetchImpl, league, day);
