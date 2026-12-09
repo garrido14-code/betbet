@@ -163,6 +163,27 @@
       <p class="meta" id="health-meta"></p>
       <p class="warn hidden" id="health-warn"></p>
 
+      <h2>Acima da semana</h2>
+      <p class="meta">
+        Contas com XP semanal acima do que os bilhetes desta semana justificam. A reparação automática não baixa
+        estes valores; só com force. Um excesso grande costuma ser um contador antigo ou um reset.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nickname</th>
+              <th class="num">Semanal</th>
+              <th class="num">Justificado</th>
+              <th class="num">Excesso</th>
+              <th class="num">Liquidadas</th>
+            </tr>
+          </thead>
+          <tbody id="over"></tbody>
+        </table>
+      </div>
+      <p class="meta" id="over-meta"></p>
+
       <h2>Jogadores</h2>
       <form id="search-form" class="row" style="margin-bottom: 10px">
         <input id="search" type="search" placeholder="Procurar por nickname…" style="flex: 1; min-width: 180px" />
@@ -663,6 +684,37 @@
         renderHealth(await api('/api/admin/health'));
       }
 
+      async function loadOver() {
+        const data = await api('/api/admin/league-over');
+        const body = el('over');
+        body.replaceChildren();
+        const rows = data.accounts || [];
+        if (rows.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.className = 'empty';
+          td.textContent = 'Nenhuma conta acima da semana.';
+          tr.append(td);
+          body.append(tr);
+        }
+        for (const row of rows) {
+          const tr = document.createElement('tr');
+          const name = document.createElement('td');
+          name.textContent = row.nickname || row.id;
+          tr.append(name);
+          for (const value of [row.weeklyXp, row.justifiedXp, row.extraXp, row.weeklySettled]) {
+            const td = document.createElement('td');
+            td.className = 'num';
+            td.textContent = fmt(value);
+            tr.append(td);
+          }
+          body.append(tr);
+        }
+        el('over-meta').textContent =
+          rows.length + (rows.length === 1 ? ' conta' : ' contas') + ' na semana ' + data.weekKey + '.';
+      }
+
       async function loadPlayers() {
         const params = new URLSearchParams({ page: String(state.page), size: String(state.size) });
         if (state.q) params.set('q', state.q);
@@ -688,7 +740,7 @@
       async function refreshAll() {
         showError('');
         try {
-          await Promise.all([loadHealth(), loadPlayers(), loadActions()]);
+          await Promise.all([loadHealth(), loadOver(), loadPlayers(), loadActions()]);
         } catch (error) {
           if (error.message !== 'Token inválido ou expirado') showError(error.message);
         }

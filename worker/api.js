@@ -1916,6 +1916,7 @@ export async function handleApi(request, store, options = {}) {
     return respond(200, { ok: true, ...result }, origin);
   }
   if (method === 'POST' && path === '/admin/repair-league') return adminRepairLeague(request, store, origin, options);
+  if (method === 'GET' && path === '/admin/league-over') return adminOverWeek(request, store, origin, options);
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const [health, scheduler, lastWeek, lastMonth] = await Promise.all([
@@ -4036,6 +4037,41 @@ export async function repairLeague(store, options = {}) {
     });
   }
   return { dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk };
+}
+
+/**
+ * Read-only: the accounts whose stored week holds more XP than the tickets of
+ * that week justify. Without `force` the repair only goes up, so those values
+ * stay where they are; this is where they can be seen.
+ */
+export async function overWeekXp(store, options = {}) {
+  const now = Number(options.now) || Date.now();
+  const wk = weekKeyOf(now);
+  const weekStart = Date.parse(`${wk}T00:00:00Z`);
+  const accounts = [];
+  for (const a of await store.allAccounts()) {
+    if (a.weekKey !== wk) continue;
+    const stored = Number(a.weeklyXp) || 0;
+    if (stored <= 0) continue;
+    const week = await store.claimTotals(a.id, weekStart, Number(a.xp) || 0);
+    // Rounding of the stored counter must not read as an excess.
+    if (stored <= week.xp + 0.004) continue;
+    accounts.push({
+      id: a.id,
+      nickname: a.nickname ?? '',
+      weeklyXp: stored,
+      justifiedXp: week.xp,
+      extraXp: Math.round((stored - week.xp) * 100) / 100,
+      weeklySettled: Number(a.weeklySettled) || 0,
+    });
+  }
+  accounts.sort((x, y) => y.extraXp - x.extraXp);
+  return { weekKey: wk, accounts };
+}
+
+async function adminOverWeek(request, store, origin, options) {
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  return respond(200, { ok: true, ...(await overWeekXp(store)) }, origin);
 }
 
 async function adminRepairLeague(request, store, origin, options) {

@@ -434,6 +434,28 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklyXp)).toBe(5);
   });
 
+  // The floor keeps a counter nothing backs. This is where that value is seen.
+  it('lists the accounts above what the week justifies', async () => {
+    await store.createPlayer(
+      player('p1', { weekKey: weekKeyOf(NOW), monthKey: monthKeyOf(NOW), weeklyXp: 5, weeklySettled: 2 }),
+    );
+    // p2 is right: one ticket this week paid the 2 XP it holds.
+    await store.createPlayer(player('p2', { weekKey: weekKeyOf(NOW), weeklyXp: 2, weeklySettled: 1 }));
+    await closed('p2', 'b1', 2);
+    // p3 belongs to last week, so its counter is not this week's.
+    await store.createPlayer(player('p3', { weeklyXp: 9 }));
+
+    const res = await send(store, 'GET', '/admin/league-over');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      weekKey: weekKeyOf(NOW),
+      accounts: [
+        { id: 'p1', nickname: 'p1', weeklyXp: 5, justifiedXp: 0, extraXp: 5, weeklySettled: 2 },
+      ],
+    });
+  });
+
   // A week left behind by a failed write keeps the old key. Its XP is not this
   // week's, so it must not block the repair.
   it('repairs a week that still carries the key of the previous week', async () => {

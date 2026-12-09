@@ -441,6 +441,14 @@ export function fetchFinalScores(
   /** Events the scoreboard shows under way, by event id. */
   live: Set<string>;
 }>;
+/** Read-only: the accounts whose stored week is above what its tickets justify. */
+export function overWeekXp(
+  store: SyncStore,
+  options?: { now?: number },
+): Promise<{
+  weekKey: string;
+  accounts: { id: string; nickname: string; weeklyXp: number; justifiedXp: number; extraXp: number; weeklySettled: number }[];
+}>;
 /** Rebuilds the league counters of every account from the tickets the server closed. */
 export function repairLeague(
   store: SyncStore,
