@@ -920,4 +920,37 @@ describe('/admin/repair-league over D1', () => {
     expect(row.weekKey).toBe(weekKeyOf(now));
     expect(row.monthKey).toBe(monthKeyOf(now));
   });
+
+  // A lost ticket paid no XP but the referee decided it, so it still counts as
+  // activity in the week.
+  it('counts a decided loss as activity', async () => {
+    const now = Date.now();
+    const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
+    const kickoff = weekStart + HOUR;
+    addAccount('a1', { nickname: 'ana', xp: 0, settled: 1, createdAt: weekStart - 60 * DAY_MS });
+    db.prepare(
+      `INSERT INTO bet_legs
+        (account_id, bet_id, match_id, league, day, market, kickoff, indexed_at, placed_at, status, score, settled_at)
+       VALUES (?, ?, ?, 'por.1', ?, 'home', ?, ?, ?, 'lost', '0-1', ?)`,
+    ).run('a1', 'b1', 'm1', new Date(kickoff).toISOString().slice(0, 10), kickoff, now - HOUR, weekStart, now);
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, 0)').run('a1', 'b1', now);
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/repair-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': 'segredo' },
+      }),
+      store,
+      { adminToken: 'segredo' },
+    );
+    expect(await response.json()).toMatchObject({
+      repaired: 1,
+      changes: [{ id: 'a1', weeklyXp: 0, weeklySettled: 1 }],
+    });
+    const row = db
+      .prepare('SELECT weekly_xp AS weeklyXp, weekly_settled AS weeklySettled FROM accounts WHERE id = ?')
+      .get('a1');
+    expect(row.weeklyXp).toBe(0);
+    expect(row.weeklySettled).toBe(1);
+  });
 });

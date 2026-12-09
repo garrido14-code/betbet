@@ -58,6 +58,17 @@ async function closed(id, betId, xp, at = NOW) {
   if (xp > 0) await store.addScore(id, { xp, wins: 0, settled: 0 });
 }
 
+/** A pending leg the referee can decide. */
+const indexedLeg = () => ({
+  betId: 'b1',
+  matchId: 'm1',
+  league: 'por.1',
+  market: 'home',
+  kickoff: WEEK_START + 60_000,
+  day: weekKeyOf(NOW),
+  placedAt: WEEK_START,
+});
+
 let store;
 beforeEach(() => {
   store = memoryStore();
@@ -102,14 +113,75 @@ describe('/admin/repair-league', () => {
 
   it('skips a week that is already written under this week key', async () => {
     await store.createPlayer(
-      player('p1', { weeklyXp: 3, monthlyXp: 2, weekKey: weekKeyOf(NOW), monthKey: monthKeyOf(NOW) }),
+      player('p1', {
+        weeklyXp: 4,
+        monthlyXp: 4,
+        weeklySettled: 1,
+        weekKey: weekKeyOf(NOW),
+        monthKey: monthKeyOf(NOW),
+      }),
     );
     await closed('p1', 'b1', 4);
     const res = await send(store, 'POST', '/admin/repair-league');
     expect((await res.json()).repaired).toBe(0);
     const row = await store.accountById('p1');
-    expect(Number(row.weeklyXp)).toBe(3);
-    expect(Number(row.monthlyXp)).toBe(2);
+    expect(Number(row.weeklyXp)).toBe(4);
+    expect(Number(row.monthlyXp)).toBe(4);
+  });
+
+  // A player who only lost still played: the activity gate must see the ticket,
+  // even though it paid no XP.
+  it('keeps the activity of a week that only lost', async () => {
+    await store.createPlayer(player('p1'));
+    await store.syncLegs('p1', [indexedLeg()], NOW);
+    await store.settleLeg({
+      accountId: 'p1',
+      betId: 'b1',
+      matchId: 'm1',
+      status: 'lost',
+      score: '0-1',
+      now: NOW,
+      realKickoff: WEEK_START + 60_000,
+    });
+    await store.claimTicket('p1', 'b1', NOW);
+    await store.setClaimScore('p1', 'b1', 0);
+
+    const res = await send(store, 'POST', '/admin/repair-league');
+    const body = await res.json();
+    expect(body.changes).toEqual([
+      {
+        id: 'p1',
+        nickname: 'p1',
+        before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
+        weeklyXp: 0,
+        monthlyXp: 0,
+        weeklySettled: 1,
+      },
+    ]);
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(0);
+    expect(Number(row.weeklySettled)).toBe(1);
+    // Nothing left to do on a second call.
+    expect((await (await send(store, 'POST', '/admin/repair-league')).json()).repaired).toBe(0);
+  });
+
+  // A refund is not a week of play: every leg of it was annulled.
+  it('does not count a refunded ticket as activity', async () => {
+    await store.createPlayer(player('p1'));
+    await store.syncLegs('p1', [indexedLeg()], NOW);
+    await store.settleLeg({
+      accountId: 'p1',
+      betId: 'b1',
+      matchId: 'm1',
+      status: 'void',
+      score: null,
+      now: NOW,
+      realKickoff: WEEK_START + 60_000,
+    });
+    await store.claimTicket('p1', 'b1', NOW);
+    await store.setClaimScore('p1', 'b1', 0);
+    const res = await send(store, 'POST', '/admin/repair-league');
+    expect((await res.json()).repaired).toBe(0);
   });
 
   // The lifetime XP is not used: an account that joined long ago still gets its
