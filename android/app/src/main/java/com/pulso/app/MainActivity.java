@@ -32,6 +32,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.Locale;
 
@@ -68,6 +69,8 @@ public class MainActivity extends Activity {
     private Button noticeAction;
     /** True while the last main-frame load ended in an error, so the retry screen stays. */
     private boolean failed;
+    /** Last back press, for the double-press-to-exit behaviour. */
+    private long lastBackPress = 0;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -373,14 +376,36 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) {
-            // Going back to a page that loaded is a way out of the retry screen.
-            failed = false;
-            hideNotice();
-            web.goBack();
-        } else {
+        if (web == null) {
             super.onBackPressed();
+            return;
         }
+        // Ask the page whether it has something open to close first (a match
+        // sheet, a receipt, a notice, ...). The page decides; native only exits
+        // when the page says nothing is open and the user presses twice.
+        web.evaluateJavascript(
+                "(function(){ try { if (typeof window.__betbetHandleBack === 'function') "
+                        + "return !!window.__betbetHandleBack(); } catch (e) {} return false; })()",
+                value -> {
+                    boolean handled = "true".equals(value);
+                    if (handled) {
+                        return;
+                    }
+                    // Real browser history (external links) still goes back once.
+                    if (web != null && web.canGoBack()) {
+                        failed = false;
+                        hideNotice();
+                        web.goBack();
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    if (now - lastBackPress < 2000) {
+                        finish();
+                    } else {
+                        lastBackPress = now;
+                        Toast.makeText(MainActivity.this, "Pressiona de novo para sair", Toast.LENGTH_SHORT).show();
+                    }
+                });
     }
 
     @Override

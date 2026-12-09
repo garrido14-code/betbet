@@ -169,6 +169,16 @@ export default function App() {
   /** The ticket a result notification points at, until it is on screen. */
   const [focusBet] = useState<string | null>(() => betIdFrom(window.location.search));
   const toastTimer = useRef<number | undefined>(undefined);
+  // Refs mirrored for the Android back button, which asks the page from native code.
+  const openIdRef = useRef<string | null>(null);
+  const receiptRef = useRef<ReceiptData | null>(null);
+  const noticesOpenRef = useRef(false);
+  const serverSyncOpenRef = useRef(false);
+  const askOddsRef = useRef(false);
+  openIdRef.current = openId;
+  receiptRef.current = receipt;
+  noticesOpenRef.current = noticesOpen;
+  askOddsRef.current = askOdds;
 
   // A tap on a result notification opens the app at `/?bet=<id>`: that ticket is
   // what the player came to see, so the account tab is where they land.
@@ -185,7 +195,22 @@ export default function App() {
   const matchesRef = useRef<MatchMap>({});
   const syncStarted = useRef(false);
   const bankSeen = useRef(false);
+
+  // Expose a back handler to the Android shell: closing an open sheet counts as
+  // "handled", so a single press never exits the app.
+  useEffect(() => {
+    (window as any).__betbetHandleBack = () => {
+      if (openIdRef.current) { setOpenId(null); return true; }
+      if (receiptRef.current) { setReceipt(null); return true; }
+      if (noticesOpenRef.current) { setNoticesOpen(false); return true; }
+      if (serverSyncOpenRef.current) { setServerSyncOpen(false); return true; }
+      if (askOddsRef.current) { setAskOdds(false); return true; }
+      return false;
+    };
+    return () => { delete (window as any).__betbetHandleBack; };
+  }, []);
   const [serverSyncOpen, setServerSyncOpen] = useState(false);
+  serverSyncOpenRef.current = serverSyncOpen;
   const [serverSyncBusy, setServerSyncBusy] = useState(false);
 
   const notify = useCallback((msg: string, kind: ToastState['kind'] = 'ok') => {
