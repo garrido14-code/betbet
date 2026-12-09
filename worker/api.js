@@ -965,6 +965,8 @@ async function adminLateSettled(request, store, origin, options) {
 
 /** The external cron runs about every ten minutes; a quarter of an hour is a fault. */
 const SCHEDULER_STALE_MS = 15 * 60 * 1000;
+/** The repair runs at most once an hour; two hours without one is a fault. */
+const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
 
 /**
  * The scheduler's last signal and the last sweep's outcome, shared by the admin
@@ -983,11 +985,13 @@ const SCHEDULER_STALE_MS = 15 * 60 * 1000;
  * marked as running after the scheduler window counts as a failed sweep too.
  */
 async function schedulerState(store, now = Date.now()) {
-  const [sweep, primaryPing, cronPing] = await Promise.all([
+  const [sweep, primaryPing, cronPing, repairedRaw] = await Promise.all([
     store.lastSweep().catch(() => null),
     store.lastSchedulerPing ? store.lastSchedulerPing('primary').catch(() => null) : null,
     store.lastSchedulerPing ? store.lastSchedulerPing('cron').catch(() => null) : null,
+    store.getLeagueState ? store.getLeagueState('leagueRepairAt').catch(() => null) : null,
   ]);
+  const repairedAt = Number(repairedRaw) || null;
   const trigger = sweep?.detail?.trigger;
   const schedulerAt = primaryPing ?? (trigger === 'scheduler' ? sweep.at : null);
   const cronAt = cronPing ?? (trigger === 'scheduler-cron' ? sweep.at : null);
@@ -1002,6 +1006,9 @@ async function schedulerState(store, now = Date.now()) {
     lastSweepOk,
     /** League counters the last sweep rebuilt on its own, when it ran the repair. */
     lastSweepRepaired: typeof detail?.repaired === 'number' ? detail.repaired : null,
+    lastRepairAt: repairedAt,
+    lastRepairAgeMs: repairedAt == null ? null : Math.max(0, now - repairedAt),
+    repairStale: repairedAt == null || now - repairedAt > REPAIR_STALE_MS,
     lastSweepError: typeof detail?.error === 'string' ? detail.error : null,
     lastSweepRunning,
     lastSweepStuck,
