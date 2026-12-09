@@ -344,9 +344,30 @@ describe('/admin/repair-league', () => {
     ]);
   });
 
+  // The tickets of the week can be gone (pruned, or a reset). A lower sum must
+  // not take away XP the player earned, so only force=1 clears it.
+  it('never lowers the week without force=1', async () => {
+    await store.createPlayer(
+      player('p1', { weekKey: weekKeyOf(NOW), monthKey: monthKeyOf(NOW), weeklyXp: 12.22, weeklySettled: 9 }),
+    );
+    // No ticket rows this week: the stored counters stand alone.
+    const dry = await (await send(store, 'POST', '/admin/repair-league?dry=1')).json();
+    expect(dry).toMatchObject({ repaired: 0, changes: [] });
+    await send(store, 'POST', '/admin/repair-league');
+    let row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(12.22);
+    expect(Number(row.weeklySettled)).toBe(9);
+
+    // force=1 is the tool for a counter nothing backs.
+    await send(store, 'POST', '/admin/repair-league?force=1');
+    row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(0);
+    expect(Number(row.weeklySettled)).toBe(0);
+  });
+
   // A reset puts the total back to zero. The old tickets keep their rows, but
   // the week must not pay them again.
-  it('clears XP that a reset took away', async () => {
+  it('clears XP that a reset took away, only with force=1', async () => {
     await store.createPlayer(
       player('p1', {
         weekKey: weekKeyOf(NOW),
@@ -362,19 +383,25 @@ describe('/admin/repair-league', () => {
     await store.claimTicket('p1', 'b-week', WEEK_START + 120_000);
     await store.setClaimScore('p1', 'b-week', 3.38);
 
+    // Without force nothing goes down, so there is nothing to write.
     const dry = await (await send(store, 'POST', '/admin/repair-league?dry=1')).json();
-    expect(dry.changes).toEqual([
+    expect(dry).toMatchObject({ repaired: 0, changes: [] });
+    await send(store, 'POST', '/admin/repair-league');
+    const kept = await store.accountById('p1');
+    expect(Number(kept.weeklyXp)).toBe(3.38);
+    expect(Number(kept.monthlyXp)).toBe(343.38);
+
+    const forced = await (await send(store, 'POST', '/admin/repair-league?dry=1&force=1')).json();
+    expect(forced.changes).toEqual([
       {
         id: 'p1',
         nickname: 'p1',
         before: { weeklyXp: 3.38, monthlyXp: 343.38, weeklySettled: 1 },
         weeklyXp: 0,
-        // The month only goes down with force=1.
-        monthlyXp: 343.38,
+        monthlyXp: 0,
         weeklySettled: 0,
       },
     ]);
-    const forced = await (await send(store, 'POST', '/admin/repair-league?dry=1&force=1')).json();
     expect(forced.changes[0]).toMatchObject({ weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 });
 
     await send(store, 'POST', '/admin/repair-league?force=1');

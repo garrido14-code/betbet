@@ -3947,8 +3947,11 @@ async function closeTicket(store, { accountId, betId }, now) {
  * closed since the 1st, weighted by the division. The lifetime total is never
  * used, so an account from an earlier week is repaired too when it played this
  * week. Only accounts that played this week are written, and `finalizedWeek` /
- * `finalizedMonth` are left alone, so a second call changes nothing. `force=1`
- * rewrites a week that is already there.
+ * `finalizedMonth` are left alone, so a second call changes nothing.
+ *
+ * Without `force` the counters only go up: the tickets of the week may be gone
+ * from the table (pruned, or an earlier reset), and a lower sum would take away
+ * XP the player did earn. `force=1` is the only way down.
  *
  * The sweep calls this once an hour without `force`, so every account heals on
  * its own and an account made later is covered too, with no admin call.
@@ -3988,27 +3991,29 @@ export async function repairLeague(store, options = {}) {
     const week = await store.claimTotals(a.id, weekStart, cap);
     const storedWeek = a.weekKey === wk ? Number(a.weeklyXp) || 0 : 0;
     const storedMonth = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
-    const storedTickets = Number(a.weeklySettled) || 0;
+    // The activity of another week is not this week's floor.
+    const storedTickets = a.weekKey === wk ? Number(a.weeklySettled) || 0 : 0;
     const before = {
       weeklyXp: Number(a.weeklyXp) || 0,
       monthlyXp: Number(a.monthlyXp) || 0,
-      weeklySettled: storedTickets,
+      weeklySettled: Number(a.weeklySettled) || 0,
     };
-    // Nothing this week the total backs. With XP stored for this week or this
-    // month, a reset took it away, so the counters are cleared instead of kept.
+    // Nothing this week the total backs, and nothing stored either: no work.
     const empty = week.xp <= 0 && week.tickets <= 0;
     if (empty && storedWeek <= 0 && storedMonth <= 0) continue;
-    let monthlyXp = force ? 0 : storedMonth;
+    let monthlyXp = storedMonth;
     if (!empty) {
       const month = await store.claimTotals(a.id, monthStart, cap);
       // The month is weighted by the division the player is in now, as
-      // recordLeagueXp does when it adds a ticket. A month already counted
-      // keeps its larger value unless the caller forces the numbers.
+      // recordLeagueXp does when it adds a ticket.
       const counted = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
       monthlyXp = force ? counted : Math.max(storedMonth, counted);
+    } else if (force) {
+      // A week nothing backs is the mark of a reset: only force clears it.
+      monthlyXp = 0;
     }
-    const weeklyXp = empty ? 0 : week.xp;
-    const weeklySettled = empty ? 0 : week.tickets;
+    const weeklyXp = force ? week.xp : Math.max(storedWeek, week.xp);
+    const weeklySettled = force ? week.tickets : Math.max(storedTickets, week.tickets);
     // A week already written as this reports is left alone, so a second call
     // changes nothing.
     if (
