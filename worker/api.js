@@ -2671,7 +2671,7 @@ export function memoryStore() {
           xp: Number(claim.xp) || 0,
         });
       }
-      rows.sort((a, b) => b.at - a.at);
+      rows.sort((a, b) => b.at - a.at || (a.betId < b.betId ? 1 : -1));
       let xp = 0;
       let tickets = 0;
       let run = 0;
@@ -2690,7 +2690,8 @@ export function memoryStore() {
         }
         run += row.xp;
         // The total XP stops paying: everything older is already outside it.
-        if (Math.round(run * 100) / 100 > cap) break;
+        // Losses still count as play, so keep scanning instead of stopping.
+        if (Math.round(run * 100) / 100 > cap) continue;
         if (row.at < since) continue;
         xp += row.xp;
         tickets += 1;
@@ -4144,10 +4145,17 @@ export async function weekTickets(store, accountId, options = {}) {
   if (!a) return null;
   const cap = Number(a.xp) || 0;
   const tickets = [];
-  let paid = 0;
-  let countedXp = 0;
-  let countedTickets = 0;
-  let beyond = false;
+  // The cap window is judged over every paid ticket, oldest era included,
+  // so a ticket this week can still fall outside the total XP.
+  const fitsCap = new Set();
+  let runAll = 0;
+  let overCap = false;
+  for (const claim of await store.claimsSince(a.id, 0)) {
+    if (claim.xp <= 0) continue;
+    runAll = Math.round((runAll + claim.xp) * 100) / 100;
+    if (!overCap && runAll <= cap) fitsCap.add(claim.betId);
+    else overCap = true;
+  }
   for (const claim of await store.claimsSince(a.id, weekStart)) {
     let status = 'lost';
     if (claim.xp > 0) status = 'won';
@@ -4160,13 +4168,10 @@ export async function weekTickets(store, accountId, options = {}) {
     let counts = false;
     let reason;
     if (claim.xp > 0) {
-      paid = Math.round((paid + claim.xp) * 100) / 100;
-      if (!beyond && paid <= cap) {
+      if (fitsCap.has(claim.betId)) {
         counts = true;
-        countedXp = paid;
         reason = 'conta pelo XP';
       } else {
-        beyond = true;
         reason = 'acima do teto';
       }
     } else if (status === 'lost') {
@@ -4177,17 +4182,19 @@ export async function weekTickets(store, accountId, options = {}) {
     } else {
       reason = 'sem pernas na base';
     }
-    if (counts) countedTickets += 1;
     tickets.push({ betId: claim.betId, at: claim.at, status, xp: claim.xp, counts, reason });
   }
+  // The summary comes from the same counter the repair uses, so the two can
+  // never disagree; the per-ticket flags above only explain it.
+  const totals = await store.claimTotals(a.id, weekStart, cap);
   return {
     id: a.id,
     nickname: a.nickname ?? '',
     weekKey: wk,
     weeklyXp: Number(a.weeklyXp) || 0,
     weeklySettled: Number(a.weeklySettled) || 0,
-    countedXp,
-    countedTickets,
+    countedXp: totals.xp,
+    countedTickets: totals.tickets,
     tickets,
   };
 }
