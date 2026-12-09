@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleApi, memoryStore, weekKeyOf, monthKeyOf } from './api.js';
+import { handleApi, memoryStore, sweep, weekKeyOf, monthKeyOf } from './api.js';
 
 const SECRET = 'segredo-de-teste';
 const ADMIN = { adminToken: SECRET };
@@ -439,5 +439,31 @@ describe('/admin/repair-league', () => {
     await store.createPlayer(player('p1', { xp: 10, settled: 3 }));
     const res = await send(store, 'POST', '/admin/repair-league');
     expect((await res.json()).repaired).toBe(0);
+  });
+
+  // Nobody has to call the admin route: every sweep repairs the counters, once
+  // an hour, so an account made later is covered the same way.
+  it('repairs every account on the sweep, at most once an hour', async () => {
+    await store.createPlayer(player('p1'));
+    await store.claimTicket('p1', 'b1', WEEK_START + 60_000);
+    await store.setClaimScore('p1', 'b1', 2);
+    await store.addScore('p1', { xp: 2, wins: 0, settled: 0 });
+
+    const first = await sweep(store, { now: NOW, fetch: vi.fn() });
+    expect(first.repaired).toBe(1);
+    expect(Number((await store.accountById('p1')).weeklyXp)).toBe(2);
+
+    // A week lost again is left alone inside the hour, then healed by the next.
+    await store.repairLeagueCounters('p1', {
+      weeklyXp: 0,
+      monthlyXp: 0,
+      weekKey: weekKeyOf(NOW),
+      monthKey: monthKeyOf(NOW),
+      weeklySettled: 0,
+    });
+    expect((await sweep(store, { now: NOW + 30 * 60 * 1000, fetch: vi.fn() })).repaired).toBe(0);
+    expect(Number((await store.accountById('p1')).weeklyXp)).toBe(0);
+    expect((await sweep(store, { now: NOW + 61 * 60 * 1000, fetch: vi.fn() })).repaired).toBe(1);
+    expect(Number((await store.accountById('p1')).weeklyXp)).toBe(2);
   });
 });

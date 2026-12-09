@@ -129,6 +129,8 @@ export interface SweepResult {
   voided: number;
   /** Tickets this run closed; each is paid at most once, and unverified ones not at all. */
   scored: number;
+  /** League counters this run rebuilt; 0 when the hourly repair was not due. */
+  repaired: number;
   /**
    * The tickets it closed, so their phones can be told. A refunded one carries
    * the cause of the annulment and the stake that came back, which is what the
@@ -438,6 +440,24 @@ export function fetchFinalScores(
   starts: Map<string, number>;
   /** Events the scoreboard shows under way, by event id. */
   live: Set<string>;
+}>;
+/** Rebuilds the league counters of every account from the tickets the server closed. */
+export function repairLeague(
+  store: SyncStore,
+  options?: { now?: number; force?: boolean; dry?: boolean },
+): Promise<{
+  dry: boolean;
+  repaired: number;
+  changes: {
+    id: string;
+    nickname: string;
+    before: { weeklyXp: number; monthlyXp: number; weeklySettled: number };
+    weeklyXp: number;
+    monthlyXp: number;
+    weeklySettled: number;
+  }[];
+  weekKey: string;
+  monthKey: string;
 }>;
 export function sweep(
   store: SyncStore,

@@ -63,6 +63,8 @@ const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
 /** Ceilings for one sweep, so a single run cannot hammer ESPN or D1. */
 const SWEEP = { groups: 8, legs: 400, late: 50, delivered: 300, keepSettledMs: 30 * 24 * 60 * 60 * 1000 };
+/** How often a sweep rebuilds the league counters on its own, so nobody needs the admin call. */
+const REPAIR_EVERY_MS = 60 * 60 * 1000;
 
 /** XP a ticket carries once the referee closes it: (stake × odd) / 10, only when won. */
 // (No constant: computed from stake and odds in ticketScore.)
@@ -3935,13 +3937,12 @@ async function closeTicket(store, { accountId, betId }, now) {
  * is the sum of the tickets closed since Monday and the month the sum of those
  * closed since the 1st, weighted by the division. The lifetime total is never
  * used, so an account from an earlier week is repaired too when it played this
- * week. A ticket that paid nothing is not counted: a lost, a refunded and a
- * late ticket all read as zero XP here, so counting one could invent a week of
- * play. The league only ranks a player whose week has XP, so counting paying
- * tickets alone still lets a repaired player in. Only accounts that played
- * this week are written, and `finalizedWeek` / `finalizedMonth` are left alone,
- * so a second call changes nothing. `force=1` rewrites a week that is already
- * there.
+ * week. Only accounts that played this week are written, and `finalizedWeek` /
+ * `finalizedMonth` are left alone, so a second call changes nothing. `force=1`
+ * rewrites a week that is already there.
+ *
+ * The sweep calls this once an hour without `force`, so every account heals on
+ * its own and an account made later is covered too, with no admin call.
  *
  * The account's total XP is the ceiling: the tickets that build it are the
  * newest ones, so a ticket older than a reset (the reset put the total back to
@@ -3960,12 +3961,10 @@ async function closeTicket(store, { accountId, betId }, now) {
  * can be read before it is applied. Each row carries the stored counters in
  * `before` and the ones it would write beside them.
  */
-async function adminRepairLeague(request, store, origin, options) {
-  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-  const query = new URL(request.url).searchParams;
-  const force = query.get('force') === '1';
-  const dry = query.get('dry') === '1';
-  const now = Date.now();
+export async function repairLeague(store, options = {}) {
+  const now = Number(options.now) || Date.now();
+  const force = options.force === true;
+  const dry = options.dry === true;
   const wk = weekKeyOf(now);
   const mk = monthKeyOf(now);
   // Both are UTC midnights of the Lisbon week and month the keys name.
@@ -4022,11 +4021,17 @@ async function adminRepairLeague(request, store, origin, options) {
       weeklySettled,
     });
   }
-  return respond(
-    200,
-    { ok: true, dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk },
-    origin,
-  );
+  return { dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk };
+}
+
+async function adminRepairLeague(request, store, origin, options) {
+  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
+  const query = new URL(request.url).searchParams;
+  const result = await repairLeague(store, {
+    force: query.get('force') === '1',
+    dry: query.get('dry') === '1',
+  });
+  return respond(200, { ok: true, ...result }, origin);
 }
 
 /**
@@ -4244,7 +4249,22 @@ export async function sweep(store, options = {}) {
   // Recorded here so every sweep path (cron, tick, sync, manual) stamps it.
   if (failed === 0) await store.markConfirmed?.(now);
 
-  return { groups: groups.length, fetched, failed, settled, voided, scored, closed };
+  // The league counters are rebuilt from the closed tickets once an hour, so an
+  // account whose week was lost (a failed write, an old reset) heals without an
+  // admin call, and an account made later is covered too. Best effort on
+  // purpose: a repair never fails a settlement.
+  let repaired = 0;
+  try {
+    const repairedAt = Number(await store.getLeagueState('leagueRepairAt')) || 0;
+    if (now - repairedAt >= REPAIR_EVERY_MS) {
+      repaired = (await repairLeague(store, { now })).repaired;
+      await store.setLeagueState('leagueRepairAt', String(now));
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return { groups: groups.length, fetched, failed, settled, voided, scored, closed, repaired };
 }
 
 /**
