@@ -260,6 +260,8 @@ export interface SyncStore {
     {
       matchId: string;
       status: string;
+      /** The scheduled kick-off, the fallback when no real start was reported. */
+      kickoff: number;
       realKickoff: number | null;
       indexedAt: number;
       placedAt: number;

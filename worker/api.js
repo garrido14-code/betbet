@@ -34,8 +34,12 @@ const MAX_PAYLOAD = 256 * 1024;
 const MAX_BODY = MAX_PAYLOAD + 4 * 1024;
 const MAX_BETS = 5000;
 
-/** How long after kick-off a match may still be missing a final score. */
-const MATCH_ENDED_AFTER_MS = 0;
+/**
+ * A football match cannot end sooner than this, so asking for its score before
+ * this only fetches a board that still says "in". From here the sweep asks on
+ * every run until the final score arrives; 90 minutes is the earliest whistle.
+ */
+const MATCH_ENDED_AFTER_MS = 90 * 60 * 1000;
 
 /**
  * A match that never shows up in its scoreboard — postponed, cancelled, moved
@@ -2581,6 +2585,9 @@ export function memoryStore() {
         .map((leg) => ({
           matchId: leg.matchId,
           status: leg.status,
+          // The fallback in closeTicket reads this when the scoreboard had no
+          // real kick-off: a row without it cannot prove the bet was on time.
+          kickoff: leg.kickoff ?? 0,
           realKickoff: leg.realKickoff ?? null,
           indexedAt: leg.indexedAt ?? 0,
           placedAt: leg.placedAt ?? 0,
@@ -3506,7 +3513,7 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare(
-          'SELECT match_id AS matchId, status, real_kickoff AS realKickoff, indexed_at AS indexedAt, placed_at AS placedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
+          'SELECT match_id AS matchId, status, kickoff, real_kickoff AS realKickoff, indexed_at AS indexedAt, placed_at AS placedAt, reason FROM bet_legs WHERE account_id = ? AND bet_id = ?',
         )
         .bind(accountId, betId)
         .all();
@@ -3808,10 +3815,11 @@ async function closeTicket(store, { accountId, betId }, now) {
   const countable =
     decided.length > 0 &&
     decided.every((leg) => {
-      // When the scoreboard never reported the real start, fall back to the
-      // leg's own scheduled kick-off: a bet placed before that whistle and synced
-      // within the grace must still earn its XP.
-      const start = leg.realKickoff != null ? Number(leg.realKickoff) : Number(leg.kickoff) || 0;
+      // A scoreboard that never reported the real start falls back to the leg's
+      // own kick-off, the clock the app closed betting on. A real start of 0 is
+      // as unknown as a missing one, so both take the fallback.
+      const real = Number(leg.realKickoff);
+      const start = real > 0 ? real : Number(leg.kickoff) || 0;
       return start > 0 && start + LATE_LEG_GRACE_MS >= arrivalAt(leg);
     });
   let earnedXp = 0;

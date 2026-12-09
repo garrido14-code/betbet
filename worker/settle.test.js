@@ -127,7 +127,7 @@ function fakeEspn(byId) {
   return vi.fn(async () => new Response(JSON.stringify(byId), { status: 200 }));
 }
 
-// The referee waits 150 minutes after kick-off before asking for a score.
+// The referee starts asking for a score once a match could have ended.
 const NOW = Date.parse(KICKOFF) + 3 * 60 * 60 * 1000;
 
 /** A bet whose match is already over, for the routes that sweep on the real clock. */
@@ -737,8 +737,8 @@ describe('settlement referee', () => {
     await store.syncLegs(account.accountId, [seen], 3000);
     // The matchId comes back with the row: a ticket's price is read per match.
     expect(await store.legsOfBet(account.accountId, 'b-1')).toEqual([
-      { matchId: '401', status: 'pending', realKickoff: null, indexedAt: 1000, placedAt: 0, reason: null },
-      { matchId: '402', status: 'pending', realKickoff: null, indexedAt: 2000, placedAt: 0, reason: null },
+      { matchId: '401', status: 'pending', kickoff: Date.parse(KICKOFF), realKickoff: null, indexedAt: 1000, placedAt: 0, reason: null },
+      { matchId: '402', status: 'pending', kickoff: Date.parse(KICKOFF), realKickoff: null, indexedAt: 2000, placedAt: 0, reason: null },
     ]);
   });
 
@@ -828,13 +828,40 @@ describe('settlement referee', () => {
     expect((await store.dueLegGroups(soon, 10)).length).toBe(1);
   });
 
-  it('settles a leg as soon as the scoreboard has a final score', async () => {
+  it('does not ask for a score before the match could have ended', async () => {
     await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
     const espn = fakeEspn(scoreboard('401', 3, 0));
     const soon = Date.parse(KICKOFF) + 60_000;
     const result = await sweep(store, { now: soon, fetch: espn });
+    expect(result.groups).toBe(0);
+    expect(result.settled).toBe(0);
+    expect(espn).not.toHaveBeenCalled();
+  });
+
+  it('asks for the score once the match could have ended', async () => {
+    await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
+    const espn = fakeEspn(scoreboard('401', 3, 0));
+    const later = Date.parse(KICKOFF) + 95 * 60_000;
+    const result = await sweep(store, { now: later, fetch: espn });
     expect(result.groups).toBe(1);
     expect(result.settled).toBe(1);
+  });
+
+  // The scoreboard does not always carry the real kick-off. The referee then
+  // reads the bet against the kick-off the app itself closed betting on, so a
+  // bet placed before the whistle keeps its XP.
+  it('credits a bet placed before kick-off when the scoreboard has no start', async () => {
+    const kickoff = Date.parse(KICKOFF);
+    const bet = { ...pendingBet([leg()]), placedAt: kickoff - 5 * 60 * 1000 };
+    const player = await openAccount(store, bank([bet]));
+    // Registering stores the bank; the legs are indexed by the next push.
+    await send(store, 'PUT', '/sync', { body: { payload: bank([bet]), baseRevision: 1 }, token: player.token });
+    // A finished match whose event carries no date: no real start to compare.
+    const espn = fakeEspn(scoreboard('401', 2, 0, true, null));
+
+    const result = await sweep(store, { now: NOW, fetch: espn });
+    expect(result.closed).toEqual([expect.objectContaining({ status: 'won' })]);
+    expect(await store.accountById(player.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
   });
 
   it('survives ESPN being down', async () => {
