@@ -114,6 +114,19 @@ describe('admin read-only panel (memory store)', () => {
     expect(fresh.lastSweepRepaired).toBe(3);
     expect(fresh.lastRepairAgeMs).toBeGreaterThanOrEqual(90_000);
     expect(fresh.repairStale).toBe(false);
+    expect(fresh.repairAlert).toBeNull();
+
+    // A repair that changed counters stays visible for a day, then fades.
+    const alert = { at: now - 60 * 60_000, force: false, repaired: 2, accounts: [{ nickname: 'ana' }] };
+    await store.setLeagueState('leagueRepairAlert', JSON.stringify(alert));
+    const warned = await (await asAdmin(store, '/admin/health')).json();
+    expect(warned.repairAlert).toMatchObject({ repaired: 2, force: false });
+    await store.setLeagueState(
+      'leagueRepairAlert',
+      JSON.stringify({ ...alert, at: now - 25 * 60 * 60_000 }),
+    );
+    const old = await (await asAdmin(store, '/admin/health')).json();
+    expect(old.repairAlert).toBeNull();
     expect(fresh.lastSchedulerAt).toBe(now - 60_000);
     expect(fresh.schedulerAgeMs).toBeGreaterThanOrEqual(60_000);
     expect(fresh.schedulerStale).toBe(false);

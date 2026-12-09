@@ -183,6 +183,7 @@
         </table>
       </div>
       <p class="meta" id="over-meta"></p>
+      <p class="warn hidden" id="over-warn"></p>
 
       <h2>Jogadores</h2>
       <form id="search-form" class="row" style="margin-bottom: 10px">
@@ -457,6 +458,21 @@
         if (h.cronStale && h.cronAgeMs != null) {
           warnings.push('⚠ Cron externo sem tick há ' + age(h.cronAgeMs) + ': o agendamento externo parou.');
         }
+        const repairAlert = h.repairAlert;
+        if (repairAlert && Array.isArray(repairAlert.accounts) && repairAlert.accounts.length > 0) {
+          const names = repairAlert.accounts.map((a) => a.nickname).join(', ');
+          warnings.push(
+            '⚠ Reparação ' +
+              (repairAlert.force ? 'forçada' : 'automática') +
+              ' mexeu em ' +
+              repairAlert.repaired +
+              ' conta(s) ' +
+              age(Date.now() - Number(repairAlert.at)) +
+              ': ' +
+              names +
+              '. O antes e o depois estão na auditoria.',
+          );
+        }
         if (sweepFailed) {
           warnings.push(
             h.lastSweepStuck
@@ -712,6 +728,12 @@
         }
         el('over-meta').textContent =
           rows.length + (rows.length === 1 ? ' conta' : ' contas') + ' na semana ' + data.weekKey + '.';
+        const warn = el('over-warn');
+        warn.textContent =
+          rows.length > 0
+            ? '⚠ ' + rows.length + (rows.length === 1 ? ' conta guarda' : ' contas guardam') + ' mais XP do que os bilhetes justificam. Nada foi baixado: só com force.'
+            : '';
+        warn.classList.toggle('hidden', rows.length === 0);
       }
 
       async function loadPlayers() {

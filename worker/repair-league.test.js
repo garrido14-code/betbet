@@ -434,6 +434,38 @@ describe('/admin/repair-league', () => {
     expect(Number(row.weeklyXp)).toBe(5);
   });
 
+  // A repair that changes something must not pass unseen: one audit row keeps
+  // what each account held before and after, and the panel shows it for a day.
+  it('audits a repair that changed something, and keeps it for the panel', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b1', 4);
+    await send(store, 'POST', '/admin/repair-league');
+
+    const audit = await store.adminListActions({ limit: 10, offset: 0 });
+    expect(audit.total).toBe(1);
+    const row = audit.rows[0];
+    expect(row).toMatchObject({ action: 'repair-league', ok: true, targetId: null });
+    expect(JSON.parse(row.detail)).toEqual({
+      force: false,
+      repaired: 1,
+      accounts: [
+        {
+          nickname: 'p1',
+          before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
+          after: { weeklyXp: 4, monthlyXp: 4, weeklySettled: 1 },
+        },
+      ],
+    });
+    expect(JSON.parse(await store.getLeagueState('leagueRepairAlert'))).toMatchObject({
+      force: false,
+      repaired: 1,
+    });
+
+    // A dry run changes nothing, so it writes nothing.
+    await send(store, 'POST', '/admin/repair-league?dry=1');
+    expect((await store.adminListActions({ limit: 10, offset: 0 })).total).toBe(1);
+  });
+
   // The floor keeps a counter nothing backs. This is where that value is seen.
   it('lists the accounts above what the week justifies', async () => {
     await store.createPlayer(

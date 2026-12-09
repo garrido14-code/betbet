@@ -967,6 +967,8 @@ async function adminLateSettled(request, store, origin, options) {
 const SCHEDULER_STALE_MS = 15 * 60 * 1000;
 /** The repair runs at most once an hour; two hours without one is a fault. */
 const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
+/** A repair that changed something stays on the panel for a day. */
+const REPAIR_ALERT_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The scheduler's last signal and the last sweep's outcome, shared by the admin
@@ -985,13 +987,22 @@ const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
  * marked as running after the scheduler window counts as a failed sweep too.
  */
 async function schedulerState(store, now = Date.now()) {
-  const [sweep, primaryPing, cronPing, repairedRaw] = await Promise.all([
+  const [sweep, primaryPing, cronPing, repairedRaw, alertRaw] = await Promise.all([
     store.lastSweep().catch(() => null),
     store.lastSchedulerPing ? store.lastSchedulerPing('primary').catch(() => null) : null,
     store.lastSchedulerPing ? store.lastSchedulerPing('cron').catch(() => null) : null,
     store.getLeagueState ? store.getLeagueState('leagueRepairAt').catch(() => null) : null,
+    store.getLeagueState ? store.getLeagueState('leagueRepairAlert').catch(() => null) : null,
   ]);
   const repairedAt = Number(repairedRaw) || null;
+  /** The last repair that changed a counter, while it is still worth seeing. */
+  let repairAlert = null;
+  try {
+    const alert = alertRaw ? JSON.parse(alertRaw) : null;
+    if (alert && now - Number(alert.at) <= REPAIR_ALERT_MS) repairAlert = alert;
+  } catch {
+    repairAlert = null;
+  }
   const trigger = sweep?.detail?.trigger;
   const schedulerAt = primaryPing ?? (trigger === 'scheduler' ? sweep.at : null);
   const cronAt = cronPing ?? (trigger === 'scheduler-cron' ? sweep.at : null);
@@ -1009,6 +1020,7 @@ async function schedulerState(store, now = Date.now()) {
     lastRepairAt: repairedAt,
     lastRepairAgeMs: repairedAt == null ? null : Math.max(0, now - repairedAt),
     repairStale: repairedAt == null || now - repairedAt > REPAIR_STALE_MS,
+    repairAlert,
     lastSweepError: typeof detail?.error === 'string' ? detail.error : null,
     lastSweepRunning,
     lastSweepStuck,
@@ -4035,6 +4047,24 @@ export async function repairLeague(store, options = {}) {
       monthKey: mk,
       weeklySettled,
     });
+  }
+  // A repair that changed something is never silent: the panel shows it for a
+  // day, and the audit trail keeps what each account held before and after.
+  if (!dry && changes.length > 0) {
+    const accounts = changes.slice(0, 10).map((c) => ({
+      nickname: c.nickname,
+      before: c.before,
+      after: { weeklyXp: c.weeklyXp, monthlyXp: c.monthlyXp, weeklySettled: c.weeklySettled },
+    }));
+    try {
+      await store.setLeagueState(
+        'leagueRepairAlert',
+        JSON.stringify({ at: now, force, repaired: changes.length, accounts }),
+      );
+      await store.adminRecordAction?.(auditRow('repair-league', null, { force, repaired: changes.length, accounts }));
+    } catch {
+      /* the counters are already written; the alert is best effort */
+    }
   }
   return { dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk };
 }
