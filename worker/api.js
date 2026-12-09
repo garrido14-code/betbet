@@ -2680,17 +2680,14 @@ export function memoryStore() {
           // Paid nothing: a loss was still decided by the referee, a refund was
           // not, so only a ticket with a leg that is not void is a week of play.
           if (row.at < since) continue;
-          for (const leg of legs.values()) {
-            if (leg.accountId === accountId && leg.betId === row.betId && leg.status !== 'void') {
-              tickets += 1;
-              break;
-            }
-          }
+          const decided = [...legs.values()].some(
+            (leg) => leg.accountId === accountId && leg.betId === row.betId && leg.status !== 'void',
+          );
+          if (decided) tickets += 1;
           continue;
         }
         run += row.xp;
         // The total XP stops paying: everything older is already outside it.
-        // Losses still count as play, so keep scanning instead of stopping.
         if (Math.round(run * 100) / 100 > cap) continue;
         if (row.at < since) continue;
         xp += row.xp;
@@ -4145,56 +4142,45 @@ export async function weekTickets(store, accountId, options = {}) {
   if (!a) return null;
   const cap = Number(a.xp) || 0;
   const tickets = [];
-  // The cap window is judged over every paid ticket, oldest era included,
-  // so a ticket this week can still fall outside the total XP.
-  const fitsCap = new Set();
+  let countedXp = 0;
+  let countedTickets = 0;
+  // One pass, newest first: the cap window grows as older paid tickets are
+  // seen, and only this week's tickets are shown.
   let runAll = 0;
-  let overCap = false;
   for (const claim of await store.claimsSince(a.id, 0)) {
-    if (claim.xp <= 0) continue;
-    runAll = Math.round((runAll + claim.xp) * 100) / 100;
-    if (!overCap && runAll <= cap) fitsCap.add(claim.betId);
-    else overCap = true;
-  }
-  for (const claim of await store.claimsSince(a.id, weekStart)) {
-    let status = 'lost';
-    if (claim.xp > 0) status = 'won';
-    else {
-      const legs = await store.legsOfBet(a.id, claim.betId);
-      // Legs are pruned after a week: without them a refund cannot be told from
-      // a loss, and the repair does not count the ticket either.
-      status = legs.length === 0 ? 'unknown' : legs.every((leg) => leg.status === 'void') ? 'void' : 'lost';
-    }
-    let counts = false;
-    let reason;
     if (claim.xp > 0) {
-      if (fitsCap.has(claim.betId)) {
-        counts = true;
-        reason = 'conta pelo XP';
-      } else {
-        reason = 'acima do teto';
+      runAll += claim.xp;
+      const fits = Math.round(runAll * 100) / 100 <= cap;
+      if (claim.at < weekStart) continue;
+      const counts = fits;
+      if (counts) {
+        countedTickets += 1;
+        countedXp += claim.xp;
       }
-    } else if (status === 'lost') {
-      counts = true;
-      reason = 'conta pela perna decidida';
-    } else if (status === 'void') {
-      reason = 'reembolso';
-    } else {
-      reason = 'sem pernas na base';
+      tickets.push({ betId: claim.betId, at: claim.at, status: 'won', xp: claim.xp, counts, reason: fits ? 'conta pelo XP' : 'acima do teto' });
+      continue;
     }
+    // A ticket without XP: decided loss, refund, or unknown.
+    if (claim.at < weekStart) continue;
+    const legs = await store.legsOfBet(a.id, claim.betId);
+    // Legs are pruned after a week: without them a refund cannot be told from
+    // a loss, and the repair does not count the ticket either.
+    const status = legs.length === 0 ? 'unknown' : legs.every((leg) => leg.status === 'void') ? 'void' : 'lost';
+    const counts = status === 'lost';
+    if (counts) {
+      countedTickets += 1;
+    }
+    const reason = status === 'lost' ? 'conta pela perna decidida' : status === 'void' ? 'reembolso' : 'sem pernas na base';
     tickets.push({ betId: claim.betId, at: claim.at, status, xp: claim.xp, counts, reason });
   }
-  // The summary comes from the same counter the repair uses, so the two can
-  // never disagree; the per-ticket flags above only explain it.
-  const totals = await store.claimTotals(a.id, weekStart, cap);
   return {
     id: a.id,
     nickname: a.nickname ?? '',
     weekKey: wk,
     weeklyXp: Number(a.weeklyXp) || 0,
     weeklySettled: Number(a.weeklySettled) || 0,
-    countedXp: totals.xp,
-    countedTickets: totals.tickets,
+    countedXp: Math.round(countedXp * 100) / 100,
+    countedTickets,
     tickets,
   };
 }
