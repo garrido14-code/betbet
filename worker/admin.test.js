@@ -103,12 +103,14 @@ describe('admin read-only panel (memory store)', () => {
 
   it('reports the sweep age and warns when the scheduler has gone quiet', async () => {
     const now = Date.now();
-    await store.markSweep(now - 60_000, { ok: true, trigger: 'request', groups: 0, fetched: 0, failed: 0 });
+    await store.markSweep(now - 60_000, { ok: true, trigger: 'request', groups: 0, fetched: 0, failed: 0, repaired: 3 });
     await store.markSchedulerPing(now - 60_000);
 
     const fresh = await (await asAdmin(store, '/admin/health')).json();
     expect(fresh.lastSweepAt).toBe(now - 60_000);
     expect(fresh.lastSweepAgeMs).toBeGreaterThanOrEqual(60_000);
+    // The automatic repair is visible without opening the worker's JSON.
+    expect(fresh.lastSweepRepaired).toBe(3);
     expect(fresh.lastSchedulerAt).toBe(now - 60_000);
     expect(fresh.schedulerAgeMs).toBeGreaterThanOrEqual(60_000);
     expect(fresh.schedulerStale).toBe(false);

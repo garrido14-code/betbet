@@ -1000,6 +1000,8 @@ async function schedulerState(store, now = Date.now()) {
     lastSweepAt: sweep?.at ?? null,
     lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
     lastSweepOk,
+    /** League counters the last sweep rebuilt on its own, when it ran the repair. */
+    lastSweepRepaired: typeof detail?.repaired === 'number' ? detail.repaired : null,
     lastSweepError: typeof detail?.error === 'string' ? detail.error : null,
     lastSweepRunning,
     lastSweepStuck,

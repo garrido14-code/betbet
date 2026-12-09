@@ -407,12 +407,14 @@
           stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
           stat('Órfãos', orphanTotal, orphanTotal > 0),
           stat('Idade da varredura', sweepAge, sweepFailed),
+          stat('Reparações automáticas', h.lastSweepRepaired == null ? '—' : h.lastSweepRepaired),
           stat('Scheduler GitHub', schedulerAge, Boolean(h.schedulerStale)),
           stat('Cron externo', cronAge, Boolean(h.cronStale && h.cronAgeMs != null)),
         );
         const parts = [];
         parts.push('Última varredura: ' + (h.lastSweepAt ? sweepAge + ' (' + when(h.lastSweepAt) + ')' : '—'));
         parts.push('Resultado da varredura: ' + (sweepFailed ? (h.lastSweepStuck ? 'presa' : 'falhou') : h.lastSweepOk === true ? 'ok' : '—'));
+        parts.push('Contadores reparados: ' + (h.lastSweepRepaired == null ? '—' : h.lastSweepRepaired));
         parts.push('Semana finalizada: ' + (h.lastFinalizedWeek || '—'));
         parts.push('Mês finalizado: ' + (h.lastFinalizedMonth || '—'));
         const broken = Object.entries(orphans)
