@@ -1118,13 +1118,46 @@ describe('heartbeat freshness', () => {
       return null;
     };
 
-    const viaCron = await send(cronStore, 'GET', '/tick?source=cron', { options: { tick: tickOption } });
+    // A: the cron path is closed too, and with no secret configured at all it
+    // stays closed: an anonymous call never sweeps.
+    expect((await send(cronStore, 'GET', '/tick?source=cron')).status).toBe(401);
+    expect(asked).toEqual([]);
+
+    const cronOptions = { cronToken: 'cron-segredo', tick: tickOption };
+    expect((await send(cronStore, 'GET', '/tick?source=cron', { options: cronOptions })).status).toBe(401);
+
+    const viaCron = await send(cronStore, 'GET', '/tick?source=cron', {
+      token: 'cron-segredo',
+      options: cronOptions,
+    });
     expect(viaCron.status).toBe(200);
     expect((await viaCron.json()).source).toBe('cron');
 
+    // The secrets are separate: only CRON_TOKEN opens the cron path. Neither the
+    // GitHub token nor the admin token does, so a leaked one cannot sweep here.
+    for (const [token, extra] of [
+      ['segredo', { tickToken: 'segredo' }],
+      ['admin-segredo', { adminToken: 'admin-segredo' }],
+    ]) {
+      const otherSecretOnCron = await send(cronStore, 'GET', '/tick?source=cron', {
+        token,
+        options: { ...cronOptions, ...extra },
+      });
+      expect(otherSecretOnCron.status).toBe(401);
+    }
+
+    // With CRON_TOKEN missing the path stays closed, even with both of the other
+    // secrets configured.
+    const noCronSecret = await send(cronStore, 'GET', '/tick?source=cron', {
+      token: 'segredo',
+      options: { tickToken: 'segredo', adminToken: 'admin-segredo', tick: tickOption },
+    });
+    expect(noCronSecret.status).toBe(401);
+    expect(asked).toEqual(['cron']);
+
     // B: the primary (GitHub) ping is privileged. An unauthenticated call
     // must not be able to move it and blind the watchdog.
-    const options = { tickToken: 'segredo', tick: tickOption };
+    const options = { tickToken: 'segredo', cronToken: 'cron-segredo', tick: tickOption };
     const unauth = await send(cronStore, 'GET', '/tick', { options: { tick: tickOption } });
     expect(unauth.status).toBe(401);
 

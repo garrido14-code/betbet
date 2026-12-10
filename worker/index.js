@@ -327,6 +327,7 @@ export default {
       return handleApi(request, store, {
         adminToken: env.ADMIN_TOKEN,
         tickToken: env.TICK_TOKEN,
+        cronToken: env.CRON_TOKEN,
         push,
         // Immediate help after an upload: it just indexed the client's pending
         // legs, so try a small sweep without delaying the sync.

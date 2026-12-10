@@ -878,6 +878,28 @@ export function adminHeaderAuthorised(request, options) {
   return given.length > 0 && sameSecret(given, expected);
 }
 
+/** The external cron's token: `X-Cron-Token`, or `Authorization: Bearer …`. */
+function cronHeaderToken(request) {
+  const bearer = request.headers.get('authorization') ?? '';
+  if (bearer.startsWith('Bearer ')) return bearer.slice(7).trim();
+  const direct = (request.headers.get('x-cron-token') ?? '').trim();
+  return direct.length > 0 ? direct : null;
+}
+
+/**
+ * The external cron has its own secret, so closing `/api/tick` did not make it
+ * share the GitHub schedule's TICK_TOKEN: rotating one must not stop the other.
+ * Only CRON_TOKEN opens this path. Neither TICK_TOKEN nor ADMIN_TOKEN does, so a
+ * leaked admin secret cannot spend the feed's quota, and with no CRON_TOKEN the
+ * route stays closed.
+ */
+export function cronAuthorised(request, options) {
+  const expected = typeof options.cronToken === 'string' ? options.cronToken.trim() : '';
+  if (expected.length === 0) return false;
+  const given = cronHeaderToken(request) ?? '';
+  return given.length > 0 && sameSecret(given, expected);
+}
+
 /**
  * Read-only: the tickets the referee annulled but a phone still shows as paid.
  *
@@ -1068,8 +1090,8 @@ async function schedulerStatus(store, origin) {
 }
 
 /**
- * Sweep on demand. The external scheduler pings the public `/api/tick`; this
- * route is for a human or a checker holding the admin token. Safe to call as
+ * Sweep on demand. The scheduler pings `/api/tick`; this route is for a human
+ * or a checker holding the admin token. Safe to call as
  * often as wanted: every leg write is a compare-and-set on `pending`.
  */
 async function adminSettle(request, store, origin, options) {
@@ -1898,20 +1920,24 @@ export async function handleApi(request, store, options = {}) {
     // `?source=cron` marks the ping as the external cron's, so the watchdog
     // still notices a GitHub schedule that stopped. Anything else is GitHub:
     // tick.yml, its backup, or a manual dispatch — and those are the only
-    // callers allowed to move the primary ping. The cron path stays public so
-    // an external scheduler (cron-job.org) can keep sweeping without a secret;
-    // it only advances `lastCronAt`, which never clears `schedulerStale`.
+    // callers allowed to move the primary ping.
+    //
+    // Both paths ask for a token in a header: the repository is public, so a
+    // sweep route without one is a tap anyone can open and spend the feed's
+    // quota on. Each path has its own secret.
     const source = new URL(request.url).searchParams.get('source') === 'cron' ? 'cron' : 'primary';
-    if (source === 'primary') {
+    let authorised;
+    if (source === 'cron') {
+      authorised = cronAuthorised(request, options);
+    } else {
       // Dedicated secret for the scheduler ping; falls back to ADMIN_TOKEN so a
       // deployment that has not been rotated yet keeps working.
       const expected = (typeof options.tickToken === 'string' && options.tickToken.trim().length > 0)
         ? options.tickToken
         : (typeof options.adminToken === 'string' ? options.adminToken : '');
-      if (!adminHeaderAuthorised(request, { adminToken: expected })) {
-        return respond(401, { error: 'Sem autorização' }, origin);
-      }
+      authorised = adminHeaderAuthorised(request, { adminToken: expected });
     }
+    if (!authorised) return respond(401, { error: 'Sem autorização' }, origin);
     return tick(store, origin, options, source);
   }
   if (method === 'POST' && path === '/admin/assign-divisions') {

@@ -375,6 +375,8 @@ export interface ApiOptions {
   adminToken?: string;
   /** Dedicated secret for the scheduler ping; falls back to adminToken when absent. */
   tickToken?: string;
+  /** The external cron's own secret (`X-Cron-Token`), the only one that opens `?source=cron`. */
+  cronToken?: string;
   afterPush?: () => void;
   /** Runs after the caller is authenticated and before verdicts are read. */
   beforeSettlements?: () => Promise<unknown> | void;
