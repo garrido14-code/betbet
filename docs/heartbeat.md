@@ -136,13 +136,20 @@ público chega — qualquer serviço que faça `GET` a uma URL de 5 em 5 minutos
 por exemplo o cron-job.org (gratuito, mínimo de 1 minuto):
 
 - **URL**: `https://betbet-1hilb9.freebuff.site/api/tick?source=cron`
-- **Método**: `GET`, sem cabeçalhos nem corpo (esta rota é pública e
-  idempotente — o cron externo só avança `lastCronAt`, que nunca limpa o
-  `stale` do GitHub)
+- **Método**: `GET`
+- **Cabeçalho**: `X-Cron-Token: <valor de CRON_TOKEN>` (também aceita
+  `Authorization: Bearer <valor>`)
 - **Intervalo**: 5 minutos
 
+O cron externo tem segredo próprio, `CRON_TOKEN`. Foi separado do `TICK_TOKEN`
+para rodar um não obrigar a mexer no outro. Sem o cabeçalho a rota responde
+`401` e não varre nada. Só o `CRON_TOKEN` abre este caminho: nem o `TICK_TOKEN`
+nem o `ADMIN_TOKEN` servem aqui, e sem `CRON_TOKEN` a rota fica fechada. A
+chamada é idempotente: o cron externo só
+avança `lastCronAt`, que nunca limpa o `stale` do GitHub.
+
 O caminho sem `?source=cron` (o agendamento do GitHub: `tick.yml`, o seu
-backup e um dispatch manual) **deixou de ser público**: exige o cabeçalho
+backup e um dispatch manual) **nunca foi público**: exige o cabeçalho
 `X-Admin-Token` (ou `Authorization: Bearer …`) com o valor do segredo
 `TICK_TOKEN` do Worker (com fallback para `ADMIN_TOKEN` quando `TICK_TOKEN`
 não existir, por compatibilidade). Sem ele responde `401` e não mexe no ping
@@ -151,6 +158,26 @@ para que ninguém que leia o repositório público consiga cegar o watchdog nem
 queimar quota com pedidos anónimos. Os dois workflows enviam-no via
 `secrets.TICK_TOKEN`. O segredo `ADMIN_TOKEN` continua a ser usado pelo painel
 `/admin` e pelas rotas administrativas.
+
+Como testar depois de guardar `CRON_TOKEN` nas variáveis do site (o mesmo sítio
+onde está o `TICK_TOKEN`), com um valor aleatório de `openssl rand -hex 32`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  -H "X-Cron-Token: $CRON_TOKEN" \
+  'https://betbet-1hilb9.freebuff.site/api/tick?source=cron'
+# 200 com o token certo, 401 sem ele
+```
+
+No cron-job.org, no job que chama esta URL:
+
+1. abre o job e a secção **Advanced**;
+2. em **Custom headers** acrescenta `X-Cron-Token` com o valor de
+   `CRON_TOKEN` (o cron-job.org aceita cabeçalhos arbitrários; só ignora
+   `User-Agent` e `Connection`);
+3. em **Test run**, confirma um `200` e a linha `"source":"cron"` na resposta;
+4. o timeout máximo é de 30 s e a varredura leva cerca de 12 s — deixa o limite
+   do job em 60 s, mas conta com os 30 s do serviço.
 
 O `?source=cron` não é decorativo: o ping fica gravado numa linha própria
 (`scheduler-cron`) e `/api/scheduler/status` distingue os dois sinais:
