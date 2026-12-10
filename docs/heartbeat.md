@@ -159,8 +159,11 @@ queimar quota com pedidos anónimos. Os dois workflows enviam-no via
 `secrets.TICK_TOKEN`. O segredo `ADMIN_TOKEN` continua a ser usado pelo painel
 `/admin` e pelas rotas administrativas.
 
-Como testar depois de guardar `CRON_TOKEN` nas variáveis do site (o mesmo sítio
-onde está o `TICK_TOKEN`), com um valor aleatório de `openssl rand -hex 32`:
+O `CRON_TOKEN` guarda-se em **Sites → Secrets**, no site BetBet (o mesmo sítio
+onde está o `TICK_TOKEN`), com um valor aleatório de `openssl rand -hex 32`.
+Nunca vai para um ficheiro nem para o repositório.
+
+Como testar depois de o guardar:
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' \
