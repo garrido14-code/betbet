@@ -260,6 +260,7 @@ export function settlements(
   after: number,
   signal?: AbortSignal,
 ): Promise<{ legs: ServerSettlement[]; cursor: number }> {
+  const cursor = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0;
   return call(`/settlements?after=${cursor}`, { headers: { authorization: `Bearer ${token()}` }, signal });
 }
 
