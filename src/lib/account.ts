@@ -279,6 +279,7 @@ export interface SweepHeartbeat {
     fetched?: number;
     /** Groups the feed refused in this run. */
     failed?: number;
+    /** Legs decided in this run. */
     settled?: number;
     voided?: number;
     running?: boolean;
