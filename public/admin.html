@@ -437,6 +437,8 @@
         const schedulerAge = h.schedulerAgeMs == null ? 'sem sinal' : age(h.schedulerAgeMs);
         const cronAge = h.cronAgeMs == null ? '—' : age(h.cronAgeMs);
         const sweepFailed = Boolean(h.sweepFailed || h.lastSweepOk === false);
+        // Twenty minutes without a sweep is an outage, whatever the schedule did.
+        const sweepStale = h.sweepStale === true || Boolean(h.lastSweepAgeMs != null && h.lastSweepAgeMs > 20 * 60_000);
         const grid = el('health');
         grid.replaceChildren(
           stat('Contas', h.players),
@@ -445,7 +447,7 @@
           stat('Pushes pendentes', h.pendingPushes),
           stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
           stat('Órfãos', orphanTotal, orphanTotal > 0),
-          stat('Idade da varredura', sweepAge, sweepFailed),
+          stat('Idade da varredura', sweepAge, sweepFailed || sweepStale),
           stat('Idade da reparação', repairAge, Boolean(h.repairStale)),
           stat('Reparações automáticas', fmt(h.lastSweepRepaired)),
           stat('Scheduler GitHub', schedulerAge, Boolean(h.schedulerStale)),
@@ -464,6 +466,13 @@
         el('health-meta').textContent = parts.join(' · ');
         const warn = el('health-warn');
         const warnings = [];
+        if (sweepStale) {
+          warnings.push(
+            '⚠ Nenhuma varredura há ' +
+              sweepAge +
+              ': nem o GitHub nem o cron externo estão a chamar /api/tick.',
+          );
+        }
         if (h.schedulerStale) {
           warnings.push(
             h.schedulerAgeMs == null

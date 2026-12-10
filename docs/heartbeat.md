@@ -21,9 +21,15 @@ de falha do próprio GitHub Actions: liga-o primeiro, na secção 3.
 2. No painel, escolhe **Add Check** (ou **+ New Check**).
 3. Preenche:
    - **Name**: `BetBet scheduler`
-   - **Period**: `5 minutes` (o cron do tick é de 5 em 5 minutos)
-   - **Grace Time**: `15 minutes` (tolera atrasos do GitHub; ~20 min sem ping
-     antes de alarmar)
+   - **Period**: `1 hour`
+   - **Grace Time**: `2 hours`
+
+     O cron está escrito para 5 em 5 minutos, mas o GitHub não o entrega assim:
+     mediu-se uma execução a cada ~70 min (pior intervalo: 130 min), de 6 a 10
+     de dezembro de 2026 — os números estão na secção 6. Com `5 minutes` e
+     `15 minutes` o check ficaria vermelho quase sempre. Uma hora de período
+     mais duas de tolerância dão três horas sem ping antes do alarme: acima do
+     pior intervalo medido, e cedo o bastante para uma paragem real.
    - **Start Keyword**: deixa vazio, ou `start` se quiseres usar o ping `/start`
      (o workflow já o envia, e o check aceita-o na mesma).
 4. Guarda o check e abre-o. Copia o **Ping URL**, com a forma
@@ -89,7 +95,7 @@ Referência: [Managing GitHub Actions notifications](https://docs.github.com/en/
    - `Announce the run to the dead-man's switch`
    - `Fail when the feed has not confirmed results`
    - `Sweep settlements`
-   - `Fail when the last sweep failed or the scheduler is stale`
+   - `Fail when the sweep is stale or the last sweep failed`
    - `Report the run to the dead-man's switch`
 3. No healthchecks.io, o check `BetBet scheduler` deve passar a **Up** e mostrar
    os pings recebidos.
@@ -146,7 +152,7 @@ para rodar um não obrigar a mexer no outro. Sem o cabeçalho a rota responde
 `401` e não varre nada. Só o `CRON_TOKEN` abre este caminho: nem o `TICK_TOKEN`
 nem o `ADMIN_TOKEN` servem aqui, e sem `CRON_TOKEN` a rota fica fechada. A
 chamada é idempotente: o cron externo só
-avança `lastCronAt`, que nunca limpa o `stale` do GitHub.
+avança `lastCronAt`, que nunca limpa o sinal do GitHub.
 
 O caminho sem `?source=cron` (o agendamento do GitHub: `tick.yml`, o seu
 backup e um dispatch manual) **nunca foi público**: exige o cabeçalho
@@ -183,15 +189,24 @@ No cron-job.org, no job que chama esta URL:
    do job em 60 s, mas conta com os 30 s do serviço.
 
 O `?source=cron` não é decorativo: o ping fica gravado numa linha própria
-(`scheduler-cron`) e `/api/scheduler/status` distingue os dois sinais:
+(`scheduler-cron`) e `/api/scheduler/status` separa três sinais, com janelas
+diferentes de propósito:
 
-- `lastSchedulerAt` / `schedulerAgeMs` / `stale` — o agendamento do **GitHub**
-  (`tick.yml`, o seu backup, ou um dispatch manual);
-- `lastCronAt` / `cronAgeMs` / `cronStale` — o **cron externo**;
-- `stale` continua a mandar no código HTTP, por isso o `Scheduler watchdog`
-  fica vermelho quando o GitHub para **mesmo com o cron externo a bombear**. Sem
-  o `?source=cron`, o cron externo contaria como GitHub e o watchdog nunca
-  acordaria para um agendador do GitHub parado.
+- `stale` / `sweepStale` — **a feed**: nenhuma varredura, e nenhum ping que a
+  peça, nos últimos **20 minutos**. É este o sinal que manda no código HTTP e no
+  alarme, porque é a única falha que um jogador sente.
+- `lastSchedulerAt` / `schedulerAgeMs` / `schedulerStale` — o agendamento do
+  **GitHub** (`tick.yml`, o seu backup, ou um dispatch manual), com janela de
+  **3 horas**.
+- `lastCronAt` / `cronAgeMs` / `cronStale` — o **cron externo**, com janela de
+  **15 minutos**, porque ele cumpre os 5 minutos.
+
+A separação evita dois erros opostos. Se tudo fosse uma janela de 15 minutos, o
+GitHub a 70 min pintava o alarme de vermelho todos os dias. Se o cron externo
+contasse como GitHub, o `schedulerStale` ficaria verde com o GitHub morto. Assim,
+o cron externo mantém `stale` verde porque varre de facto, e o silêncio do
+GitHub continua legível em `schedulerStale` — que o `Scheduler watchdog` lê do
+corpo da resposta, não do código HTTP.
 
 Duas regras:
 
@@ -200,9 +215,54 @@ Duas regras:
   ele existe para apanhar.
 - Se quiseres alerta do lado externo, cria um segundo job para
   `https://betbet-1hilb9.freebuff.site/api/scheduler/status` e trata `503` como
-  falha. Desde a separação dos pings, esse `503` significa o que interessa: o
-  agendador do GitHub parou (ou a última varredura falhou).
+  falha. Esse `503` quer dizer feed parada: nada varreu em 20 minutos, ou a
+  última varredura falhou. O cron-job.org só olha ao código HTTP, por isso não
+  consegue ler `schedulerStale`; para o silêncio do GitHub serve o
+  `Scheduler watchdog` e o healthchecks.
 
 O `worker/index.js` já exporta `scheduled`, o handler de Cron Triggers do
 Cloudflare, para o dia em que o Worker corra num host que aceite `triggers` (o
 manifesto do Sites rejeita esse campo). Aí esta secção deixa de ser necessária.
+
+## 6. O que o GitHub entrega, medido
+
+O `Tick` pede uma execução de 5 em 5 minutos. O GitHub não as entrega. Medição
+feita a 10 de dezembro de 2026, pela API do GitHub, sobre as execuções
+`schedule` guardadas (6 a 10 de dezembro):
+
+| Workflow | Cron pedido | Intervalo médio | Menor | Maior | Por dia |
+|---|---|---|---|---|---|
+| `tick.yml` | 5 min | 70 min | 38 min | 130 min | ~22 |
+| `tick-backup.yml` | 5 min | 89 min | 56 min | 142 min | ~9 |
+| `scheduler-watch.yml` | 10 min | 78 min | 50 min | 137 min | ~12 |
+
+Esperado para o `Tick`: 288 execuções por dia. Corre 22 — cerca de 8%. Os runs
+que correm ficam 0 a 3 minutos fora do slot previsto, e os restantes não
+aparecem no histórico: o GitHub descarta o slot, não o atrasa. Os três workflows
+sofrem o mesmo, por isso não é defeito de um ficheiro.
+
+Foi esta medição que fixou as janelas:
+
+- **3 horas** para `schedulerStale`, acima do pior intervalo (130 min).
+- **1 hora** de período e **2 horas** de tolerância no healthchecks: 3 horas sem
+  ping antes do alarme, o mesmo limite, num só sítio.
+- **20 minutos** para `stale`, porque o cron externo varre de 5 em 5 minutos e
+  um feed sem varredura já se nota.
+- **15 minutos** para `cronStale`, igual ao ritmo do cron externo.
+
+Com isto, uma paragem real continua a aparecer:
+
+- **O site ou a feed param** (nem GitHub nem cron externo varrem): `stale` fica
+  verdadeiro e `/api/scheduler/status` responde `503` ao fim de 20 minutos. O
+  `Scheduler watchdog` e o `tick.yml` falham, e o healthchecks fica sem ping.
+- **Só o GitHub para**: `stale` continua falso, porque o cron externo varre.
+  `schedulerStale` fica verdadeiro ao fim de 3 horas, o `Scheduler watchdog`
+  falha e o healthchecks dispara. Nada disto fica escondido atrás do cron
+  externo.
+- **Só o cron externo para**: `cronStale` fica verdadeiro ao fim de 15 minutos e
+  o painel avisa. A feed continua coberta pelo GitHub, quando ele corre.
+
+O que fica mais lento por desenho: uma paragem só do GitHub leva até 3 horas a
+alarmar. Com runs a 70 minutos, uma janela mais curta alarmava em falso todos os
+dias, e um alarme que mente deixa de ser lido. A cobertura de 5 minutos é do cron
+externo, não do GitHub.

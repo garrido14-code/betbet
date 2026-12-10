@@ -985,8 +985,22 @@ async function adminLateSettled(request, store, origin, options) {
   return respond(200, { ok: true, ...(await lateSettled(store)) }, origin);
 }
 
-/** The external cron runs about every ten minutes; a quarter of an hour is a fault. */
-const SCHEDULER_STALE_MS = 15 * 60 * 1000;
+/**
+ * The GitHub schedule asks for a run every five minutes, but GitHub delivers
+ * about one every seventy minutes (130 min was the worst gap measured from 6 to
+ * 10 December 2026), so three hours without a ping is a real stop and a
+ * quarter of an hour would cry wolf on every healthy install.
+ */
+const SCHEDULER_STALE_MS = 180 * 60 * 1000;
+/**
+ * Both paths sweep every few minutes, so twenty minutes without a sweep (or a
+ * ping that asks for one) is a real stop of the feed, whatever the schedule did.
+ */
+const SWEEP_STALE_MS = 20 * 60 * 1000;
+/** A sweep takes seconds; one still marked as running after five minutes died. */
+const SWEEP_STUCK_MS = 5 * 60 * 1000;
+/** The external cron runs every five minutes; a quarter of an hour without it is a fault. */
+const CRON_STALE_MS = 15 * 60 * 1000;
 /** The repair runs at most once an hour; two hours without one is a fault. */
 const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
 /** A repair that changed something stays on the panel for a day. */
@@ -999,12 +1013,15 @@ const REPAIR_ALERT_NAMES = 10;
  * panel and the public watchdog. A scheduler-triggered sweep is the fallback for
  * deployments that predate the dedicated ping row.
  *
- * Two signals live here on purpose. `scheduler` is the GitHub schedule
- * (`tick.yml`, its backup, or a manual dispatch); `cron` is an external cron
- * calling `/api/tick?source=cron`. Only the first decides `schedulerStale`: an
- * external cron that keeps the sweep alive would otherwise keep the watchdog
- * green while the GitHub schedule is dead, which is the one failure the
- * watchdog exists to catch.
+ * Three signals live here on purpose. `stale` (and the HTTP code) measures the
+ * feed: no sweep, and no ping asking for one, in the last twenty minutes. That
+ * is the only failure a player notices, so it is what the dead-man's switch
+ * watches. `schedulerStale` measures the GitHub schedule alone (`tick.yml`, its
+ * backup, or a manual dispatch) and uses a three-hour window, because GitHub
+ * delivers a five-minute cron about once every seventy minutes. `cronStale`
+ * measures the external cron on its own five-minute rhythm. Keeping them apart
+ * means a thin GitHub schedule does not paint every day red, and an external
+ * cron that keeps sweeping still cannot hide that the GitHub side went quiet.
  *
  * A sweep that starts writes `running: true` before it fetches anything. If the
  * Worker dies mid-sweep that row never becomes `ok: false`, so a run still
@@ -1032,10 +1049,12 @@ async function schedulerState(store, now = Date.now()) {
   const cronAt = cronPing ?? (trigger === 'scheduler-cron' ? sweep.at : null);
   const detail = sweep?.detail && typeof sweep.detail === 'object' ? sweep.detail : null;
   const lastSweepRunning = detail?.running === true;
-  const lastSweepStuck =
-    lastSweepRunning && sweep != null && now - sweep.at > SCHEDULER_STALE_MS;
+  const lastSweepStuck = lastSweepRunning && sweep != null && now - sweep.at > SWEEP_STUCK_MS;
   const lastSweepOk = lastSweepStuck ? false : detail ? detail.ok !== false : null;
+  /** The freshest proof that the feed is still worked: a sweep, or a ping that asks for one. */
+  const signalAt = sweep?.at ?? schedulerAt ?? cronAt;
   return {
+    sweepStale: signalAt == null || now - signalAt >= SWEEP_STALE_MS,
     lastSweepAt: sweep?.at ?? null,
     lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
     lastSweepOk,
@@ -1054,24 +1073,26 @@ async function schedulerState(store, now = Date.now()) {
     schedulerStale: schedulerAt == null || now - schedulerAt > SCHEDULER_STALE_MS,
     lastCronAt: cronAt,
     cronAgeMs: cronAt == null ? null : Math.max(0, now - cronAt),
-    cronStale: cronAt == null || now - cronAt > SCHEDULER_STALE_MS,
+    cronStale: cronAt == null || now - cronAt > CRON_STALE_MS,
   };
 }
 
 /**
- * Public watchdog: 503 while the GitHub scheduler has not pinged recently, or
+ * Public watchdog: 503 while nothing has swept the feed for twenty minutes, or
  * while the last sweep failed. The second condition is what makes a sweep that
- * runs but cannot reach the feed alert the dead-man's switch. An external cron
- * ticking in between does not clear the first: see `schedulerState`.
+ * runs but cannot reach the feed alert the dead-man's switch. A thin GitHub
+ * schedule alone does not turn it red: `schedulerStale` reports that apart.
  */
 async function schedulerStatus(store, origin) {
   const state = await schedulerState(store);
-  const healthy = !state.schedulerStale && !state.sweepFailed;
+  const healthy = !state.sweepStale && !state.sweepFailed;
   return respond(
     healthy ? 200 : 503,
     {
       ok: healthy,
-      stale: state.schedulerStale,
+      stale: state.sweepStale,
+      sweepStale: state.sweepStale,
+      schedulerStale: state.schedulerStale,
       sweepFailed: state.sweepFailed,
       lastSweepAt: state.lastSweepAt,
       lastSweepAgeMs: state.lastSweepAgeMs,

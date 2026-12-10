@@ -133,7 +133,13 @@ describe('admin read-only panel (memory store)', () => {
     expect(fresh.cronAgeMs).toBeNull();
     expect(fresh.cronStale).toBe(true);
 
+    // The GitHub window is three hours: GitHub runs a five-minute cron far less
+    // often than it asks for, so twenty minutes without a ping is normal.
     await store.markSchedulerPing(now - 20 * 60_000);
+    const thin = await (await asAdmin(store, '/admin/health')).json();
+    expect(thin.schedulerStale).toBe(false);
+
+    await store.markSchedulerPing(now - 200 * 60_000);
     const stale = await (await asAdmin(store, '/admin/health')).json();
     expect(stale.schedulerStale).toBe(true);
 

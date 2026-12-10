@@ -1105,8 +1105,19 @@ describe('heartbeat freshness', () => {
     expect(body.ok).toBe(true);
     expect(body.stale).toBe(false);
 
+    // Twenty minutes without a sweep or a ping is the feed window: 503.
     await store.markSchedulerPing(Date.now() - 20 * 60_000);
     expect((await send(store, 'GET', '/scheduler/status')).status).toBe(503);
+
+    // A sweep keeps the public status green while the GitHub ping is hours old:
+    // the 503 is about the feed, and `schedulerStale` carries the GitHub gap.
+    await store.markSchedulerPing(Date.now() - 200 * 60_000);
+    await store.markSweep(Date.now(), { ok: true, trigger: 'scheduler-cron', groups: 0, fetched: 0, failed: 0 });
+    const swept = await send(store, 'GET', '/scheduler/status');
+    expect(swept.status).toBe(200);
+    const sweptBody = await swept.json();
+    expect(sweptBody.stale).toBe(false);
+    expect(sweptBody.schedulerStale).toBe(true);
   });
 
   it('keeps the external cron ticks apart from the GitHub schedule', async () => {
@@ -1161,12 +1172,14 @@ describe('heartbeat freshness', () => {
     const unauth = await send(cronStore, 'GET', '/tick', { options: { tick: tickOption } });
     expect(unauth.status).toBe(401);
 
-    // A cron that keeps sweeping must not clear the watchdog: the GitHub
-    // schedule is what it measures.
+    // A cron that keeps sweeping keeps the feed healthy, but must not clear the
+    // GitHub signal: the public status goes green while `schedulerStale` stays
+    // true, so a dead GitHub schedule is still readable.
     const cronOnly = await send(cronStore, 'GET', '/scheduler/status');
-    expect(cronOnly.status).toBe(503);
+    expect(cronOnly.status).toBe(200);
     const cronOnlyBody = await cronOnly.json();
-    expect(cronOnlyBody.stale).toBe(true);
+    expect(cronOnlyBody.stale).toBe(false);
+    expect(cronOnlyBody.schedulerStale).toBe(true);
     expect(cronOnlyBody.lastSchedulerAt).toBeNull();
     expect(cronOnlyBody.cronStale).toBe(false);
     expect(cronOnlyBody.lastCronAt).toBeGreaterThan(0);
@@ -1179,6 +1192,7 @@ describe('heartbeat freshness', () => {
     expect(both.status).toBe(200);
     const bothBody = await both.json();
     expect(bothBody.stale).toBe(false);
+    expect(bothBody.schedulerStale).toBe(false);
     expect(bothBody.cronStale).toBe(false);
   });
 
@@ -1202,7 +1216,7 @@ describe('heartbeat freshness', () => {
   it('fails the scheduler status when a sweep never finished', async () => {
     const now = Date.now();
     await store.markSchedulerPing(now);
-    await store.markSweep(now - 20 * 60_000, { ok: true, trigger: 'scheduler', running: true });
+    await store.markSweep(now - 6 * 60_000, { ok: true, trigger: 'scheduler', running: true });
 
     const stuck = await send(store, 'GET', '/scheduler/status');
     expect(stuck.status).toBe(503);
