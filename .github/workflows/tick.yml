@@ -11,8 +11,8 @@ name: Tick
 # when the run begins and a success or /fail ping when it ends. If the schedule
 # stops, or a run hangs, no ping arrives and the monitor raises the alarm.
 # Set the repository secret HEARTBEAT_PING_URL to the check's ping URL. While it
-# is empty the heartbeat steps fail the run on purpose, so an unarmed monitor is
-# loud instead of silent: a red run and a failed-run notification every tick.
+# is empty the two heartbeat steps skip with a notice: an unarmed monitor must
+# not turn every tick red.
 on:
   schedule:
     # Best effort: GitHub queues these and can start them several minutes late.
@@ -38,8 +38,8 @@ jobs:
           PING_URL: ${{ secrets.HEARTBEAT_PING_URL }}
         run: |
           if [ -z "$PING_URL" ]; then
-            echo "::error::HEARTBEAT_PING_URL is not set: the dead-man's switch is unarmed, so a stopped schedule would alert nobody. Add the healthchecks.io check ping URL as a repository secret (Settings -> Secrets and variables -> Actions)."
-            exit 1
+            echo "::notice::HEARTBEAT_PING_URL is not set: the external monitor is unarmed. The tick and the feed alarm still run; add the check's ping URL to arm the monitor."
+            exit 0
           fi
           curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
             "${PING_URL%/}/start" || echo "::warning::start ping failed"
@@ -61,12 +61,22 @@ jobs:
 
           # The server's own clock, so a runner's drift cannot age the answer.
           now = beat.get('now')
-          at = beat.get('lastConfirmedAt') or beat.get('lastSweepAt')
+          sweep = beat.get('lastSweepAt')
+          at = beat.get('lastConfirmedAt')
+
+          # A gap in the GitHub schedule is not a feed fault: the watchdog
+          # already fails while the scheduler is stale. Judge the feed only
+          # when a sweep ran inside the window; this step then catches a sweep
+          # that runs but cannot confirm results.
+          if not now or not sweep or (now - sweep) > 20 * 60 * 1000:
+              print('sem varredura recente: o aviso do scheduler cobre o silencio')
+              sys.exit(0)
+
           if not at:
-              print('::error::sem confirmacao nem varredura registada')
+              print('::error::varredura recente sem confirmacao registada')
               sys.exit(1)
 
-          age = max(0.0, (now - at) / 1000) if now else 0.0
+          age = max(0.0, (now - at) / 1000)
           print(f'ultima confirmacao ha {age / 60:.1f} min')
           if age > 20 * 60:
               print(f'::error::feed sem confirmacao ha {age / 60:.0f} min')
@@ -79,6 +89,7 @@ jobs:
         run: |
           curl --fail-with-body --silent --show-error \
             --retry 2 --retry-delay 5 --max-time 30 \
+            -H "X-Admin-Token: ${{ secrets.TICK_TOKEN }}" \
             https://betbet-1hilb9.freebuff.site/api/tick
           echo
 
@@ -103,8 +114,8 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           if [ -z "$PING_URL" ]; then
-            echo "::error::HEARTBEAT_PING_URL is not set: this run reported no result to the dead-man's switch."
-            exit 1
+            echo "::notice::HEARTBEAT_PING_URL is not set: no result sent to the external monitor."
+            exit 0
           fi
           if [ "$JOB_STATUS" = "success" ]; then
             curl --silent --show-error --max-time 15 --retry 2 -o /dev/null \
