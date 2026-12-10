@@ -4,6 +4,13 @@ name: Scheduler watchdog
 # watchers. It does not depend on the admin panel or on app traffic.
 # Enable GitHub Actions notifications (Settings -> Notifications -> Actions)
 # to receive the failure email.
+#
+# Two questions, one run. HTTP 503 means the feed itself has not been swept for
+# twenty minutes (or the last sweep failed), which is the outage a player sees.
+# `schedulerStale` in the body means the GitHub side has not pinged for three
+# hours: GitHub delivers a five-minute cron about once every seventy minutes, so
+# a shorter window would fail on every healthy install, and the number comes
+# from the server so it stays in one place.
 
 on:
   schedule:
@@ -31,3 +38,15 @@ jobs:
           echo
           echo "HTTP $code"
           test "$code" = "200"
+          python3 - "$body" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as handle:
+              status = json.load(handle)
+
+          if status.get('schedulerStale'):
+              print('::error::sem ping do GitHub ha mais de tres horas: o tick.yml e o seu backup pararam')
+              sys.exit(1)
+          print('scheduler do GitHub dentro da janela')
+          PY

@@ -96,8 +96,10 @@ jobs:
       # A sweep that ran but failed would otherwise look healthy: /api/tick
       # answers 200 even when the sweep itself failed. The public status turns
       # that into a 503, so this step fails the run and the dead-man's switch
-      # receives /fail instead of a success ping.
-      - name: Fail when the last sweep failed or the scheduler is stale
+      # receives /fail instead of a success ping. The 503 is about the feed (no
+      # sweep in twenty minutes, or a failed one); a thin GitHub schedule is
+      # reported apart, as `schedulerStale`.
+      - name: Fail when the sweep is stale or the last sweep failed
         if: always()
         run: |
           curl --fail-with-body --silent --show-error \
