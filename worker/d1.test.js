@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { d1Store } from './api.js';
+import { d1Store, handleApi, monthKeyOf, weekKeyOf } from './api.js';
 
 // Loaded through require so the Vite module resolver never has to know
 // `node:sqlite`: it is a builtin this test only needs at run time.
@@ -94,13 +94,16 @@ const statuses = async (betId = 'b-1') =>
   (await store.legsOfBet(ACCOUNT, betId)).map((leg) => leg.status).sort();
 
 /** An accounts row, for the routes that only read the profile and the ranking. */
-const addAccount = (id, { nickname = null, revision = 0, xp = 0, wins = 0, settled = 0 } = {}) =>
+const addAccount = (
+  id,
+  { nickname = null, revision = 0, xp = 0, wins = 0, settled = 0, createdAt = null } = {},
+) =>
   db
     .prepare(
-      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled)
-       VALUES (?, ?, ?, 'Nome', ?, ?, ?, ?, ?)`,
+      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled, created_at)
+       VALUES (?, ?, ?, 'Nome', ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, revision, NOW, nickname, nickname?.toLowerCase() ?? null, xp, wins, settled);
+    .run(id, revision, NOW, nickname, nickname?.toLowerCase() ?? null, xp, wins, settled, createdAt);
 
 describe('D1 chat messages', () => {
   it('keeps the newest page, oldest first, and drops what was deleted', async () => {
@@ -409,6 +412,7 @@ describe('D1 lateArrivals', () => {
         day: DAY,
         kickoff: KICKOFF,
         indexedAt: KICKOFF + 20 * 60 * 1000,
+        placedAt: 0,
       },
     ]);
 
@@ -580,6 +584,20 @@ describe('D1 leaderboard', () => {
     addAccount('a3', { nickname: 'caio', xp: 10 });
 
     expect((await store.leaderboard(2)).map((row) => row.nickname)).toEqual(['ana', 'bia']);
+  });
+
+  // Regression: the D1 leaderboard query must expose weekly/monthly XP, or the
+  // ranking screen shows 0 for every player in production.
+  it('exposes weeklyXp and monthlyXp (regression)', async () => {
+    db.prepare(
+      `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled, weekly_xp, monthly_xp)
+       VALUES (?, 0, ?, 'Nome', ?, ?, ?, ?, ?, ?, ?)`,
+    ).run('w1', NOW, 'wendy', 'wendy', 10, 1, 1, 7.5, 4.2);
+
+    const rows = await store.leaderboard(10);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].weeklyXp).toBe(7.5);
+    expect(rows[0].monthlyXp).toBe(4.2);
   });
 });
 
@@ -857,5 +875,95 @@ describe('sweep state', () => {
     await store.markSweep(NOW, { ok: true, groups: 0, fetched: 0, failed: 0 });
     await store.markConfirmed(NOW - HOUR);
     expect(await store.lastConfirmed()).toBe(NOW - HOUR);
+  });
+});
+
+describe('/admin/repair-league over D1', () => {
+  // The repair rebuilds the counters from the close dates of the tickets the
+  // referee paid, so the aggregate must run in D1 and reach an account that
+  // joined long before this week.
+  it('rebuilds an older account from the close dates in scored_bets', async () => {
+    const now = Date.now();
+    const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
+    // The total of 2 backs the newest ticket only: the older one was paid
+    // before a reset, and the window sum must drop it.
+    addAccount('a1', { nickname: 'ana', xp: 2, settled: 9, createdAt: weekStart - 60 * DAY_MS });
+    const claim = db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)');
+    claim.run('a1', 'b-old', weekStart - DAY_MS, 5);
+    claim.run('a1', 'b-new', weekStart + HOUR, 2);
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/repair-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': 'segredo' },
+      }),
+      store,
+      { adminToken: 'segredo' },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      repaired: 1,
+      changes: [{ id: 'a1', weeklyXp: 2, weeklySettled: 1 }],
+    });
+
+    const row = db
+      .prepare(
+        `SELECT weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, weekly_settled AS weeklySettled,
+                week_key AS weekKey, month_key AS monthKey
+         FROM accounts WHERE id = ?`,
+      )
+      .get('a1');
+    // Only the paid ticket that fits the total, not the older 5 or a total of 40.
+    expect(row.weeklyXp).toBe(2);
+    expect(row.monthlyXp).toBe(2);
+    expect(row.weeklySettled).toBe(1);
+    expect(row.weekKey).toBe(weekKeyOf(now));
+    expect(row.monthKey).toBe(monthKeyOf(now));
+  });
+
+  // A lost ticket paid no XP but the referee decided it, so it still counts as
+  // activity in the week.
+  it('counts a decided loss as activity', async () => {
+    const now = Date.now();
+    const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
+    const kickoff = weekStart + HOUR;
+    addAccount('a1', { nickname: 'ana', xp: 0, settled: 1, createdAt: weekStart - 60 * DAY_MS });
+    db.prepare(
+      `INSERT INTO bet_legs
+        (account_id, bet_id, match_id, league, day, market, kickoff, indexed_at, placed_at, status, score, settled_at)
+       VALUES (?, ?, ?, 'por.1', ?, 'home', ?, ?, ?, 'lost', '0-1', ?)`,
+    ).run('a1', 'b1', 'm1', new Date(kickoff).toISOString().slice(0, 10), kickoff, now - HOUR, weekStart, now);
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, 0)').run('a1', 'b1', now);
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/repair-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': 'segredo' },
+      }),
+      store,
+      { adminToken: 'segredo' },
+    );
+    expect(await response.json()).toMatchObject({
+      repaired: 1,
+      changes: [{ id: 'a1', weeklyXp: 0, weeklySettled: 1 }],
+    });
+    const row = db
+      .prepare('SELECT weekly_xp AS weeklyXp, weekly_settled AS weeklySettled FROM accounts WHERE id = ?')
+      .get('a1');
+    expect(row.weeklyXp).toBe(0);
+    expect(row.weeklySettled).toBe(1);
+  });
+
+  // The ledger reads the closed tickets of the week from D1, newest first.
+  it('lists the week claims of one account', async () => {
+    addAccount('a1', { nickname: 'ana', xp: 2 });
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)').run('a1', 'b-old', 1_000, 5);
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)').run('a1', 'b-new', 3_000, 2);
+
+    expect(await store.claimsSince('a1', 2_000)).toEqual([{ betId: 'b-new', at: 3_000, xp: 2 }]);
+    expect(await store.claimsSince('a1', 0)).toEqual([
+      { betId: 'b-new', at: 3_000, xp: 2 },
+      { betId: 'b-old', at: 1_000, xp: 5 },
+    ]);
   });
 });

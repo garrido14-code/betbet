@@ -163,6 +163,28 @@
       <p class="meta" id="health-meta"></p>
       <p class="warn hidden" id="health-warn"></p>
 
+      <h2>Acima da semana</h2>
+      <p class="meta">
+        Contas com XP semanal acima do que os bilhetes desta semana justificam. A reparação automática não baixa
+        estes valores; só com force.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nickname</th>
+              <th class="num">Semanal</th>
+              <th class="num">Justificado</th>
+              <th class="num">Excesso</th>
+              <th class="num">Bilhetes</th>
+            </tr>
+          </thead>
+          <tbody id="over"></tbody>
+        </table>
+      </div>
+      <p class="meta" id="over-meta"></p>
+      <p class="warn hidden" id="over-warn"></p>
+
       <h2>Jogadores</h2>
       <form id="search-form" class="row" style="margin-bottom: 10px">
         <input id="search" type="search" placeholder="Procurar por nickname…" style="flex: 1; min-width: 180px" />
@@ -204,6 +226,21 @@
             <button id="detail-close" type="button">Fechar</button>
           </div>
           <div class="detail-grid" id="detail"></div>
+          <h3 class="subhead" style="margin-top: 18px">Bilhetes da semana</h3>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecho</th>
+                  <th>Estado</th>
+                  <th class="num">XP</th>
+                  <th>Conta</th>
+                </tr>
+              </thead>
+              <tbody id="player-tickets"></tbody>
+            </table>
+          </div>
+          <p class="meta" id="player-tickets-meta"></p>
           <div class="row" style="justify-content: space-between; align-items: center; margin-top: 18px">
             <h3 class="subhead">Ações recentes</h3>
             <button id="player-actions-filter" type="button">Ver na auditoria</button>
@@ -285,6 +322,7 @@
 
     <script>
       const TOKEN_KEY = 'betbet_admin_token';
+      const TICKET_STATE = { won: 'Ganhou', lost: 'Perdeu', void: 'Reembolso', unknown: 'Sem pernas' };
       const HEALTH_REFRESH_MS = 60 * 1000;
       const state = {
         token: '', page: 1, q: '', total: 0, size: 25, player: null,
@@ -395,6 +433,7 @@
         const orphans = h.orphans || {};
         const orphanTotal = Object.values(orphans).reduce((sum, n) => sum + (Number(n) || 0), 0);
         const sweepAge = h.lastSweepAgeMs == null ? '—' : age(h.lastSweepAgeMs);
+        const repairAge = age(h.lastRepairAgeMs);
         const schedulerAge = h.schedulerAgeMs == null ? 'sem sinal' : age(h.schedulerAgeMs);
         const cronAge = h.cronAgeMs == null ? '—' : age(h.cronAgeMs);
         const sweepFailed = Boolean(h.sweepFailed || h.lastSweepOk === false);
@@ -407,12 +446,15 @@
           stat('Pushes c/ falhas', h.failedPushes, Number(h.failedPushes) > 0),
           stat('Órfãos', orphanTotal, orphanTotal > 0),
           stat('Idade da varredura', sweepAge, sweepFailed),
+          stat('Idade da reparação', repairAge, Boolean(h.repairStale)),
+          stat('Reparações automáticas', fmt(h.lastSweepRepaired)),
           stat('Scheduler GitHub', schedulerAge, Boolean(h.schedulerStale)),
           stat('Cron externo', cronAge, Boolean(h.cronStale && h.cronAgeMs != null)),
         );
         const parts = [];
         parts.push('Última varredura: ' + (h.lastSweepAt ? sweepAge + ' (' + when(h.lastSweepAt) + ')' : '—'));
         parts.push('Resultado da varredura: ' + (sweepFailed ? (h.lastSweepStuck ? 'presa' : 'falhou') : h.lastSweepOk === true ? 'ok' : '—'));
+        parts.push('Última reparação: ' + (h.lastRepairAt ? repairAge + ' (' + when(h.lastRepairAt) + ')' : '—'));
         parts.push('Semana finalizada: ' + (h.lastFinalizedWeek || '—'));
         parts.push('Mês finalizado: ' + (h.lastFinalizedMonth || '—'));
         const broken = Object.entries(orphans)
@@ -431,6 +473,23 @@
         }
         if (h.cronStale && h.cronAgeMs != null) {
           warnings.push('⚠ Cron externo sem tick há ' + age(h.cronAgeMs) + ': o agendamento externo parou.');
+        }
+        const repairAlert = h.repairAlert;
+        if (repairAlert && Array.isArray(repairAlert.accounts) && repairAlert.accounts.length > 0) {
+          const shown = repairAlert.accounts.slice(0, 5).map((a) => a.nickname).join(', ');
+          const more = Number(repairAlert.repaired || 0) - Math.min(5, repairAlert.accounts.length);
+          warnings.push(
+            '⚠ Reparação ' +
+              (repairAlert.force ? 'forçada' : 'automática') +
+              ' mexeu em ' +
+              repairAlert.repaired +
+              ' conta(s) ' +
+              age(Date.now() - Number(repairAlert.at)) +
+              ': ' +
+              shown +
+              (more > 0 ? ' e mais ' + more : '') +
+              '. O antes e o depois de todas estão na auditoria.',
+          );
         }
         if (sweepFailed) {
           warnings.push(
@@ -522,6 +581,7 @@
           field('XP total', fmt(p.xp)),
           field('XP semanal', fmt(p.weeklyXp)),
           field('XP mensal', fmt(p.monthlyXp)),
+          field('Bilhetes na semana', fmt(p.weeklySettled)),
           field('Banca', fmt(p.balance)),
           field('Pico', fmt(p.peak)),
           field('Vitórias', fmt(p.wins)),
@@ -657,6 +717,43 @@
         renderHealth(await api('/api/admin/health'));
       }
 
+      async function loadOver() {
+        const data = await api('/api/admin/league-over');
+        const body = el('over');
+        body.replaceChildren();
+        const rows = data.accounts || [];
+        if (rows.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.className = 'empty';
+          td.textContent = 'Nenhuma conta acima da semana.';
+          tr.append(td);
+          body.append(tr);
+        }
+        for (const row of rows) {
+          const tr = document.createElement('tr');
+          const name = document.createElement('td');
+          name.textContent = row.nickname || row.id;
+          tr.append(name);
+          for (const value of [row.weeklyXp, row.justifiedXp, row.extraXp, row.weeklySettled]) {
+            const td = document.createElement('td');
+            td.className = 'num';
+            td.textContent = fmt(value);
+            tr.append(td);
+          }
+          body.append(tr);
+        }
+        el('over-meta').textContent =
+          rows.length + (rows.length === 1 ? ' conta' : ' contas') + ' na semana ' + data.weekKey + '.';
+        const warn = el('over-warn');
+        warn.textContent =
+          rows.length > 0
+            ? '⚠ ' + rows.length + (rows.length === 1 ? ' conta guarda' : ' contas guardam') + ' mais XP do que os bilhetes justificam. Nada foi baixado: só com force.'
+            : '';
+        warn.classList.toggle('hidden', rows.length === 0);
+      }
+
       async function loadPlayers() {
         const params = new URLSearchParams({ page: String(state.page), size: String(state.size) });
         if (state.q) params.set('q', state.q);
@@ -667,12 +764,53 @@
         renderPlayers(data);
       }
 
+      async function loadPlayerTickets(id) {
+        const data = await api('/api/admin/player/tickets?id=' + encodeURIComponent(id));
+        const body = el('player-tickets');
+        body.replaceChildren();
+        for (const ticket of data.tickets) {
+          const tr = document.createElement('tr');
+          const close = document.createElement('td');
+          close.textContent = when(ticket.at);
+          const stateCell = document.createElement('td');
+          stateCell.textContent = TICKET_STATE[ticket.status] || ticket.status;
+          const xp = document.createElement('td');
+          xp.className = 'num';
+          xp.textContent = fmt(ticket.xp);
+          const counts = document.createElement('td');
+          counts.textContent = (ticket.counts ? 'Sim' : 'Não') + ' · ' + ticket.reason;
+          tr.append(close, stateCell, xp, counts);
+          body.append(tr);
+        }
+        if (data.tickets.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 4;
+          td.className = 'empty';
+          td.textContent = 'Sem bilhetes fechados nesta semana.';
+          tr.append(td);
+          body.append(tr);
+        }
+        el('player-tickets-meta').textContent =
+          'Semana ' +
+          data.weekKey +
+          ' · contado ' +
+          fmt(data.countedXp) +
+          ' XP de ' +
+          fmt(data.weeklyXp) +
+          ' guardado · ' +
+          data.countedTickets +
+          ' bilhete(s) de ' +
+          data.weeklySettled +
+          ' guardado(s).';
+      }
+
       async function openPlayer(id) {
         try {
           const data = await api('/api/admin/player?id=' + encodeURIComponent(id));
           state.player = data.player;
           renderDetail(data.player);
-          await loadPlayerActions(data.player);
+          await Promise.all([loadPlayerActions(data.player), loadPlayerTickets(id)]);
           showError('');
         } catch (error) {
           showError(error.message);
@@ -682,7 +820,7 @@
       async function refreshAll() {
         showError('');
         try {
-          await Promise.all([loadHealth(), loadPlayers(), loadActions()]);
+          await Promise.all([loadHealth(), loadOver(), loadPlayers(), loadActions()]);
         } catch (error) {
           if (error.message !== 'Token inválido ou expirado') showError(error.message);
         }

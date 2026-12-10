@@ -23,6 +23,7 @@ import {
   useProgress,
   type Mission,
 } from '../lib/progress';
+import { openTour } from '../lib/tour';
 import { START_BALANCE, awaitingResult, betTitle, type Stats, type Wallet } from '../lib/wallet';
 import { IconInfo, IconRefresh } from './Icons';
 
@@ -610,6 +611,9 @@ export function Account({
       </div>
       <button type="button" className="cta ghost" onClick={requestNotifications}>
         Ativar alertas de golos
+      </button>
+      <button type="button" className="cta ghost" onClick={openTour}>
+        Ver as explicações outra vez
       </button>
       <label className="toggle">
         <span>Vibração ao apostar</span>

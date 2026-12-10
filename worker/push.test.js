@@ -152,6 +152,16 @@ describe('messageFor', () => {
     expect(messageFor({ won: 1, payout: 45 }, at).body).toBe(
       '1 ganho · +45 pts. Confirmado às 22:13. Toca para ver o resultado.',
     );
+  });
+
+  it('shows the XP earned when a ticket won', () => {
+    // Two decimals and a comma, the way the app writes XP.
+    expect(messageFor({ won: 1, payout: 45, xp: 1.8 }, at).body).toBe(
+      '1 ganho · +45 pts · +1,80 XP. Confirmado às 22:13. Toca para ver o resultado.',
+    );
+    expect(messageFor({ won: 1, payout: 18, xp: 2 }, at).body).toContain('+2,00 XP');
+    // No XP earned (lost/void) adds nothing.
+    expect(messageFor({ won: 0, lost: 1, xp: 0 }, at).body).not.toContain('XP');
     // A ticket the bank no longer explains still says it won, without a value.
     expect(messageFor({ won: 1 }, at).body).toBe(
       '1 ganho. Confirmado às 22:13. Toca para ver o resultado.',
@@ -766,6 +776,23 @@ describe('notifySettled', () => {
     expect(message.body).toContain('Devolvida: chegou depois do apito · +10 pts');
   });
 
+  it('includes the XP earned in the decided-ticket notification', async () => {
+    const side = await receiver();
+    const { config } = await vapidConfig();
+    const store = { async pushSubsFor() { return [{ endpoint: 'https://push.example/one', p256dh: side.p256dh, auth: side.auth }]; }, async deletePushSub() {} };
+    const sent = [];
+    const fetchImpl = async (url, init) => { sent.push({ url, body: init.body }); return new Response(null, { status: 201 }); };
+    await notifySettled(
+      store,
+      [{ accountId: 'a', betId: 'b1', status: 'won', payout: 45, xp: 1.8 }],
+      config,
+      { fetch: fetchImpl, now: 1_700_000_000_000 },
+    );
+    const opened = await decrypt(sent[0].body, side);
+    const message = JSON.parse(new TextDecoder().decode(opened.payload));
+    expect(message.body).toContain('+1,80 XP');
+  });
+
   it('does nothing when the server has no VAPID keys', async () => {
     const store = { async pushSubsFor() { return []; }, async deletePushSub() {} };
     expect(await notifySettled(store, [{ accountId: 'a', betId: 'b', status: 'won' }], null)).toEqual({
@@ -780,7 +807,7 @@ describe('messageForWeeklyRecap', () => {
   it('promoted with prize', () => {
     const m = messageForWeeklyRecap({ accountId: 'a', weeklyXp: 120, oldDivision: 2, newDivision: 1, prizePoints: 200, rank: 1 });
     expect(m.title).toBe('Resumo da semana');
-    expect(m.body).toContain('120 XP');
+    expect(m.body).toContain('120,00 XP');
     expect(m.body).toContain('Subiste');
     expect(m.body).toContain('+200 pts');
   });

@@ -7,9 +7,9 @@ agendamento parar ou uma execução ficar pendurada, não chega ping nenhum e o
 monitor avisa por email.
 
 Enquanto o segredo `HEARTBEAT_PING_URL` não existir, os dois passos do heartbeat
-falham de propósito (`::error::` + `exit 1`): todos os ticks ficam vermelhos, para
-o monitor desarmado ser visível em vez de silencioso. Assim que o segredo estiver
-definido, os ticks voltam a verde.
+saltam com um aviso (`::notice::` + `exit 0`). O tick continua a varrer e os
+avisos de feed parado continuam a falhar o run; um monitor desarmado não pinta
+todos os ticks de vermelho.
 
 Enquanto o monitor não estiver armado, a única forma de seres avisado é o email
 de falha do próprio GitHub Actions: liga-o primeiro, na secção 3.
@@ -98,7 +98,7 @@ Referência: [Managing GitHub Actions notifications](https://docs.github.com/en/
    o monitor deve avisar. Retoma o check a seguir.
 
 Se um tick ficar vermelho com `HEARTBEAT_PING_URL is not set`, o segredo não
-existe ou tem outro nome — repete o passo 2. Se ficar vermelho com
+existe ou tem outro nome — repete o passo 2. Se aparecer
 `::warning::start ping failed` ou `::warning::failure ping failed`, o segredo
 existe mas o Ping URL está errado.
 

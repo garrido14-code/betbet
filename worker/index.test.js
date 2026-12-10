@@ -355,6 +355,8 @@ describe('sweepIfDue', () => {
       voided: 0,
       scored: 0,
       closed: [],
+      // This store cannot repair, and the sweep still ends clean.
+      repaired: 0,
     });
     // The claim comes before the sweep, so a second request cannot start one.
     expect(store.state.writes[0].detail).toMatchObject({ trigger: 'request', running: true });
