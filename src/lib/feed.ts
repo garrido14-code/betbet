@@ -161,9 +161,17 @@ export async function loadWindow(
   return { matches: out, whole, answered };
 }
 
-/** Live refresh: today's scoreboards, narrowed to the leagues that play today. */
-export async function refreshToday(signal?: AbortSignal, slugs?: string[]): Promise<Match[]> {
-  return fetchLive(signal, slugs);
+/**
+ * Live refresh: today's scoreboards, narrowed to the leagues that play today.
+ * `force` asks the server for the board now instead of the copy it keeps for
+ * thirty seconds: it is what the refresh button sends.
+ */
+export async function refreshToday(
+  signal?: AbortSignal,
+  slugs?: string[],
+  force = false,
+): Promise<Match[]> {
+  return fetchLive(signal, slugs, force);
 }
 
 export async function loadSpecificDays(days: string[]): Promise<{ matches: Match[]; whole: Map<string, Set<string>> }> {

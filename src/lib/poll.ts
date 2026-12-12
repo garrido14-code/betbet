@@ -14,7 +14,12 @@ export const IDLE_SWEEP_POLLS = 10;
 /** How often the live board is asked while the app sits on the games list. */
 export const LIVE_POLL_MS = 30_000;
 
-/** And while the live screen is open: a goal should not wait half a minute. */
+/**
+ * And while the live screen is open. The wait a goal sees is the server's cache
+ * plus this poll, so asking faster than this buys nothing but requests: the
+ * server keeps a live board for thirty seconds, and that cache is what keeps a
+ * match day inside its write budget.
+ */
 export const LIVE_TAB_POLL_MS = 10_000;
 
 /**

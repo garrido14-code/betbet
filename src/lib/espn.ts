@@ -534,7 +534,11 @@ export async function fetchDay(
  * all of them every 30s is a lot of requests, so `slugs` narrows the poll to the
  * leagues that actually have a match today.
  */
-export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise<Match[]> {
+export async function fetchLive(
+  signal?: AbortSignal,
+  slugs?: string[],
+  force = false,
+): Promise<Match[]> {
   const only = slugs && slugs.length > 0 ? new Set(slugs) : null;
   const list = (only ? LEAGUES.filter((league) => only.has(league.slug)) : LEAGUES).filter(
     (league) => !league.external,
@@ -556,6 +560,9 @@ export async function fetchLive(signal?: AbortSignal, slugs?: string[]): Promise
         day: 'live',
         leagues: list.map((league) => league.slug).join(','),
         ...(liveAt > 0 ? { since: String(liveAt) } : {}),
+        // A hand refresh must not be answered by the thirty-second copy the
+        // poll shares, or the button would look broken.
+        ...(force ? { force: '1' } : {}),
       },
       signal,
     );

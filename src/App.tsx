@@ -416,9 +416,19 @@ export default function App() {
     try {
       const base = todayLocal();
       const wanted = [...new Set([base, day])];
-      const { matches: list, whole, answered } = await loadWindow(wanted);
+      // The live board has a thirty-second copy on the server. A hand refresh
+      // asks past it, or the button brings back the same board and looks broken.
+      const liveSlugs = [...todayLeagues.current];
+      const [loaded, forced] = await Promise.all([
+        loadWindow(wanted),
+        refreshToday(undefined, liveSlugs.length > 0 ? liveSlugs : undefined, true).catch(
+          () => [] as Match[],
+        ),
+      ]);
+      const { matches: list, whole, answered } = loaded;
       for (const done of answered) loadedDays.current.add(done);
       store(list, whole);
+      if (forced.length > 0) store(forced);
       setUpdatedAt(Date.now());
       setOffline(false);
       noteOddsRefresh(todayLocal());

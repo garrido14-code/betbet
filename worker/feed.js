@@ -26,14 +26,17 @@ const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 /**
  * A live scoreboard moves every few seconds; a finished day barely at all.
  *
- * Twelve seconds is the slowest a goal may be behind the screen: the app on the
- * live tab asks every ten seconds, and a row older than this is fetched on the
- * next ask instead of waiting for the one after. Measured against the old
- * twenty-five, a simulated hour with that tab open cost 3 373 row writes
- * against 3 337 (+1 %) and the same ESPN subrequests — the twenty fetches a
- * request is allowed, not this number, is what caps the bill.
+ * Thirty seconds, not twelve: every live fetch is a row write, so the live
+ * board is where a day's write budget goes, and at twelve seconds it spent it
+ * before the evening was over. The guard then closed the day and the odds came
+ * from the cache until midnight. A row older than this is fetched on the next
+ * ask, so the live board now writes about two fifths of what it did — the same
+ * twenty fetches a request is allowed, at a slower beat.
+ *
+ * What it costs: a goal may be up to this far behind the screen. The client on
+ * the live tab asks every ten seconds, so the worst case is thirty plus ten.
  */
-const LIVE_TTL_MS = 12 * 1000;
+const LIVE_TTL_MS = 30 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 
 /**
@@ -771,7 +774,11 @@ export async function handleFeed(request, ctx, deps = {}) {
   const requested = parseLeagues(url.searchParams.get('leagues'));
   const asked = requested.filter((slug) => !EXTERNAL_SLUGS.has(slug));
   const since = Number(url.searchParams.get('since') ?? 0) || 0;
-  const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
+  // A hand refresh on the live screen asks for the board now, past the copy the
+  // poll shares. It writes what a poll would write, so it goes through the same
+  // guard: a day past its hard step still answers from the cache.
+  const force = day === 'live' && url.searchParams.get('force') === '1';
+  const ttl = day === 'live' ? (force ? 0 : LIVE_TTL_MS) : DAY_TTL_MS;
 
   if (!store) {
     // Without a store the endpoint can still answer, just without keeping anything.
@@ -822,9 +829,10 @@ export async function handleFeed(request, ctx, deps = {}) {
       writeError = String(error?.message ?? error).slice(0, 200);
     });
   if (budget.length > 0 && !throttled) {
-    if (cold.length === 0) {
+    if (cold.length === 0 && !force) {
       // Everything asked for is already here: answer now and top up afterwards,
-      // so a warm open stays a single fast request.
+      // so a warm open stays a single fast request. A hand refresh is the one
+      // case that waits: its whole point is to answer with the new board.
       const job = refresh(fetchImpl, known, budget, day, now)
         .then((next) => persist(next.updated))
         .catch(() => undefined);
@@ -855,7 +863,7 @@ export async function handleFeed(request, ctx, deps = {}) {
     // `stale` also covers the live board's own TTL (a scoreboard that stopped
     // changing is not old), so `throttled` is the field that says *why*: the
     // guard closed the day and this answer came from the cache.
-    stale: throttled || (names.length > 0 && now - at > ttl),
+    stale: throttled || (names.length > 0 && now - at > (day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS)),
     ...(throttled ? { throttled: true } : {}),
     ...(writeError ? { writeError } : {}),
     ...(readError ? { readError } : {}),

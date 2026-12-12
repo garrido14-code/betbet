@@ -857,24 +857,48 @@ describe('handleFeed', () => {
     await ask({ day: 'live', leagues: 'a.1,b.1' });
     const before = fetch.calls.length;
 
-    const { body } = await ask({ day: 'live', leagues: 'a.1,b.1' }, T0 + 30_000);
+    const { body } = await ask({ day: 'live', leagues: 'a.1,b.1' }, T0 + 35_000);
 
     expect(fetch.calls.length).toBe(before + 2);
     expect(Object.keys(body.leagues)).toHaveLength(2);
   });
 
-  it('keeps a live board for twelve seconds, not half a minute', async () => {
+  it('keeps a live board for half a minute, so a match day stays inside its writes', async () => {
     const { ask, fetch } = harness();
     await ask({ day: 'live', leagues: 'eng.1' });
     const before = fetch.calls.length;
 
-    // Ten seconds is inside the TTL the live tab polls on: still the same board.
-    await ask({ day: 'live', leagues: 'eng.1' }, T0 + 10_000);
+    // Two poll rounds are inside the TTL: the same board answers both.
+    await ask({ day: 'live', leagues: 'eng.1' }, T0 + 25_000);
     expect(fetch.calls).toHaveLength(before);
 
-    // Thirteen, and a goal would be waiting behind this one.
-    await ask({ day: 'live', leagues: 'eng.1' }, T0 + 13_000);
+    // Past it, the board is asked again: this is the goal's delay.
+    await ask({ day: 'live', leagues: 'eng.1' }, T0 + 31_000);
     expect(fetch.calls.length).toBe(before + 1);
+  });
+
+  it('asks the live board again when the button is pressed, inside the copy', async () => {
+    const { ask, fetch } = harness();
+    await ask({ day: 'live', leagues: 'eng.1' });
+    const before = fetch.calls.length;
+
+    // Five seconds in, a poll would still get the copy. The hand refresh does
+    // not: it waits for ESPN, so the screen shows what the referee sees now.
+    await ask({ day: 'live', leagues: 'eng.1', force: '1' }, T0 + 5_000);
+
+    expect(fetch.calls.length).toBe(before + 1);
+  });
+
+  it('does not fetch for a hand refresh once the guard has closed the day', async () => {
+    const { store, ask, fetch } = harness();
+    await ask({ day: 'live', leagues: 'eng.1' });
+    store.spend = async () => ({ dayTotal: 9000, liveTotal: 0, liveBase: 0 });
+    const before = fetch.calls.length;
+
+    const { body } = await ask({ day: 'live', leagues: 'eng.1', force: '1' }, T0 + 5_000);
+
+    expect(fetch.calls).toHaveLength(before);
+    expect(body).toMatchObject({ stale: true, throttled: true });
   });
 
   it('keeps a finished day for ten minutes', async () => {
