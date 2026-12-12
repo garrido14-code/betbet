@@ -966,4 +966,17 @@ describe('/admin/repair-league over D1', () => {
       { betId: 'b-old', at: 1_000, xp: 5 },
     ]);
   });
+
+  // The hourly repair asks this one query which accounts played in the window.
+  it('lists the accounts with a claim since a moment', async () => {
+    addAccount('a1', { nickname: 'ana' });
+    addAccount('a2', { nickname: 'bruno' });
+    const insert = db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)');
+    insert.run('a1', 'b-new', 3_000, 2);
+    insert.run('a1', 'b-old', 1_000, 5);
+    insert.run('a2', 'b-older', 500, 1);
+
+    expect(await store.claimedAccountsSince(2_000)).toEqual(['a1']);
+    expect((await store.claimedAccountsSince(0)).sort()).toEqual(['a1', 'a2']);
+  });
 });

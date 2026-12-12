@@ -284,6 +284,8 @@ export interface SyncStore {
   claimTotals(accountId: string, since: number, cap: number): Promise<{ xp: number; tickets: number }>;
   /** The tickets closed since `since`, newest first: what a ledger reads. */
   claimsSince(accountId: string, since: number): Promise<{ betId: string; at: number; xp: number }[]>;
+  /** The accounts the server closed a ticket for at or after `since`, one query. */
+  claimedAccountsSince(since: number): Promise<string[]>;
   accountsWithPayload(limit: number): Promise<{ id: string; nickname: string; payload: string }[]>;
   dueLegGroups(cutoff: number, limit: number): Promise<{ league: string; day: string }[]>;
   /** People with an open ticket per game, counting only games that have not started. */

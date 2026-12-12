@@ -2714,6 +2714,13 @@ export function memoryStore() {
       rows.sort((a, b) => b.at - a.at || (a.betId < b.betId ? 1 : -1));
       return rows;
     },
+    async claimedAccountsSince(since) {
+      const ids = new Set();
+      for (const [key, claim] of scored) {
+        if ((Number(claim.at) || 0) >= since) ids.add(key.slice(0, key.indexOf('|')));
+      }
+      return [...ids];
+    },
     async claimTotals(accountId, since, cap) {
       const prefix = `${accountId}|`;
       const rows = [];
@@ -3702,6 +3709,14 @@ export function d1Store(db) {
         xp: Number(row.xp) || 0,
       }));
     },
+    async claimedAccountsSince(since) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT DISTINCT account_id AS id FROM scored_bets WHERE at >= ?')
+        .bind(since)
+        .all();
+      return (rows?.results ?? []).map((row) => row.id);
+    },
     async claimTotals(accountId, since, cap) {
       await ensure();
       // The running sum, newest ticket first, is the order the total XP was
@@ -4067,9 +4082,12 @@ async function closeTicket(store, { accountId, betId }, now) {
  * can be read before it is applied. Each row carries the stored counters in
  * `before` and the ones it would write beside them.
  *
- * `touchedSince` limits the walk to accounts updated at or after that moment,
- * which is how the hourly run keeps its cost down. The admin call omits it to
- * look at every account.
+ * `touchedSince` limits the walk to accounts touched at or after that moment,
+ * which is how the hourly run keeps its cost down. An account counts as touched
+ * when its phone synced (its `updatedAt`) or when the server closed a ticket for
+ * it (a claim in the window); the second is what heals a counter whose own write
+ * failed, and it does not wait for the phone to come back. The admin call omits
+ * the window to look at every account.
  *
  * One repair runs at a time: the lock is taken before the walk and released
  * after it, so a manual call during a sweep answers `skipped: 'busy'` instead of
@@ -4095,9 +4113,11 @@ export async function repairLeague(store, options = {}) {
   }
   const changes = [];
   try {
+    // One query for the whole run: the accounts the server closed a ticket for.
+    const claimed = touchedSince === null ? null : new Set(await store.claimedAccountsSince(touchedSince));
     for (const a of await store.allAccounts()) {
       if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
-      if (touchedSince !== null && (Number(a.updatedAt) || 0) < touchedSince) continue;
+      if (touchedSince !== null && (Number(a.updatedAt) || 0) < touchedSince && !claimed.has(a.id)) continue;
       // Only the tickets the total still pays for count: an older one was paid
       // before a reset and must not come back.
       const cap = Number(a.xp) || 0;

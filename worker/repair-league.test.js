@@ -543,14 +543,17 @@ describe('/admin/repair-league', () => {
     expect(Number((await store.accountById('p1')).weeklyXp)).toBe(2);
   });
 
-  // An idle account cannot have lost a write: the hourly repair only reads the
-  // ones touched in the last hours, and the admin call still reaches everyone.
-  it('only walks the accounts touched inside the window', async () => {
+  // A phone that synced inside the window makes its account worth reading, even
+  // when the ticket that needs repairing closed before it. An account that
+  // neither synced nor played in the window is left alone, and the admin call
+  // still reaches it.
+  it('walks an account whose phone synced inside the window', async () => {
     const HOUR = 60 * 60 * 1000;
+    const EARLIER = NOW - 10 * HOUR; // same week, before the window
     await store.createPlayer(player('recent', { updatedAt: NOW - HOUR }));
-    await closed('recent', 'b1', 2);
+    await closed('recent', 'b1', 2, EARLIER);
     await store.createPlayer(player('idle', { updatedAt: NOW - 8 * HOUR }));
-    await closed('idle', 'b2', 3);
+    await closed('idle', 'b2', 3, EARLIER);
 
     const walk = await repairLeague(store, { now: NOW, touchedSince: NOW - 6 * HOUR });
     expect(walk.repaired).toBe(1);
@@ -560,6 +563,23 @@ describe('/admin/repair-league', () => {
     const all = await repairLeague(store, { now: NOW });
     expect(all.repaired).toBe(1);
     expect(Number((await store.accountById('idle')).weeklyXp)).toBe(3);
+  });
+
+  // A ticket the server closed inside the window is a touch on its own, so a
+  // counter whose write failed heals even when the phone never comes back.
+  it('walks an account whose ticket closed inside the window, without a sync', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const SILENT = NOW - 24 * HOUR;
+    await store.createPlayer(player('quiet', { updatedAt: SILENT }));
+    await closed('quiet', 'b1', 2, NOW - 2 * HOUR);
+    // The same silence, but its last ticket is older than the window.
+    await store.createPlayer(player('cold', { updatedAt: SILENT }));
+    await closed('cold', 'b2', 3, NOW - 8 * HOUR);
+
+    const walk = await repairLeague(store, { now: NOW, touchedSince: NOW - 6 * HOUR });
+    expect(walk.changes.map((c) => c.nickname)).toEqual(['quiet']);
+    expect(Number((await store.accountById('quiet')).weeklyXp)).toBe(2);
+    expect(Number((await store.accountById('cold')).weeklyXp)).toBe(0);
   });
 
   // The sweep and the admin call share one lock, so the counters are never read
