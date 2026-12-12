@@ -19,8 +19,14 @@ export const CUP_LEAGUES = [
 ];
 
 const BASE = 'https://webws.365scores.com/web/games/allscores/';
-/** A live board moves every few seconds; a finished day barely at all. */
-const LIVE_TTL_MS = 12 * 1000;
+/**
+ * A live board moves every few seconds; a finished day barely at all.
+ *
+ * Thirty seconds, the same as the ESPN board: one live screen with two delays
+ * is confusing, and every renewal is a row write. A goal can wait this long
+ * plus the client's own poll, which is what the whole board waits.
+ */
+const LIVE_TTL_MS = 30 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 
 const reply = (body, status = 200) =>

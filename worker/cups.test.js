@@ -251,7 +251,7 @@ describe('handleCupsFeed', () => {
     expect(response.status).toBe(400);
   });
 
-  it('keeps a live board for twelve seconds', async () => {
+  it('keeps a live board for half a minute, like the ESPN feed', async () => {
     const store = memoryStore();
     const feed = board();
     const ask = (now) =>
@@ -263,10 +263,10 @@ describe('handleCupsFeed', () => {
 
     await ask(T0);
     const calls = feed.calls.length;
-    await ask(T0 + 5000);
+    await ask(T0 + 25_000);
     expect(feed.calls).toHaveLength(calls);
 
-    await ask(T0 + 13_000);
+    await ask(T0 + 31_000);
     expect(feed.calls.length).toBe(calls + 1);
   });
 });

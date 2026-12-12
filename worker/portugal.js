@@ -49,8 +49,14 @@ export const PORTUGAL_LEAGUES = [
 ];
 
 const BASE = 'https://www.ligaportugal.pt/api';
-/** A live board moves every few seconds; a finished day barely at all. */
-const LIVE_TTL_MS = 12 * 1000;
+/**
+ * A live board moves every few seconds; a finished day barely at all.
+ *
+ * Thirty seconds, the same as the ESPN board: one live screen with two delays
+ * is confusing, and every renewal is a row write. A goal can wait this long
+ * plus the client's own poll, which is what the whole board waits.
+ */
+const LIVE_TTL_MS = 30 * 1000;
 const DAY_TTL_MS = 10 * 60 * 1000;
 /** The table changes once a week; an hour of reuse is plenty. */
 const STANDINGS_TTL_MS = 60 * 60 * 1000;
