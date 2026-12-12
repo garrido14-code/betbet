@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { weekZoneLines, type DivisionZone, type LeaderRow } from './ranking';
+import { weekCutIndexes, weekZoneLines, type DivisionZone, type LeaderRow } from './ranking';
 
 type You = LeaderRow & { weeklyRank: number | null; weeklyZone: 'up' | 'down' | null };
 
@@ -72,5 +72,39 @@ describe('weekZoneLines', () => {
     expect(weekZoneLines(you({ division: 1, weeklyRank: 1, weeklyXp: 0 }), first)).toEqual([
       { tone: 'safe', text: 'Tens 0,00 XP de margem para a descida.' },
     ]);
+  });
+});
+
+/** A weekly list in display order, one row per `weeklySettled` value. */
+const rows = (settled: number[]): LeaderRow[] =>
+  settled.map((s, i) => you({ nickname: `p${i}`, weeklySettled: s, rank: i + 1, you: false }));
+
+describe('weekCutIndexes', () => {
+  it('marks the line after the promotion places and the one before the last two', () => {
+    expect(weekCutIndexes(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), zone)).toEqual({
+      up: { after: 1, places: 2 },
+      down: { before: 10, places: 2 },
+    });
+  });
+
+  it('skips frozen rows, so a player with no ticket is never inside the descent', () => {
+    // Nine active players and two frozen ones: the last two active rows are 7 and 8.
+    expect(weekCutIndexes(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]), zone).down).toEqual({
+      before: 7,
+      places: 2,
+    });
+  });
+
+  it('draws nothing when the zones would overlap or there is no zone', () => {
+    expect(weekCutIndexes(rows([1, 1, 1]), zone)).toEqual({ up: null, down: null });
+    expect(weekCutIndexes(rows([1, 1, 1, 1]), null)).toEqual({ up: null, down: null });
+  });
+
+  it('has no promotion line in division 1', () => {
+    const first = { division: 1, players: 12, up: null, down: { places: 2, xp: 0 } };
+    expect(weekCutIndexes(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), first)).toEqual({
+      up: null,
+      down: { before: 10, places: 2 },
+    });
   });
 });

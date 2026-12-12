@@ -2585,6 +2585,33 @@ textarea.backup-box::placeholder {
   background: rgba(201, 251, 75, 0.07);
 }
 
+/* A cut line splits the weekly list: the rows above it go up, the rows below it
+   go down, whatever their position number says. */
+.rank-cut {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--lime);
+}
+
+.rank-cut::before,
+.rank-cut::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.35;
+}
+
+.rank-cut.down {
+  color: #ff8a70;
+}
+
 .rank-pos {
   text-align: center;
   font-family: var(--mono);

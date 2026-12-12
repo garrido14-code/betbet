@@ -9,9 +9,11 @@ import { IconRefresh } from './Icons';
 import { PlayerCard } from './PlayerCard';
 import {
   loadLeaderboard,
+  weekCutIndexes,
   weekZoneLines,
   type Leaderboard,
   type LeaderRow,
+  type WeekCuts,
 } from '../lib/ranking';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
@@ -20,6 +22,15 @@ type View = 'weekly' | 'monthly' | 'overall';
 
 function DivChip({ division }: { division: number }) {
   return <span className={`div-chip div-${division}`}>Divisão {division}</span>;
+}
+
+/** The rule under a weekly list, drawn where the zone changes. */
+function CutLine({ tone, places }: { tone: 'up' | 'down'; places: number }) {
+  return (
+    <div className={`rank-cut ${tone}`} role="separator">
+      {places} lugares de {tone === 'up' ? 'subida' : 'descida'}
+    </div>
+  );
 }
 
 function Row({
@@ -128,11 +139,17 @@ export function Ranking() {
   }
   const zoneLines = weekZoneLines(you, board?.zone ?? null);
 
-  const renderRows = (rows: LeaderRow[], score: (r: LeaderRow) => number, label: string) =>
+  const renderRows = (
+    rows: LeaderRow[],
+    score: (r: LeaderRow) => number,
+    label: string,
+    cuts: WeekCuts | null = null,
+  ) =>
     rows.map((row, i) => {
       const r = { ...row, rank: i + 1 };
       return (
         <Fragment key={row.nickname}>
+          {cuts?.down?.before === i && <CutLine tone="down" places={cuts.down.places} />}
           <Row
             row={r}
             open={openNick === row.nickname}
@@ -140,6 +157,7 @@ export function Ranking() {
             score={score(row)}
             scoreLabel={label}
           />
+          {cuts?.up?.after === i && <CutLine tone="up" places={cuts.up.places} />}
           {openNick === row.nickname && <PlayerCard nickname={row.nickname} />}
         </Fragment>
       );
@@ -253,7 +271,13 @@ export function Ranking() {
                 </span>
               </div>
               <div className="rank-list">
-                {renderRows(weeklyByDiv.get(d)!, (r) => r.weeklyXp, 'XP SEM')}
+                {renderRows(
+                  weeklyByDiv.get(d)!,
+                  (r) => r.weeklyXp,
+                  'XP SEM',
+                  // The server sends the cuts of this player's division only.
+                  board.zone && board.zone.division === d ? weekCutIndexes(weeklyByDiv.get(d)!, board.zone) : null,
+                )}
               </div>
             </div>
           ))}

@@ -60,6 +60,34 @@ export interface ZoneLine {
   text: string;
 }
 
+/** Where the two cut lines sit in a weekly list, as row indexes. */
+export interface WeekCuts {
+  up: { after: number; places: number } | null;
+  down: { before: number; places: number } | null;
+}
+
+/**
+ * The rows the lines split in a weekly list already sorted by `weeklyOrder`: the
+ * index of the last row that goes up, and the index of the first that goes down.
+ * Inactive rows are skipped, because the week end cannot move them, so a frozen
+ * player at the bottom is never drawn inside the descent zone.
+ */
+export function weekCutIndexes(rows: LeaderRow[], zone: DivisionZone | null): WeekCuts {
+  const none: WeekCuts = { up: null, down: null };
+  if (!zone) return none;
+  const active = rows
+    .map((row, i) => ((Number(row.weeklySettled) || 0) >= 1 ? i : -1))
+    .filter((i) => i >= 0);
+  const up = zone.up?.places ?? 0;
+  const down = zone.down?.places ?? 0;
+  // Zones that would overlap are not drawn: a short list has no middle to mark.
+  if (up + down > active.length) return none;
+  return {
+    up: up > 0 ? { after: active[up - 1], places: up } : null,
+    down: down > 0 ? { before: active[active.length - down], places: down } : null,
+  };
+}
+
 /**
  * What this week can still do to the player, in the words the screen shows: how
  * far the last promotion place is, or how much room is left above the relegation
