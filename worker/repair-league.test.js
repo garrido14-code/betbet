@@ -435,8 +435,8 @@ describe('/admin/repair-league', () => {
   });
 
   // A repair that changes something must not pass unseen: one audit row keeps
-  // what each account held before and after, and the panel shows it for a day.
-  it('audits every account a repair changed, and caps the panel alert', async () => {
+  // what each account held before and after.
+  it('audits every account a repair changed', async () => {
     for (let i = 1; i <= 12; i += 1) {
       await store.createPlayer(player(`p${i}`));
       await closed(`p${i}`, `b${i}`, 1);
@@ -456,66 +456,9 @@ describe('/admin/repair-league', () => {
       after: { weeklyXp: 1, monthlyXp: 1, weeklySettled: 1 },
     });
 
-    const alert = JSON.parse(await store.getLeagueState('leagueRepairAlert'));
-    expect(alert).toMatchObject({ force: false, repaired: 12 });
-    expect(alert.accounts).toHaveLength(10);
-
     // A dry run changes nothing, so it writes nothing.
     await send(store, 'POST', '/admin/repair-league?dry=1');
     expect((await store.adminListActions({ limit: 10, offset: 0 })).total).toBe(1);
-  });
-
-  // The ledger says why each ticket of the week counts, or why it does not.
-  it('shows the week tickets of one account, and which ones count', async () => {
-    const HOUR = 60 * 60 * 1000;
-    await store.createPlayer(player('p1', { weekKey: weekKeyOf(NOW), weeklyXp: 2, weeklySettled: 2 }));
-    await closed('p1', 'b-paid', 2, WEEK_START + HOUR);
-    // A lost ticket: decided, so it is a week of play without paying XP.
-    await store.syncLegs(
-      'p1',
-      [{ betId: 'b-lost', matchId: 'm-lost', league: 'por.1', market: 'home', kickoff: WEEK_START + 2 * HOUR, day: weekKeyOf(NOW), placedAt: WEEK_START }],
-      NOW,
-    );
-    await store.settleLeg({
-      accountId: 'p1', betId: 'b-lost', matchId: 'm-lost', status: 'lost', score: '0-1', now: WEEK_START + 2 * HOUR,
-    });
-    await store.claimTicket('p1', 'b-lost', WEEK_START + 2 * HOUR);
-    await store.setClaimScore('p1', 'b-lost', 0);
-    // A refund: every leg annulled, so it is neither XP nor play.
-    await store.syncLegs(
-      'p1',
-      [{ betId: 'b-void', matchId: 'm-void', league: 'por.1', market: 'home', kickoff: WEEK_START + 3 * HOUR, day: weekKeyOf(NOW), placedAt: WEEK_START }],
-      NOW,
-    );
-    await store.settleLeg({
-      accountId: 'p1', betId: 'b-void', matchId: 'm-void', status: 'void', score: null, now: WEEK_START + 3 * HOUR,
-    });
-    await store.claimTicket('p1', 'b-void', WEEK_START + 3 * HOUR);
-    await store.setClaimScore('p1', 'b-void', 0);
-
-    const res = await send(store, 'GET', '/admin/player/tickets?id=p1');
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body).toMatchObject({ weekKey: weekKeyOf(NOW), weeklyXp: 2, countedXp: 2, countedTickets: 2 });
-    expect(body.tickets.map((t) => [t.betId, t.status, t.counts, t.reason])).toEqual([
-      ['b-void', 'void', false, 'reembolso'],
-      ['b-lost', 'lost', true, 'conta pela perna decidida'],
-      ['b-paid', 'won', true, 'conta pelo XP'],
-    ]);
-
-    // The cap drops a paid ticket the total XP no longer covers, and every
-    // older one with it.
-    await store.createPlayer(player('p2'));
-    await store.addScore('p2', { xp: 2, wins: 1, settled: 1 });
-    await store.claimTicket('p2', 'b-keep', WEEK_START + HOUR);
-    await store.setClaimScore('p2', 'b-keep', 2);
-    await store.claimTicket('p2', 'b-new', WEEK_START + 2 * HOUR);
-    await store.setClaimScore('p2', 'b-new', 3);
-    const capped = await (await send(store, 'GET', '/admin/player/tickets?id=p2')).json();
-    expect(capped).toMatchObject({ countedXp: 0, countedTickets: 0 });
-    expect(capped.tickets.map((t) => t.reason)).toEqual(['acima do teto', 'acima do teto']);
-
-    expect((await send(store, 'GET', '/admin/player/tickets?id=nao-existe')).status).toBe(404);
   });
 
   // The floor keeps a counter nothing backs. This is where that value is seen.

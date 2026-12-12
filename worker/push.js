@@ -392,16 +392,14 @@ function isTestRow(row) {
 export async function queueForMorning(store, { closed = [], openVoids = [], test = false } = {}, now) {
   const at = Number(now) || Date.now();
   const prefix = test ? TEST_KIND : '';
-  for (const ticket of closed) {
+  const rows = [
+    ...closed.map((ticket) => ['settled', ticket]),
+    ...openVoids.map((ticket) => ['open-void', ticket]),
+  ];
+  for (const [kind, ticket] of rows) {
     if (!ticket?.accountId) continue;
     await store
-      .queuePush?.(ticket.accountId, `${prefix}settled`, JSON.stringify(ticket), at)
-      .catch(() => undefined);
-  }
-  for (const ticket of openVoids) {
-    if (!ticket?.accountId) continue;
-    await store
-      .queuePush?.(ticket.accountId, `${prefix}open-void`, JSON.stringify(ticket), at)
+      .queuePush?.(ticket.accountId, `${prefix}${kind}`, JSON.stringify(ticket), at)
       .catch(() => undefined);
   }
 }
@@ -526,6 +524,31 @@ export async function flushMorning(store, config, options = {}) {
 }
 
 /**
+ * One message per account, built from the last entry of that account. Shared by
+ * the league news, so a second entry for an account never sends twice.
+ */
+async function notifyOnePerAccount(store, items, build, config, options = {}) {
+  if (!config?.publicKey || !config?.privateJwk || !config?.subject) {
+    return { sent: 0, failed: 0, gone: 0 };
+  }
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return { sent: 0, failed: 0, gone: 0 };
+  const now = Number(options.now) || Date.now();
+  const byAccount = new Map();
+  for (const item of list) {
+    if (item?.accountId) byAccount.set(item.accountId, item);
+  }
+  const total = { sent: 0, failed: 0, gone: 0 };
+  for (const [accountId, item] of byAccount) {
+    const result = await deliver(store, accountId, build(item, now), config, options, now);
+    total.sent += result.sent;
+    total.failed += result.failed;
+    total.gone += result.gone;
+  }
+  return total;
+}
+
+/**
  * Tells every device of the players whose tickets just closed. One notification
  * per player per run, not one per ticket, so a busy night cannot spam a phone.
  */
@@ -625,23 +648,7 @@ export function messageForLeagueWarning(warning) {
  * Best effort: a phone that cannot be reached never costs the tick.
  */
 export async function notifyLeagueWarnings(store, warnings, config, options = {}) {
-  if (!config?.publicKey || !config?.privateJwk || !config?.subject) {
-    return { sent: 0, failed: 0, gone: 0 };
-  }
-  if (!Array.isArray(warnings) || warnings.length === 0) return { sent: 0, failed: 0, gone: 0 };
-  const now = Number(options.now) || Date.now();
-  const byAccount = new Map();
-  for (const w of warnings) {
-    if (w?.accountId) byAccount.set(w.accountId, w);
-  }
-  const total = { sent: 0, failed: 0, gone: 0 };
-  for (const [accountId, w] of byAccount) {
-    const result = await deliver(store, accountId, messageForLeagueWarning(w), config, options, now);
-    total.sent += result.sent;
-    total.failed += result.failed;
-    total.gone += result.gone;
-  }
-  return total;
+  return notifyOnePerAccount(store, warnings, messageForLeagueWarning, config, options);
 }
 
 /**
@@ -649,23 +656,7 @@ export async function notifyLeagueWarnings(store, warnings, config, options = {}
  * Best effort: a phone that cannot be reached never costs a finalization.
  */
 export async function notifyWeeklyRecap(store, recaps, config, options = {}) {
-  if (!config?.publicKey || !config?.privateJwk || !config?.subject) {
-    return { sent: 0, failed: 0, gone: 0 };
-  }
-  if (!Array.isArray(recaps) || recaps.length === 0) return { sent: 0, failed: 0, gone: 0 };
-  const now = Number(options.now) || Date.now();
-  const byAccount = new Map();
-  for (const recap of recaps) {
-    if (recap?.accountId) byAccount.set(recap.accountId, recap);
-  }
-  const total = { sent: 0, failed: 0, gone: 0 };
-  for (const [accountId, recap] of byAccount) {
-    const result = await deliver(store, accountId, messageForWeeklyRecap(recap, now), config, options, now);
-    total.sent += result.sent;
-    total.failed += result.failed;
-    total.gone += result.gone;
-  }
-  return total;
+  return notifyOnePerAccount(store, recaps, messageForWeeklyRecap, config, options);
 }
 
 /** The VAPID material from the environment, or null when it is not configured. */

@@ -1003,10 +1003,6 @@ const SWEEP_STUCK_MS = 5 * 60 * 1000;
 const CRON_STALE_MS = 15 * 60 * 1000;
 /** The repair runs at most once an hour; two hours without one is a fault. */
 const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
-/** A repair that changed something stays on the panel for a day. */
-const REPAIR_ALERT_MS = 24 * 60 * 60 * 1000;
-/** Names the panel alert carries; the audit keeps every account. */
-const REPAIR_ALERT_NAMES = 10;
 
 /**
  * The scheduler's last signal and the last sweep's outcome, shared by the admin
@@ -1028,22 +1024,13 @@ const REPAIR_ALERT_NAMES = 10;
  * marked as running after the scheduler window counts as a failed sweep too.
  */
 async function schedulerState(store, now = Date.now()) {
-  const [sweep, primaryPing, cronPing, repairedRaw, alertRaw] = await Promise.all([
+  const [sweep, primaryPing, cronPing, repairedRaw] = await Promise.all([
     store.lastSweep().catch(() => null),
     store.lastSchedulerPing ? store.lastSchedulerPing('primary').catch(() => null) : null,
     store.lastSchedulerPing ? store.lastSchedulerPing('cron').catch(() => null) : null,
     store.getLeagueState ? store.getLeagueState('leagueRepairAt').catch(() => null) : null,
-    store.getLeagueState ? store.getLeagueState('leagueRepairAlert').catch(() => null) : null,
   ]);
   const repairedAt = Number(repairedRaw) || null;
-  /** The last repair that changed a counter, while it is still worth seeing. */
-  let repairAlert = null;
-  try {
-    const alert = alertRaw ? JSON.parse(alertRaw) : null;
-    if (alert && now - Number(alert.at) <= REPAIR_ALERT_MS) repairAlert = alert;
-  } catch {
-    repairAlert = null;
-  }
   const trigger = sweep?.detail?.trigger;
   const schedulerAt = primaryPing ?? (trigger === 'scheduler' ? sweep.at : null);
   const cronAt = cronPing ?? (trigger === 'scheduler-cron' ? sweep.at : null);
@@ -1058,12 +1045,9 @@ async function schedulerState(store, now = Date.now()) {
     lastSweepAt: sweep?.at ?? null,
     lastSweepAgeMs: sweep ? Math.max(0, now - sweep.at) : null,
     lastSweepOk,
-    /** League counters the last sweep rebuilt on its own, when it ran the repair. */
-    lastSweepRepaired: typeof detail?.repaired === 'number' ? detail.repaired : null,
     lastRepairAt: repairedAt,
     lastRepairAgeMs: repairedAt == null ? null : Math.max(0, now - repairedAt),
     repairStale: repairedAt == null || now - repairedAt > REPAIR_STALE_MS,
-    repairAlert,
     lastSweepError: typeof detail?.error === 'string' ? detail.error : null,
     lastSweepRunning,
     lastSweepStuck,
@@ -1991,7 +1975,6 @@ export async function handleApi(request, store, options = {}) {
   }
   if (method === 'POST' && path === '/admin/repair-league') return adminRepairLeague(request, store, origin, options);
   if (method === 'GET' && path === '/admin/league-over') return adminOverWeek(request, store, origin, options);
-  if (method === 'GET' && path === '/admin/player/tickets') return adminWeekTickets(request, store, origin, options);
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
     const [health, scheduler, lastWeek, lastMonth] = await Promise.all([
@@ -4101,17 +4084,12 @@ export async function repairLeague(store, options = {}) {
     // Nothing this week the total backs, and nothing stored either: no work.
     const empty = week.xp <= 0 && week.tickets <= 0;
     if (empty && storedWeek <= 0 && storedMonth <= 0) continue;
-    let monthlyXp = storedMonth;
-    if (!empty) {
-      const month = await store.claimTotals(a.id, monthStart, cap);
-      // The month is weighted by the division the player is in now, as
-      // recordLeagueXp does when it adds a ticket.
-      const counted = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
-      monthlyXp = force ? counted : Math.max(storedMonth, counted);
-    } else if (force) {
-      // A week nothing backs is the mark of a reset: only force clears it.
-      monthlyXp = 0;
-    }
+    // The month is weighted by the division the player is in now, as
+    // recordLeagueXp does when it adds a ticket. A week nothing backs counts
+    // as zero and only `force` lets that clear a stored month.
+    const month = empty ? null : await store.claimTotals(a.id, monthStart, cap);
+    const countedMonth = month ? Math.round(month.xp * divisionWeight(a.division) * 100) / 100 : 0;
+    const monthlyXp = force ? countedMonth : Math.max(storedMonth, countedMonth);
     const weeklyXp = force ? week.xp : Math.max(storedWeek, week.xp);
     const weeklySettled = force ? week.tickets : Math.max(storedTickets, week.tickets);
     // A week already written as this reports is left alone, so a second call
@@ -4135,24 +4113,18 @@ export async function repairLeague(store, options = {}) {
       weeklySettled,
     });
   }
-  // A repair that changed something is never silent: the panel shows it for a
-  // day, and the audit trail keeps what each account held before and after.
+  // A repair that changed something is never silent: the audit trail keeps what
+  // each account held before and after.
   if (!dry && changes.length > 0) {
-    // The audit keeps every account, so "the before and after are in the audit"
-    // is always true. The alert on the panel only needs a few names.
     const accounts = changes.map((c) => ({
       nickname: c.nickname,
       before: c.before,
       after: { weeklyXp: c.weeklyXp, monthlyXp: c.monthlyXp, weeklySettled: c.weeklySettled },
     }));
     try {
-      await store.setLeagueState(
-        'leagueRepairAlert',
-        JSON.stringify({ at: now, force, repaired: changes.length, accounts: accounts.slice(0, REPAIR_ALERT_NAMES) }),
-      );
       await store.adminRecordAction?.(auditRow('repair-league', null, { force, repaired: changes.length, accounts }));
     } catch {
-      /* the counters are already written; the alert is best effort */
+      /* the counters are already written; the audit is best effort */
     }
   }
   return { dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk };
@@ -4186,72 +4158,6 @@ export async function overWeekXp(store, options = {}) {
   }
   accounts.sort((x, y) => y.extraXp - x.extraXp);
   return { weekKey: wk, accounts };
-}
-
-/**
- * Read-only: the tickets the server closed for one account this week, and which
- * of them the counters count. It mirrors `claimTotals`: newest first, a paid
- * ticket only while the total XP still covers it, and a ticket without XP counts
- * as play only when the referee decided a leg.
- */
-export async function weekTickets(store, accountId, options = {}) {
-  const now = Number(options.now) || Date.now();
-  const wk = weekKeyOf(now);
-  const weekStart = Date.parse(`${wk}T00:00:00Z`);
-  const a = await store.accountById(accountId);
-  if (!a) return null;
-  const cap = Number(a.xp) || 0;
-  const tickets = [];
-  let countedXp = 0;
-  let countedTickets = 0;
-  // One pass, newest first: the cap window grows as older paid tickets are
-  // seen, and only this week's tickets are shown.
-  let runAll = 0;
-  for (const claim of await store.claimsSince(a.id, 0)) {
-    if (claim.xp > 0) {
-      runAll += claim.xp;
-      const fits = Math.round(runAll * 100) / 100 <= cap;
-      if (claim.at < weekStart) continue;
-      const counts = fits;
-      if (counts) {
-        countedTickets += 1;
-        countedXp += claim.xp;
-      }
-      tickets.push({ betId: claim.betId, at: claim.at, status: 'won', xp: claim.xp, counts, reason: fits ? 'conta pelo XP' : 'acima do teto' });
-      continue;
-    }
-    // A ticket without XP: decided loss, refund, or unknown.
-    if (claim.at < weekStart) continue;
-    const legs = await store.legsOfBet(a.id, claim.betId);
-    // Legs are pruned after a week: without them a refund cannot be told from
-    // a loss, and the repair does not count the ticket either.
-    const status = legs.length === 0 ? 'unknown' : legs.every((leg) => leg.status === 'void') ? 'void' : 'lost';
-    const counts = status === 'lost';
-    if (counts) {
-      countedTickets += 1;
-    }
-    const reason = status === 'lost' ? 'conta pela perna decidida' : status === 'void' ? 'reembolso' : 'sem pernas na base';
-    tickets.push({ betId: claim.betId, at: claim.at, status, xp: claim.xp, counts, reason });
-  }
-  return {
-    id: a.id,
-    nickname: a.nickname ?? '',
-    weekKey: wk,
-    weeklyXp: Number(a.weeklyXp) || 0,
-    weeklySettled: Number(a.weeklySettled) || 0,
-    countedXp: Math.round(countedXp * 100) / 100,
-    countedTickets,
-    tickets,
-  };
-}
-
-async function adminWeekTickets(request, store, origin, options) {
-  if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-  const id = new URL(request.url).searchParams.get('id') ?? '';
-  if (!id) return respond(400, { error: 'Falta o id' }, origin);
-  const result = await weekTickets(store, id);
-  if (!result) return respond(404, { error: 'Jogador não encontrado' }, origin);
-  return respond(200, { ok: true, ...result }, origin);
 }
 
 async function adminOverWeek(request, store, origin, options) {

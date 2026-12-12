@@ -194,7 +194,9 @@ export function missionClaimed(id: string, today: string): boolean {
 export function claimMission(mission: Mission, today: string): boolean {
   const key = `${today}:${mission.id}`;
   if (state.claimed.includes(key)) return false;
-  commit({ ...state, claimed: [...state.claimed, key] });
+  // Only today is ever asked again: yesterday's keys would grow the list for life.
+  const kept = state.claimed.filter((other) => other.startsWith(`${today}:`));
+  commit({ ...state, claimed: [...kept, key] });
   credit(mission.reward);
   return true;
 }
@@ -210,10 +212,6 @@ export function unlockAchievements(ids: string[]): number {
   );
   credit(reward);
   return reward;
-}
-
-export function achievementEarned(progress: Progress, id: string): boolean {
-  return progress.achievements.includes(id);
 }
 
 export function resetProgress() {

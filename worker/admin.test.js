@@ -103,30 +103,16 @@ describe('admin read-only panel (memory store)', () => {
 
   it('reports the sweep age and warns when the scheduler has gone quiet', async () => {
     const now = Date.now();
-    await store.markSweep(now - 60_000, { ok: true, trigger: 'request', groups: 0, fetched: 0, failed: 0, repaired: 3 });
+    await store.markSweep(now - 60_000, { ok: true, trigger: 'request', groups: 0, fetched: 0, failed: 0 });
     await store.markSchedulerPing(now - 60_000);
     await store.setLeagueState('leagueRepairAt', String(now - 90_000));
 
     const fresh = await (await asAdmin(store, '/admin/health')).json();
     expect(fresh.lastSweepAt).toBe(now - 60_000);
     expect(fresh.lastSweepAgeMs).toBeGreaterThanOrEqual(60_000);
-    // The automatic repair is visible without opening the worker's JSON.
-    expect(fresh.lastSweepRepaired).toBe(3);
     expect(fresh.lastRepairAgeMs).toBeGreaterThanOrEqual(90_000);
     expect(fresh.repairStale).toBe(false);
-    expect(fresh.repairAlert).toBeNull();
 
-    // A repair that changed counters stays visible for a day, then fades.
-    const alert = { at: now - 60 * 60_000, force: false, repaired: 2, accounts: [{ nickname: 'ana' }] };
-    await store.setLeagueState('leagueRepairAlert', JSON.stringify(alert));
-    const warned = await (await asAdmin(store, '/admin/health')).json();
-    expect(warned.repairAlert).toMatchObject({ repaired: 2, force: false });
-    await store.setLeagueState(
-      'leagueRepairAlert',
-      JSON.stringify({ ...alert, at: now - 25 * 60 * 60_000 }),
-    );
-    const old = await (await asAdmin(store, '/admin/health')).json();
-    expect(old.repairAlert).toBeNull();
     expect(fresh.lastSchedulerAt).toBe(now - 60_000);
     expect(fresh.schedulerAgeMs).toBeGreaterThanOrEqual(60_000);
     expect(fresh.schedulerStale).toBe(false);

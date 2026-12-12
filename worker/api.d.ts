@@ -445,21 +445,6 @@ export function fetchFinalScores(
   /** Events the scoreboard shows under way, by event id. */
   live: Set<string>;
 }>;
-/** Read-only: the tickets of one account's week, and which ones the counters count. */
-export function weekTickets(
-  store: SyncStore,
-  accountId: string,
-  options?: { now?: number },
-): Promise<{
-  id: string;
-  nickname: string;
-  weekKey: string;
-  weeklyXp: number;
-  weeklySettled: number;
-  countedXp: number;
-  countedTickets: number;
-  tickets: { betId: string; at: number; status: 'won' | 'lost' | 'void' | 'unknown'; xp: number; counts: boolean; reason: string }[];
-} | null>;
 /** Read-only: the accounts whose stored week is above what its tickets justify. */
 export function overWeekXp(
   store: SyncStore,

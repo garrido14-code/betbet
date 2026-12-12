@@ -22,6 +22,12 @@ export function pushSupported(): boolean {
   );
 }
 
+/** This browser's own subscription, or null when it has none. */
+async function currentSubscription(): Promise<PushSubscription | null> {
+  const registration = await navigator.serviceWorker.getRegistration();
+  return (await registration?.pushManager.getSubscription()) ?? null;
+}
+
 function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   const normal = value.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normal + '='.repeat((4 - (normal.length % 4)) % 4);
@@ -35,9 +41,7 @@ function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
 export async function pushState(): Promise<PushState> {
   if (!pushSupported()) return 'unsupported';
   if (Notification.permission === 'denied') return 'blocked';
-  const registration = await navigator.serviceWorker.getRegistration();
-  const subscription = await registration?.pushManager.getSubscription();
-  if (!subscription) return 'off';
+  if (!(await currentSubscription())) return 'off';
   return Notification.permission === 'granted' ? 'on' : 'off';
 }
 
@@ -58,9 +62,7 @@ export async function reconcilePush(): Promise<PushState> {
   if (state !== 'on' || reconciled || !account()) return state;
   reconciled = true;
   try {
-    const registration = await navigator.serviceWorker.getRegistration();
-    const subscription = await registration?.pushManager.getSubscription();
-    const json = subscription?.toJSON();
+    const json = (await currentSubscription())?.toJSON();
     const p256dh = json?.keys?.p256dh;
     const auth = json?.keys?.auth;
     if (!json?.endpoint || !p256dh || !auth) return state;
@@ -102,8 +104,7 @@ export async function enablePush(): Promise<PushState> {
 /** Forgets this device on the server first, then in the browser. */
 export async function disablePush(): Promise<PushState> {
   if (!pushSupported()) return 'unsupported';
-  const registration = await navigator.serviceWorker.getRegistration();
-  const subscription = await registration?.pushManager.getSubscription();
+  const subscription = await currentSubscription();
   if (subscription) {
     await pushUnsubscribe(subscription.endpoint).catch(() => undefined);
     await subscription.unsubscribe().catch(() => undefined);
