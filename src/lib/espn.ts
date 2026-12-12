@@ -303,8 +303,20 @@ const HELD_BACK_MS = 5 * 60 * 1000;
 /** Whether the feed's last answers came from the cache because of the guard. */
 export const feedStale = () => heldBackAt > 0 && Date.now() - heldBackAt < HELD_BACK_MS;
 
-function noteHeldBack(reply: FeedReply) {
-  if (reply.throttled === true) heldBackAt = Date.now();
+/**
+ * Whether the last hand refresh was answered from the cache by the guard.
+ *
+ * The screen has to say it: the board that comes back is the one already on
+ * display, so silence looks like a broken button. Reset by the next hand
+ * refresh, so it speaks about that request and not about an old one.
+ */
+let forcedHeldBack = false;
+export const forcedWasHeldBack = () => forcedHeldBack;
+
+function noteHeldBack(reply: FeedReply, forced = false) {
+  if (reply.throttled !== true) return;
+  heldBackAt = Date.now();
+  if (forced) forcedHeldBack = true;
 }
 
 async function getFeed(params: Record<string, string>, signal?: AbortSignal): Promise<FeedReply> {
@@ -547,13 +559,20 @@ export async function fetchLive(
   // wait behind the ESPN round trip, nor fail the whole poll when one is down.
   // A hand refresh is passed on to both: they keep the same thirty-second copy
   // as the ESPN board, and the button must not leave them behind.
+  if (force) forcedHeldBack = false;
   const externalForce: Record<string, string> = force ? { force: '1' } : {};
   const external = Promise.all([
     getPortugalFeed({ day: 'live', ...externalForce }, signal)
-      .then(parseFeed)
+      .then((reply) => {
+        noteHeldBack(reply, force);
+        return parseFeed(reply);
+      })
       .catch(() => [] as Match[]),
     getCupsFeed({ day: 'live', ...externalForce }, signal)
-      .then(parseFeed)
+      .then((reply) => {
+        noteHeldBack(reply, force);
+        return parseFeed(reply);
+      })
       .catch(() => [] as Match[]),
   ]).then(([portuguese, cups]) => [...portuguese, ...cups]);
   if (list.length === 0) return external;
@@ -569,7 +588,7 @@ export async function fetchLive(
       },
       signal,
     );
-    noteHeldBack(reply);
+    noteHeldBack(reply, force);
     if (typeof reply.at === 'number' && reply.at > liveAt) liveAt = reply.at;
     return [...parseFeed(reply), ...(await external)];
   } catch {

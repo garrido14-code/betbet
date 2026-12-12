@@ -2302,6 +2302,18 @@ textarea.backup-box::placeholder {
   cursor: pointer;
 }
 
+/* A hand refresh the guard answered from the cache: the odds were not confirmed. */
+.held-back {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 138, 112, 0.45);
+  background: rgba(255, 138, 112, 0.12);
+  font-size: 12px;
+  line-height: 1.45;
+  color: #ffc0b0;
+}
+
 .rescue {
   display: flex;
   align-items: center;

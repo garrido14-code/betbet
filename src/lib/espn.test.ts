@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Match } from './types';
-import { DIRECT_LIMIT, LEAGUES, bettingOpen, buildMarkets, feedStale, fetchDay, fetchLeagueDay, unplayedLabel } from './espn';
+import {
+  DIRECT_LIMIT,
+  LEAGUES,
+  bettingOpen,
+  buildMarkets,
+  feedStale,
+  fetchDay,
+  fetchLeagueDay,
+  fetchLive,
+  forcedWasHeldBack,
+  unplayedLabel,
+} from './espn';
 import { observeServerNow, resetClock } from './clock';
 
 /**
@@ -168,6 +179,26 @@ describe('the worker holding the feed back', () => {
 
     // The app can now say the odds are old instead of showing them as fresh.
     expect(feedStale()).toBe(true);
+  });
+
+  it('tells a hand refresh that the board came back from the cache', async () => {
+    const serve = (feed: ReturnType<typeof endpoint>) =>
+      vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('/api/portugal')) return portugal();
+        if (url.startsWith('/api/cups')) return cups();
+        return feed.impl(input);
+      });
+
+    serve(endpoint(20));
+    await fetchLive(undefined, undefined, true);
+    expect(forcedWasHeldBack()).toBe(false);
+
+    serve(endpoint(20, { throttled: true }));
+    await fetchLive(undefined, undefined, true);
+    // The screen can say the odds were not confirmed now, instead of silence
+    // that makes the button look broken.
+    expect(forcedWasHeldBack()).toBe(true);
   });
 });
 

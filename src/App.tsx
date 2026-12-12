@@ -13,12 +13,12 @@ import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, bettingOpen, buildMarkets, feedStale, marketLabel } from './lib/espn';
+import { LEAGUES, bettingOpen, buildMarkets, feedStale, forcedWasHeldBack, marketLabel } from './lib/espn';
 import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
 import { clearMarks, scoreKey, scoredSince } from './lib/live';
 import type { GoalMark } from './lib/live';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
-import { STALE_WARNING, feedState } from './lib/freshness';
+import { HELD_BACK_WARNING, STALE_WARNING, feedState } from './lib/freshness';
 import {
   loadWindow,
   merge,
@@ -166,6 +166,8 @@ export default function App() {
   /** The odds on screen come from a feed the server has not confirmed. */
   const oddsUnconfirmed = feedState(resultsAt, heartbeatFailed, clock) === 'unconfirmed' || feedStale();
   const [pull, setPull] = useState(0);
+  /** The last refresh was answered from the cache: the odds were not confirmed. */
+  const [heldBack, setHeldBack] = useState(false);
   /** The ticket a result notification points at, until it is on screen. */
   const [focusBet] = useState<string | null>(() => betIdFrom(window.location.search));
   const toastTimer = useRef<number | undefined>(undefined);
@@ -437,8 +439,16 @@ export default function App() {
       setUpdatedAt(Date.now());
       setOffline(false);
       noteOddsRefresh(todayLocal());
-      buzz(10);
-      notify('Odds atualizadas');
+      // The guard closed the day: the board that came back is the one already on
+      // screen, so say it instead of announcing fresh odds nobody got.
+      const cached = tab === 'vivo' && forcedWasHeldBack();
+      setHeldBack(cached);
+      if (cached) {
+        notify(HELD_BACK_WARNING, 'err');
+      } else {
+        buzz(10);
+        notify('Odds atualizadas');
+      }
     } catch {
       setOffline(true);
       notify('Sem ligação à ESPN', 'err');
@@ -535,6 +545,9 @@ export default function App() {
         store(list);
         setUpdatedAt(Date.now());
         setOffline(false);
+        // The warning is about a held-back refresh; the guard opens again on its
+        // own, so the notice goes away with it.
+        if (!feedStale()) setHeldBack(false);
       } catch {
         if (alive) setOffline(true);
       }
@@ -1203,6 +1216,12 @@ export default function App() {
           {pull > 45 ? 'Larga para atualizar' : pull > 4 ? 'Puxa para atualizar' : ''}
           {refreshing && pull <= 4 ? 'A atualizar…' : ''}
         </div>
+
+        {heldBack && (
+          <div className="held-back" role="status">
+            {HELD_BACK_WARNING}
+          </div>
+        )}
 
         {wallet.balance <= 0 && (
           <div className="rescue">

@@ -22,6 +22,16 @@ export const STALE_WARNING = 'Odds sem confirmação — podem estar velhas.';
 /** Minutes in the freshness window, for wording that quotes it. */
 const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
 
+/**
+ * Said right after a hand refresh the server answered from its cache.
+ *
+ * The guard closes the day when its write allowance is spent, and the board
+ * that comes back is the one already on screen. Without a word the button looks
+ * broken.
+ */
+export const HELD_BACK_WARNING =
+  'Odds não confirmadas agora: o servidor está no limite de escritas e devolveu a placa que já tinha. Tenta daqui a pouco.';
+
 /** Marker on odds that come from a feed whose last confirmation is old. */
 export const UNCONFIRMED_ODDS_TAG = 'Odds por confirmar';
 
