@@ -545,11 +545,14 @@ export async function fetchLive(
   );
   // Every feed is asked together: the external boards are small and must not
   // wait behind the ESPN round trip, nor fail the whole poll when one is down.
+  // A hand refresh is passed on to both: they keep the same thirty-second copy
+  // as the ESPN board, and the button must not leave them behind.
+  const externalForce: Record<string, string> = force ? { force: '1' } : {};
   const external = Promise.all([
-    getPortugalFeed({ day: 'live' }, signal)
+    getPortugalFeed({ day: 'live', ...externalForce }, signal)
       .then(parseFeed)
       .catch(() => [] as Match[]),
-    getCupsFeed({ day: 'live' }, signal)
+    getCupsFeed({ day: 'live', ...externalForce }, signal)
       .then(parseFeed)
       .catch(() => [] as Match[]),
   ]).then(([portuguese, cups]) => [...portuguese, ...cups]);

@@ -17,7 +17,7 @@
  */
 
 import { adminHeaderAuthorised } from './api.js';
-import { feedDayKey } from './feed.js';
+import { feedDayKey, spentNow, writeGuard } from './feed.js';
 import {
   ODDS_LEAGUES,
   TOTAL_LINE,
@@ -1082,7 +1082,16 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
   const fetchImpl = deps.fetchImpl ?? fetch;
   const store = deps.store;
-  const ttl = day === 'live' ? LIVE_TTL_MS : DAY_TTL_MS;
+  // A hand refresh on the live screen asks for both boards now, past the copy
+  // the poll shares, the same as the ESPN feed. The write guard still decides:
+  // with the day closed, what is stored answers and the reply says it is old.
+  const force = day === 'live' && url.searchParams.get('force') === '1';
+  let throttled = false;
+  if (force && typeof store?.spend === 'function') {
+    const spend = await store.spend(feedDayKey(now)).catch(() => null);
+    throttled = Boolean(spend) && writeGuard(spentNow(spend)) === 'throttle';
+  }
+  const ttl = day === 'live' ? (force ? 0 : LIVE_TTL_MS) : DAY_TTL_MS;
 
   let stored = { at: 0, leagues: {} };
   if (store) {
@@ -1091,6 +1100,22 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
     } catch {
       stored = { at: 0, leagues: {} };
     }
+  }
+
+  if (throttled) {
+    const leagues = {};
+    const missing = [];
+    let at = 0;
+    for (const league of PORTUGAL_LEAGUES) {
+      const entry = stored.leagues?.[league.slug];
+      if (entry) {
+        leagues[league.slug] = entry.events;
+        at = Math.max(at, entry.at);
+      } else {
+        missing.push(league.slug);
+      }
+    }
+    return reply({ day, at: at || now, leagues, unchanged: [], missing, stale: true, throttled: true });
   }
 
   const leagues = {};

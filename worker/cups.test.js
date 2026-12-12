@@ -269,4 +269,28 @@ describe('handleCupsFeed', () => {
     await ask(T0 + 31_000);
     expect(feed.calls.length).toBe(calls + 1);
   });
+
+  it('asks the board again when the button is pressed, unless the guard closed the day', async () => {
+    const store = memoryStore();
+    const feed = board();
+    const ask = (now, force) =>
+      handleCupsFeed(
+        new Request(`https://betbet.example/api/cups?day=live${force ? '&force=1' : ''}`),
+        {},
+        { store, fetchImpl: feed.impl, now },
+      );
+
+    await ask(T0);
+    const calls = feed.calls.length;
+    // Five seconds in, a poll would still get the copy. The button does not.
+    await ask(T0 + 5000, true);
+    expect(feed.calls.length).toBe(calls + 1);
+
+    // The day is past its hard step: the guard answers with what is stored.
+    store.spend = async () => ({ dayTotal: 9000, liveTotal: 0, liveBase: 0 });
+    const response = await ask(T0 + 10_000, true);
+
+    expect(feed.calls.length).toBe(calls + 1);
+    expect(await response.json()).toMatchObject({ stale: true, throttled: true });
+  });
 });
