@@ -305,6 +305,14 @@ export interface SyncStore {
       indexedAt: number;
     }[]
   >;
+  /** Open tickets whose first match starts inside [from, to], one row per ticket. */
+  dueKickoffs(
+    from: number,
+    to: number,
+    limit: number,
+  ): Promise<{ accountId: string; betId: string; kickoff: number }[]>;
+  /** Marks every leg of the ticket as warned; false when another call got there first. */
+  markKickoffWarned(accountId: string, betId: string, now: number): Promise<boolean>;
   pendingLegsFor(
     league: string,
     day: string,

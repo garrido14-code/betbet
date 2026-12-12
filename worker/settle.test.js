@@ -1381,3 +1381,50 @@ describe('open multiple re-priced by an annulled leg', () => {
     expect(await openVoidNotice(store, { accountId: account.accountId, betId: 'b-multi' })).toBeNull();
   });
 });
+
+describe('kick-off warning', () => {
+  let store;
+  let account;
+  const PUSH = { publicKey: 'k', subject: 'https://betbet.example', privateJwk: { d: '1', x: '2', y: '3' } };
+
+  beforeEach(async () => {
+    store = memoryStore();
+    account = await openAccount(store);
+  });
+
+  it('warns once, twenty minutes before an open ticket starts', async () => {
+    const soon = new Date(NOW + 10 * 60 * 1000).toISOString();
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([pendingBet([leg({ kickoff: soon })])]), baseRevision: 1 },
+      token: account.token,
+    });
+    store.pushSubsFor = vi.fn(async () => []);
+
+    const first = await sweep(store, { now: NOW, quiet: false, push: PUSH, fetch: fakeEspn({ events: [] }) });
+    expect(first.settled).toBe(0);
+    expect(store.pushSubsFor).toHaveBeenCalledWith(account.accountId);
+    // The row went through the queue and was cleared by the same run.
+    expect(await store.queuedPushes(10)).toEqual([]);
+
+    // Five minutes later the same ticket is not told again.
+    store.pushSubsFor.mockClear();
+    await sweep(store, { now: NOW + 5 * 60 * 1000, quiet: false, push: PUSH, fetch: fakeEspn({ events: [] }) });
+    expect(store.pushSubsFor).not.toHaveBeenCalled();
+  });
+
+  it('says nothing at night, and nothing for a match still far away', async () => {
+    const tomorrow = new Date(NOW + 24 * 60 * 60 * 1000).toISOString();
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([pendingBet([leg({ kickoff: tomorrow })])]), baseRevision: 1 },
+      token: account.token,
+    });
+    store.pushSubsFor = vi.fn(async () => []);
+
+    await sweep(store, { now: NOW, quiet: false, push: PUSH, fetch: fakeEspn({ events: [] }) });
+    expect(store.pushSubsFor).not.toHaveBeenCalled();
+
+    const night = Date.parse('2026-12-09T23:45:00Z');
+    await sweep(store, { now: night, quiet: true, push: PUSH, fetch: fakeEspn({ events: [] }) });
+    expect(store.pushSubsFor).not.toHaveBeenCalled();
+  });
+});

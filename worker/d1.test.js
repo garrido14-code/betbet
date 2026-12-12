@@ -678,6 +678,28 @@ describe('D1 attempts cleanup', () => {
   });
 });
 
+describe('D1 kick-off warnings', () => {
+  it('finds each ticket once inside the window, and marks every leg', async () => {
+    const soon = NOW + 10 * 60 * 1000;
+    const later = NOW + 40 * 60 * 1000;
+    // One ticket with two matches: the earliest one is the moment it matters.
+    await store.syncLegs(
+      ACCOUNT,
+      [indexed('b-soon', 'm1', soon), indexed('b-soon', 'm2', soon + 5 * 60 * 1000)],
+      NOW,
+    );
+    await store.syncLegs('acc-2', [indexed('b-later', 'm3', later)], NOW);
+
+    expect(await store.dueKickoffs(NOW, NOW + 20 * 60 * 1000, 10)).toEqual([
+      { accountId: ACCOUNT, betId: 'b-soon', kickoff: soon },
+    ]);
+
+    expect(await store.markKickoffWarned(ACCOUNT, 'b-soon', NOW)).toBe(true);
+    expect(await store.markKickoffWarned(ACCOUNT, 'b-soon', NOW + 1)).toBe(false);
+    expect(await store.dueKickoffs(NOW, NOW + 20 * 60 * 1000, 10)).toEqual([]);
+  });
+});
+
 describe('D1 matchInterest', () => {
   it('counts people only on games that have not kicked off', async () => {
     const soon = NOW + HOUR;

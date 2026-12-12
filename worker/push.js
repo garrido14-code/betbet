@@ -248,6 +248,116 @@ export function messageForOpenVoid(tickets, now) {
   };
 }
 
+/**
+ * A ticket whose first match is about to start: how many minutes are left, and
+ * the ticket to open. One ticket names it; several name the first one.
+ */
+export function messageForKickoff(tickets, now) {
+  const list = (Array.isArray(tickets) ? tickets : []).filter((ticket) => ticket && ticket.betId);
+  if (list.length === 0) return null;
+  const minutes = (kickoff) => Math.max(1, Math.round((Number(kickoff) - Number(now)) / 60000));
+  if (list.length === 1) {
+    return {
+      title: 'O teu bilhete vai começar',
+      body: `Faltam ${minutes(list[0].kickoff)} min para o apito inicial. Toca para ver o bilhete.`,
+      url: `/?bet=${encodeURIComponent(String(list[0].betId))}`,
+      tag: `betbet-bet-${list[0].betId}`,
+    };
+  }
+  const first = list.reduce((soonest, ticket) => Math.min(soonest, Number(ticket.kickoff) || soonest), Infinity);
+  return {
+    title: `${list.length} bilhetes vão começar`,
+    body: `O primeiro arranca em ${minutes(first)} min. Toca para ver os bilhetes.`,
+    url: '/',
+    tag: `betbet-kickoff-${Math.floor(Number(now) / 60000)}`,
+  };
+}
+
+/** How long before the whistle an open ticket is announced. */
+export const KICKOFF_SOON_MS = 20 * 60 * 1000;
+/** Rows one run may queue, so a busy minute cannot flood the queue. */
+const KICKOFF_LIMIT = 50;
+
+/**
+ * Warns a player that a ticket is about to start. The ticket is marked before its
+ * row is queued, so a later sweep never repeats the same one. The row goes
+ * through the queue and is delivered and cleared in the same run; it is never
+ * kept for the morning, because a warning read after the whistle is worse than
+ * none. The quiet window is respected by not warning at all.
+ */
+export async function notifyKickoffs(store, config, options = {}) {
+  const silent = { sent: 0, failed: 0, gone: 0 };
+  if (!config?.publicKey || !config?.privateJwk || !config?.subject) return silent;
+  const now = Number(options.now) || Date.now();
+  // `quiet` is the same decision the clock makes; a run may name the side of the
+  // window it acts on, as the sweep does.
+  const quiet = typeof options.quiet === 'boolean' ? options.quiet : quietHours(now);
+  if (quiet) return silent;
+  if (typeof store.dueKickoffs !== 'function') return silent;
+
+  let due = [];
+  try {
+    due = (await store.dueKickoffs(now, now + KICKOFF_SOON_MS, KICKOFF_LIMIT)) ?? [];
+  } catch {
+    return silent;
+  }
+
+  let queued = 0;
+  for (const row of due) {
+    if (!row?.accountId || !row?.betId) continue;
+    let fresh = false;
+    try {
+      fresh = await store.markKickoffWarned(row.accountId, row.betId, now);
+    } catch {
+      fresh = false;
+    }
+    if (!fresh) continue;
+    try {
+      await store.queuePush(row.accountId, 'kickoff', JSON.stringify(row), now);
+      queued += 1;
+    } catch {
+      /* nothing to deliver */
+    }
+  }
+  if (queued === 0) return silent;
+
+  let rows = [];
+  try {
+    rows = ((await store.queuedPushes(300)) ?? []).filter((row) => row.kind === 'kickoff');
+  } catch {
+    return silent;
+  }
+  const perAccount = new Map();
+  for (const row of rows) {
+    let data;
+    try {
+      data = JSON.parse(row.data);
+    } catch {
+      continue;
+    }
+    if (!data?.betId) continue;
+    const list = perAccount.get(row.accountId) ?? [];
+    list.push(data);
+    perAccount.set(row.accountId, list);
+  }
+
+  const total = { sent: 0, failed: 0, gone: 0 };
+  for (const [accountId, list] of perAccount) {
+    const message = messageForKickoff(list, now);
+    if (!message) continue;
+    const result = await deliver(store, accountId, message, config, options, now);
+    total.sent += result.sent;
+    total.failed += result.failed;
+    total.gone += result.gone;
+  }
+  try {
+    await store.clearQueuedPushes?.(rows.map((row) => row.id));
+  } catch {
+    /* the next run drops them before they could be read as a night of results */
+  }
+  return total;
+}
+
 /** Sends one message to every device of one player; forgets the dead endpoints. */
 async function deliver(store, accountId, message, config, options, now) {
   let subs;
@@ -425,6 +535,17 @@ export async function flushMorning(store, config, options = {}) {
   // The rehearsal route flushes one player at a time: anything the other players
   // kept for their own morning stays in the queue.
   if (options.accountId) rows = rows.filter((row) => row.accountId === options.accountId);
+  // A kick-off warning is delivered by the sweep that made it, so one found here
+  // is stale: the match has started. It is dropped, never counted as a night.
+  const stale = rows.filter((row) => row.kind === 'kickoff');
+  if (stale.length > 0) {
+    rows = rows.filter((row) => row.kind !== 'kickoff');
+    try {
+      await store.clearQueuedPushes?.(stale.map((row) => row.id));
+    } catch {
+      /* dropped again before the next morning */
+    }
+  }
   if (rows.length === 0) return started;
 
   // A sample is never told in a real morning: the rows a rehearsal left unsent

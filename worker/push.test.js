@@ -4,9 +4,12 @@ import {
   b64u,
   encryptPayload,
   flushMorning,
+  KICKOFF_SOON_MS,
   messageFor,
+  messageForKickoff,
   messageForWeeklyRecap,
   messageForLeagueWarning,
+  notifyKickoffs,
   notifyLeagueWarnings,
   messageForMorning,
   messageForOpenVoid,
@@ -855,5 +858,105 @@ describe('notifyLeagueWarnings', () => {
     const store = memoryStore();
     const r = await notifyLeagueWarnings(store, [], { publicKey: 'k', privateJwk: {}, subject: 's' });
     expect(r).toEqual({ sent: 0, failed: 0, gone: 0 });
+  });
+});
+
+describe('notifyKickoffs', () => {
+  const CONFIG = { publicKey: 'k', subject: 'https://betbet.example', privateJwk: { d: '1', x: '2', y: '3' } };
+  // Midday in Lisbon: outside the quiet window.
+  const NOON = Date.parse('2026-12-09T12:00:00Z');
+
+  /** A store with one ticket per row of `due`, and no device to send to. */
+  function kickoffStore(due) {
+    const queue = new Map();
+    let seq = 0;
+    const store = {
+      calls: [],
+      pushed: 0,
+      queue,
+      async dueKickoffs(from, to, limit) {
+        store.calls.push({ from, to, limit });
+        return due.filter((row) => row.kickoff >= from && row.kickoff <= to);
+      },
+      async markKickoffWarned(accountId, betId) {
+        const row = due.find((item) => item.accountId === accountId && item.betId === betId);
+        if (!row || row.warned) return false;
+        row.warned = true;
+        return true;
+      },
+      async queuePush(accountId, kind, data, at) {
+        seq += 1;
+        store.pushed += 1;
+        queue.set(seq, { id: seq, accountId, kind, data, at, attempts: 0 });
+      },
+      async queuedPushes() {
+        return [...queue.values()];
+      },
+      async clearQueuedPushes(ids) {
+        for (const id of ids) queue.delete(id);
+      },
+      async pushSubsFor() {
+        return [];
+      },
+    };
+    return store;
+  }
+
+  it('asks for the next twenty minutes and warns each ticket once', async () => {
+    const store = kickoffStore([{ accountId: 'a', betId: 'b1', kickoff: NOON + 10 * 60_000 }]);
+
+    await notifyKickoffs(store, CONFIG, { now: NOON });
+    expect(store.calls[0]).toMatchObject({ from: NOON, to: NOON + KICKOFF_SOON_MS });
+    expect(store.pushed).toBe(1);
+    // Delivered and cleared in the same run: nothing is kept for the morning.
+    expect(store.queue.size).toBe(0);
+
+    // The next sweep five minutes later has nothing left to tell.
+    await notifyKickoffs(store, CONFIG, { now: NOON + 5 * 60_000 });
+    expect(store.pushed).toBe(1);
+  });
+
+  it('stays silent inside the quiet window', async () => {
+    const night = Date.parse('2026-12-09T23:45:00Z');
+    const store = kickoffStore([{ accountId: 'a', betId: 'b1', kickoff: night + 10 * 60_000 }]);
+
+    await notifyKickoffs(store, CONFIG, { now: night });
+    expect(store.calls).toEqual([]);
+    expect(store.pushed).toBe(0);
+  });
+
+  it('names the minutes and the ticket to open', () => {
+    expect(messageForKickoff([{ betId: 'b1', kickoff: NOON + 18 * 60_000 }], NOON)).toMatchObject({
+      title: 'O teu bilhete vai começar',
+      body: 'Faltam 18 min para o apito inicial. Toca para ver o bilhete.',
+      url: '/?bet=b1',
+      tag: 'betbet-bet-b1',
+    });
+    const many = messageForKickoff(
+      [
+        { betId: 'b1', kickoff: NOON + 5 * 60_000 },
+        { betId: 'b2', kickoff: NOON + 15 * 60_000 },
+      ],
+      NOON,
+    );
+    expect(many.title).toBe('2 bilhetes vão começar');
+    expect(many.body).toContain('5 min');
+  });
+
+  it('drops a stale warning instead of counting it as a night', async () => {
+    const queue = new Map([[1, { id: 1, accountId: 'a', kind: 'kickoff', data: '{}', at: NOON, attempts: 0 }]]);
+    const store = {
+      async queuedPushes() {
+        return [...queue.values()];
+      },
+      async clearQueuedPushes(ids) {
+        for (const id of ids) queue.delete(id);
+      },
+      pushSubsFor: async () => [],
+    };
+
+    const result = await flushMorning(store, CONFIG, { now: NOON });
+    expect(result).toMatchObject({ sent: 0, failed: 0, accounts: 0 });
+    expect(queue.size).toBe(0);
   });
 });

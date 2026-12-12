@@ -13,6 +13,7 @@ import { PORTUGAL_LEAGUES, fetchPortugalScores } from './portugal.js';
 import {
   TEST_KIND,
   flushMorning,
+  notifyKickoffs,
   notifyLeagueWarnings,
   notifyOpenVoids,
   notifySettled,
@@ -2575,6 +2576,29 @@ export function memoryStore() {
         .slice(0, limit)
         .map(({ league, day }) => ({ league, day }));
     },
+    async dueKickoffs(from, to, limit) {
+      const due = new Map();
+      for (const leg of legs.values()) {
+        if (leg.status !== 'pending' || leg.kickoff < from || leg.kickoff > to || leg.kickoffWarnedAt) continue;
+        const key = betKey(leg.accountId, leg.betId);
+        const row = due.get(key);
+        if (!row || leg.kickoff < row.kickoff) {
+          due.set(key, { accountId: leg.accountId, betId: leg.betId, kickoff: leg.kickoff });
+        }
+      }
+      return [...due.values()]
+        .sort((a, b) => a.kickoff - b.kickoff)
+        .slice(0, Math.max(1, Number(limit) || 50));
+    },
+    async markKickoffWarned(accountId, betId, now) {
+      let marked = false;
+      for (const [key, leg] of legs) {
+        if (leg.accountId !== accountId || leg.betId !== betId || leg.kickoffWarnedAt) continue;
+        legs.set(key, { ...leg, kickoffWarnedAt: now });
+        marked = true;
+      }
+      return marked;
+    },
     async pendingLegsFor(league, day, cutoff, limit) {
       return [...legs.values()]
         .filter((leg) => leg.status === 'pending' && leg.league === league && leg.day === day && leg.kickoff <= cutoff)
@@ -2789,8 +2813,9 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS league_state (key TEXT PRIMARY KEY, value TEXT)',
   'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, reason TEXT, PRIMARY KEY (account_id, bet_id, match_id))',
+  'CREATE TABLE IF NOT EXISTS bet_legs (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, match_id TEXT NOT NULL, league TEXT NOT NULL, day TEXT NOT NULL, market TEXT NOT NULL, kickoff INTEGER NOT NULL, indexed_at INTEGER NOT NULL DEFAULT 0, placed_at INTEGER NOT NULL DEFAULT 0, real_kickoff INTEGER, status TEXT NOT NULL DEFAULT \'pending\', score TEXT, settled_at INTEGER, reason TEXT, kickoff_warned_at INTEGER, PRIMARY KEY (account_id, bet_id, match_id))',
   'CREATE INDEX IF NOT EXISTS bet_legs_due ON bet_legs (status, league, day, kickoff)',
+  'CREATE INDEX IF NOT EXISTS bet_legs_kickoff ON bet_legs (status, kickoff)',
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
   'CREATE INDEX IF NOT EXISTS bet_legs_match ON bet_legs (match_id, status)',
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp REAL NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
@@ -2833,6 +2858,7 @@ const LEG_COLUMNS = [
   'placed_at INTEGER NOT NULL DEFAULT 0',
   'real_kickoff INTEGER',
   'reason TEXT',
+  'kickoff_warned_at INTEGER',
 ];
 
 const SCORE_COLUMNS = ['xp REAL NOT NULL DEFAULT 0'];
@@ -3576,6 +3602,34 @@ export function d1Store(db) {
         .bind(cutoff, limit)
         .all();
       return (rows?.results ?? []).map((row) => ({ league: row.league, day: row.day }));
+    },
+    async dueKickoffs(from, to, limit) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          `SELECT account_id AS accountId, bet_id AS betId, MIN(kickoff) AS kickoff
+           FROM bet_legs
+           WHERE status = 'pending' AND kickoff >= ? AND kickoff <= ? AND kickoff_warned_at IS NULL
+           GROUP BY account_id, bet_id
+           ORDER BY kickoff ASC LIMIT ?`,
+        )
+        .bind(from, to, Math.max(1, Number(limit) || 50))
+        .all();
+      return (rows?.results ?? []).map((row) => ({
+        accountId: row.accountId,
+        betId: row.betId,
+        kickoff: Number(row.kickoff) || 0,
+      }));
+    },
+    async markKickoffWarned(accountId, betId, now) {
+      await ensure();
+      const result = await db
+        .prepare(
+          'UPDATE bet_legs SET kickoff_warned_at = ? WHERE account_id = ? AND bet_id = ? AND kickoff_warned_at IS NULL',
+        )
+        .bind(now, accountId, betId)
+        .run();
+      return (result?.meta?.changes ?? 0) > 0;
     },
     async pendingLegsFor(league, day, cutoff, limit) {
       await ensure();
@@ -4429,6 +4483,9 @@ export async function sweep(store, options = {}) {
         if (closed.length > 0) {
           await notifySettled(store, closed, options.push, { fetch: fetchImpl, now });
         }
+        // A ticket about to start is its own news, and the only one that asks
+        // the player to look before the match does.
+        await notifyKickoffs(store, options.push, { fetch: fetchImpl, now, quiet: false });
         // A still-open multiple is told separately, and only after the ones that
         // closed: a ticket cannot be both open and settled in the same run.
         if (openVoids.size > 0) {
