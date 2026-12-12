@@ -416,14 +416,19 @@ export default function App() {
     try {
       const base = todayLocal();
       const wanted = [...new Set([base, day])];
-      // The live board has a thirty-second copy on the server. A hand refresh
-      // asks past it, or the button brings back the same board and looks broken.
+      // The live board has a thirty-second copy on the server. Only the live
+      // screen asks past it: there the score is the whole point, and the same
+      // copy coming back makes the button look broken. Every other screen shows
+      // the day, so forcing twenty live boards there would spend the writes we
+      // just saved for a board nobody is looking at.
       const liveSlugs = [...todayLeagues.current];
       const [loaded, forced] = await Promise.all([
         loadWindow(wanted),
-        refreshToday(undefined, liveSlugs.length > 0 ? liveSlugs : undefined, true).catch(
-          () => [] as Match[],
-        ),
+        tab === 'vivo'
+          ? refreshToday(undefined, liveSlugs.length > 0 ? liveSlugs : undefined, true).catch(
+              () => [] as Match[],
+            )
+          : Promise.resolve([] as Match[]),
       ]);
       const { matches: list, whole, answered } = loaded;
       for (const done of answered) loadedDays.current.add(done);
@@ -441,7 +446,7 @@ export default function App() {
       setRefreshing(false);
       announce(settled);
     }
-  }, [announce, day, notify, store]);
+  }, [announce, day, notify, store, tab]);
 
   // ----------------------------------------------- server settlement (referee)
   useEffect(() => {
