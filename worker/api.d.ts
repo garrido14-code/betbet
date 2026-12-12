@@ -258,6 +258,8 @@ export interface SyncStore {
   /** Writes the marker and the audit entry in one atomic operation. */
   setLeagueStateWithAudit(key: string, value: string, audit: AdminAction): Promise<void>;
   allAccounts(): Promise<SyncAccount[]>;
+  /** The players of one division, with the profile fields the weekly rule reads. */
+  divisionAccounts(division: number): Promise<SyncAccount[]>;
   /** The legs this push actually added: a row already there keeps its first arrival. */
   syncLegs(accountId: string, legs: IndexedLeg[], now: number): Promise<IndexedLeg[]>;
   legsOfBet(accountId: string, betId: string): Promise<

@@ -537,8 +537,9 @@ async function leaderboard(request, store, origin) {
   const you = rows.find((row) => row.you) ?? null;
   const division = Number(account.division) || 1;
   // The whole division, not only the rows on screen: the cut lines and the
-  // weekly rank must not depend on the size of the visible list.
-  const inDivision = (await store.allAccounts()).filter((row) => (Number(row.division) || 1) === division);
+  // weekly rank must not depend on the size of the visible list. Nothing here
+  // needs the other divisions, so the store reads this one only.
+  const inDivision = await store.divisionAccounts(division);
   const zone = divisionCuts(inDivision, division);
   const weeklyRank = weeklyOrder(inDivision).findIndex((row) => row.id === account.id) + 1 || null;
   const weeklyZone = zone.upIds.includes(account.id)
@@ -2359,6 +2360,11 @@ export function memoryStore() {
     async allAccounts() {
       return [...accounts.values()].filter((r) => typeof r.nickname === 'string');
     },
+    async divisionAccounts(division) {
+      return [...accounts.values()].filter(
+        (r) => typeof r.nickname === 'string' && (Number(r.division) || 1) === division,
+      );
+    },
     async adminListPlayers({ q, limit, offset }) {
       const needle = String(q ?? '').toLowerCase();
       const rows = [...accounts.values()]
@@ -3250,6 +3256,14 @@ export function d1Store(db) {
     async allAccounts() {
       await ensure();
       const rows = await db.prepare(`SELECT ${PLAYER_COLUMNS} FROM accounts WHERE nickname IS NOT NULL`).all();
+      return rows?.results ?? [];
+    },
+    async divisionAccounts(division) {
+      await ensure();
+      const rows = await db
+        .prepare(`SELECT ${PLAYER_COLUMNS} FROM accounts WHERE nickname IS NOT NULL AND division = ?`)
+        .bind(division)
+        .all();
       return rows?.results ?? [];
     },
     async adminListPlayers({ q, limit, offset }) {
