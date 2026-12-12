@@ -10,8 +10,14 @@
  */
 export const STALE_RESULTS_MS = 15 * 60 * 1000;
 
-/** The warning's only wording, so every screen that shows it says the same. */
-export const STALE_WARNING = 'Resultados sem confirmação — podem estar velhos.';
+/**
+ * The warning's only wording, so every screen that shows it says the same.
+ *
+ * It talks about the odds, not the results: the referee keeps confirming
+ * results when the odds feed is held back, so blaming the results would be
+ * false. The odds are what the screen cannot vouch for.
+ */
+export const STALE_WARNING = 'Odds sem confirmação — podem estar velhas.';
 
 /** Minutes in the freshness window, for wording that quotes it. */
 const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
