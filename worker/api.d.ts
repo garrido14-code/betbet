@@ -422,6 +422,22 @@ export function finalizeMonthIfNeeded(
 export function finalizeLeagues(store: SyncStore, now: number): Promise<{ week: unknown; month: unknown }>;
 export function finalizeLeaguesAndNotify(store: SyncStore, now: number, push?: unknown): Promise<{ week: unknown; month: unknown }>;
 export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{ accountId: string; kind: 'promotion' | 'relegation'; division: number }[]>;
+/** The promotion order of the week end: weekly XP down, wins down, nickname up. */
+export function weeklyOrder<T extends { nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>(
+  players: T[],
+): T[];
+/** The two cut lines of one division, read with the orders the week end moves on. */
+export function divisionCuts(
+  players: Array<{ id?: string; nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>,
+  division: number,
+): {
+  division: number;
+  players: number;
+  up: { places: number; xp: number } | null;
+  down: { places: number; xp: number } | null;
+  upIds: string[];
+  downIds: string[];
+};
 export function creditAllPrizePoints(store: SyncStore): Promise<void>;
 export function resetLeagueMigration(store: SyncStore): Promise<{ skipped?: boolean; reset?: number }>;
 export function weekKeyOf(ms: number): string;

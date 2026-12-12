@@ -8,6 +8,8 @@ import {
   creditAllPrizePoints,
   resetLeagueMigration,
   computeLeagueWarnings,
+  divisionCuts,
+  weeklyOrder,
   memoryStore,
   weekKeyOf,
   monthKeyOf,
@@ -334,6 +336,49 @@ describe('computeLeagueWarnings', () => {
     for (let i = 0; i < 5; i += 1) await s.recordLeagueXp(`u${i}`, 10, past, 1);
     const warnings = await computeLeagueWarnings(s, Date.now());
     expect(warnings.filter((w) => w.kind === 'relegation').length).toBe(0);
+  });
+
+  it('gives the same cuts the week end applies', async () => {
+    // The order above is u0 100, u1 90, u2 80, then nine players, two of them
+    // inactive: the second promotion place is u1, and the last safe place is the
+    // highest of the five 50s.
+    const players = (await store.allAccounts()).filter((row) => Number(row.division) === 1);
+    const cuts = divisionCuts(players, 1);
+    expect(cuts.up).toBeNull();
+    expect(cuts.down).toEqual({ places: 2, xp: 50 });
+  });
+
+  it('reads the weekly rank with the tie-break of the week end', () => {
+    const players = ['u3', 'u1', 'u2'].map((id) => ({ id, nickname: id, weeklyXp: 10, wins: 1, weeklySettled: 1 }));
+    expect(weeklyOrder(players).map((p) => p.id)).toEqual(['u1', 'u2', 'u3']);
+    // The sort works on a copy: the caller's list keeps its order.
+    expect(players.map((p) => p.id)).toEqual(['u3', 'u1', 'u2']);
+  });
+
+  it('sends the same tied players down as finalizeWeek', async () => {
+    const tied = memoryStore();
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 10; i += 1) {
+      await reg(tied, i);
+      await tied.setDivision(`u${i}`, 2);
+      // Same weekly XP and same wins: only the nickname decides who goes down.
+      await tied.recordLeagueXp(`u${i}`, 20, past, 1);
+    }
+    const players = await tied.allAccounts();
+    const cuts = divisionCuts(players, 2);
+    expect(cuts.up).toEqual({ places: 2, xp: 20 });
+    expect(cuts.upIds).toEqual(['u0', 'u1']);
+    expect(cuts.down).toEqual({ places: 2, xp: 20 });
+    // Nickname down: the last two names go, not the first two.
+    expect(cuts.downIds).toEqual(['u9', 'u8']);
+
+    await finalizeWeek(tied, weekKeyOf(past));
+    const after = new Map((await tied.allAccounts()).map((row) => [row.id, Number(row.division)]));
+    expect(after.get('u0')).toBe(1);
+    expect(after.get('u1')).toBe(1);
+    expect(after.get('u7')).toBe(2);
+    expect(after.get('u9')).toBe(3);
+    expect(after.get('u8')).toBe(3);
   });
 
   it('ignores inactive players (frozen) in relegation', async () => {

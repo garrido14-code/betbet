@@ -8,6 +8,7 @@
  */
 
 import { apiGet } from './account';
+import { xpFmt } from './format';
 
 export interface LeaderRow {
   rank: number;
@@ -19,19 +20,89 @@ export interface LeaderRow {
   division: number;
   weeklyXp: number;
   monthlyXp: number;
+  /** Tickets the server closed this week: without one, the week cannot move you. */
+  weeklySettled: number;
   trophies: number;
   prizePoints: number;
   you: boolean;
 }
 
+/**
+ * Where the week end moves in one division: the XP of the last place that goes
+ * up, and the XP of the last place that stays. Both come from the server, which
+ * applies the same rule at the end of the week.
+ */
+export interface DivisionZone {
+  division: number;
+  players: number;
+  up: { places: number; xp: number } | null;
+  down: { places: number; xp: number } | null;
+}
+
 export interface Leaderboard {
   players: LeaderRow[];
-  you: LeaderRow | null;
+  you:
+    | (LeaderRow & {
+        weeklyRank: number | null;
+        /** What the week end does to this player: up, down, or nothing. */
+        weeklyZone: 'up' | 'down' | null;
+      })
+    | null;
+  zone: DivisionZone;
   total: number;
 }
 
 
 export const loadLeaderboard = () => apiGet<Leaderboard>('/leaderboard');
+
+export interface ZoneLine {
+  tone: 'up' | 'down' | 'safe' | 'idle';
+  text: string;
+}
+
+/**
+ * What this week can still do to the player, in the words the screen shows: how
+ * far the last promotion place is, or how much room is left above the relegation
+ * zone. The rank comes from the server, so the client never re-ranks.
+ */
+export function weekZoneLines(
+  you: (LeaderRow & { weeklyRank: number | null; weeklyZone: 'up' | 'down' | null }) | null,
+  zone: DivisionZone | null,
+): ZoneLine[] {
+  if (!you || !zone) return [];
+  if ((Number(you.weeklySettled) || 0) < 1) {
+    return [{ tone: 'idle', text: 'Sem bilhetes fechados esta semana: não sobes nem desces.' }];
+  }
+  const lines: ZoneLine[] = [];
+  if (you.weeklyZone === 'up') {
+    lines.push({ tone: 'up', text: 'Zona de subida: sobes se a semana acabar agora.' });
+  } else if (zone.up) {
+    const gap = zone.up.xp - you.weeklyXp;
+    lines.push({
+      tone: 'safe',
+      text:
+        gap > 0
+          ? `Faltam ${xpFmt(gap)} XP para o último lugar de subida.`
+          : 'Estás empatado com o último lugar de subida. O desempate decide.',
+    });
+  }
+  if (you.weeklyZone === 'down') {
+    const gap = zone.down ? zone.down.xp - you.weeklyXp : 0;
+    lines.push({
+      tone: 'down',
+      text:
+        gap > 0
+          ? `Zona de descida: faltam ${xpFmt(gap)} XP para sair.`
+          : 'Zona de descida: precisas de mais XP do que o último lugar seguro.',
+    });
+  } else if (zone.down) {
+    lines.push({
+      tone: 'safe',
+      text: `Tens ${xpFmt(Math.max(0, you.weeklyXp - zone.down.xp))} XP de margem para a descida.`,
+    });
+  }
+  return lines;
+}
 
 /** A leg of someone else's ticket, as the card shows it. */
 export interface PublicLeg {

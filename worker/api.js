@@ -534,11 +534,24 @@ async function leaderboard(request, store, origin) {
     ...playerOf(row),
     you: row.id === account.id,
   }));
+  const you = rows.find((row) => row.you) ?? null;
+  const division = Number(account.division) || 1;
+  // The whole division, not only the rows on screen: the cut lines and the
+  // weekly rank must not depend on the size of the visible list.
+  const inDivision = (await store.allAccounts()).filter((row) => (Number(row.division) || 1) === division);
+  const zone = divisionCuts(inDivision, division);
+  const weeklyRank = weeklyOrder(inDivision).findIndex((row) => row.id === account.id) + 1 || null;
+  const weeklyZone = zone.upIds.includes(account.id)
+    ? 'up'
+    : zone.downIds.includes(account.id)
+      ? 'down'
+      : null;
   return respond(
     200,
     {
       players: rows,
-      you: rows.find((row) => row.you) ?? null,
+      you: you ? { ...you, weeklyRank, weeklyZone } : null,
+      zone: { division: zone.division, players: zone.players, up: zone.up, down: zone.down },
       total: await store.playerCount(),
     },
     origin,
@@ -1849,6 +1862,77 @@ export async function resetLeagueMigration(store) {
 
 
 
+const weekXp = (p) => Number(p.weeklyXp) || 0;
+const weekWins = (p) => Number(p.wins) || 0;
+
+/** Only a player who settled a ticket this week can move at the week end. */
+function weekActive(players) {
+  return (Array.isArray(players) ? players : []).filter((p) => (Number(p.weeklySettled) || 0) >= 1);
+}
+
+/**
+ * The promotion order of `finalizeWeek`: weekly XP down, wins down, nickname up.
+ * The weekly rank on the screen is read from this order.
+ */
+export function weeklyOrder(players) {
+  return weekActive(players).sort(
+    (a, b) =>
+      weekXp(b) - weekXp(a) || weekWins(b) - weekWins(a) || String(a.nickname).localeCompare(String(b.nickname)),
+  );
+}
+
+/**
+ * The relegation order of `finalizeWeek`, which is the exact reverse: weekly XP
+ * up, wins up and nickname DOWN. The inverted nickname is on purpose there, so
+ * the same two players go down here as at the week end.
+ */
+function weeklyBottomOrder(players) {
+  return weekActive(players).sort(
+    (a, b) =>
+      weekXp(a) - weekXp(b) || weekWins(a) - weekWins(b) || String(b.nickname).localeCompare(String(a.nickname)),
+  );
+}
+
+/**
+ * The two cut lines of one division: the XP of the last place that goes up, and
+ * the XP of the first place that stays. The orders and the number of places are
+ * the ones `finalizeWeek` uses, so the screen and the week end cannot disagree.
+ * `upIds` and `downIds` are the players those places move, and they stay on the
+ * server (the response sends only the lines).
+ */
+export function divisionCuts(players, division) {
+  const div = Number(division) || 1;
+  const list = Array.isArray(players) ? players : [];
+  const upPlaces = div > 1 ? 2 : 0;
+  const downPlaces = list.length >= 10 ? 2 : 0;
+  // A winner needs weekly XP, exactly as in `finalizeWeek`.
+  const winners = weeklyOrder(list)
+    .filter((p) => weekXp(p) > 0)
+    .slice(0, upPlaces);
+  const winnerIds = new Set(winners.map((p) => p.id));
+  const lastUp = winners[winners.length - 1] ?? null;
+  const up = lastUp ? { places: winners.length, xp: weekXp(lastUp) } : null;
+  const bottom = weeklyBottomOrder(list);
+  const demotees = bottom.filter((p) => !winnerIds.has(p.id)).slice(0, downPlaces);
+  // The bar is the best of the places that stay, not the worst of those that go.
+  const lastSafe = downPlaces > 0 ? bottom[downPlaces] ?? null : null;
+  const down =
+    demotees.length > 0
+      ? {
+          places: demotees.length,
+          xp: lastSafe ? weekXp(lastSafe) : Math.max(...demotees.map(weekXp)),
+        }
+      : null;
+  return {
+    division: div,
+    players: list.length,
+    up,
+    down,
+    upIds: winners.map((p) => p.id),
+    downIds: demotees.map((p) => p.id),
+  };
+}
+
 /**
  * Mid-week snapshot of who is in the promotion / relegation zone, so the player
  * can be warned while there is still time to change the outcome. Pure read:
@@ -1865,26 +1949,14 @@ export async function computeLeagueWarnings(store, now) {
   const warnings = [];
   for (const [div, players] of byDiv) {
     const winnerCount = div === 1 ? 3 : 2;
-    const active = players.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
-    const ranking = [...active].sort(
-      (a, b) =>
-        (Number(b.weeklyXp) || 0) - (Number(a.weeklyXp) || 0) ||
-        (Number(b.wins) || 0) - (Number(a.wins) || 0) ||
-        String(a.nickname).localeCompare(String(b.nickname)),
-    );
+    const ranking = weeklyOrder(players);
     const winners = ranking.filter((p) => (Number(p.weeklyXp) || 0) > 0).slice(0, winnerCount);
     const winnerIds = new Set(winners.map((w) => w.id));
     if (div > 1) {
       for (const w of winners) warnings.push({ accountId: w.id, kind: 'promotion', division: div });
     }
     if (players.length >= 10) {
-      const bottom = [...active]
-        .sort(
-          (a, b) =>
-            (Number(a.weeklyXp) || 0) - (Number(b.weeklyXp) || 0) ||
-            (Number(a.wins) || 0) - (Number(b.wins) || 0) ||
-            String(b.nickname).localeCompare(String(a.nickname)),
-        )
+      const bottom = weeklyBottomOrder(players)
         .filter((p) => !winnerIds.has(p.id))
         .slice(0, 2);
       for (const p of bottom) warnings.push({ accountId: p.id, kind: 'relegation', division: div });

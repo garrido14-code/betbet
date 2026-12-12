@@ -9,6 +9,7 @@ import { IconRefresh } from './Icons';
 import { PlayerCard } from './PlayerCard';
 import {
   loadLeaderboard,
+  weekZoneLines,
   type Leaderboard,
   type LeaderRow,
 } from '../lib/ranking';
@@ -114,9 +115,18 @@ export function Ranking() {
     }
   }
   const weeklyDivs = [...weeklyByDiv.keys()].sort((a, b) => a - b);
+  // The same order the week end moves on: a player who closed no ticket this
+  // week cannot go up or down, then weekly XP, wins and nickname.
   for (const d of weeklyDivs) {
-    weeklyByDiv.get(d)!.sort((a, b) => (b.weeklyXp || 0) - (a.weeklyXp || 0) || (b.wins || 0) - (a.wins || 0));
+    weeklyByDiv.get(d)!.sort(
+      (a, b) =>
+        Number((b.weeklySettled || 0) >= 1) - Number((a.weeklySettled || 0) >= 1) ||
+        (b.weeklyXp || 0) - (a.weeklyXp || 0) ||
+        (b.wins || 0) - (a.wins || 0) ||
+        a.nickname.localeCompare(b.nickname),
+    );
   }
+  const zoneLines = weekZoneLines(you, board?.zone ?? null);
 
   const renderRows = (rows: LeaderRow[], score: (r: LeaderRow) => number, label: string) =>
     rows.map((row, i) => {
@@ -176,6 +186,20 @@ export function Ranking() {
             VITÓRIAS <b>{you?.wins ?? 0}</b>
           </span>
         </div>
+        {zoneLines.map((line) => (
+          <span
+            key={line.text}
+            className="kicker"
+            style={{
+              display: 'block',
+              marginTop: 6,
+              letterSpacing: '0.04em',
+              color: line.tone === 'up' ? 'var(--lime)' : line.tone === 'down' ? '#ff8a70' : undefined,
+            }}
+          >
+            {line.text}
+          </span>
+        ))}
       </section>
 
       <div className="row kicker" style={{ marginTop: 14 }}>

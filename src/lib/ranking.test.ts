@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import { weekZoneLines, type DivisionZone, type LeaderRow } from './ranking';
+
+type You = LeaderRow & { weeklyRank: number | null; weeklyZone: 'up' | 'down' | null };
+
+const you = (overrides: Partial<You> = {}): You => ({
+  rank: 1,
+  nickname: 'ana',
+  name: 'Ana',
+  xp: 0,
+  wins: 0,
+  settled: 0,
+  division: 2,
+  weeklyXp: 0,
+  monthlyXp: 0,
+  weeklySettled: 1,
+  trophies: 0,
+  prizePoints: 0,
+  you: true,
+  weeklyRank: 5,
+  weeklyZone: null,
+  ...overrides,
+});
+
+const zone: DivisionZone = {
+  division: 2,
+  players: 12,
+  up: { places: 2, xp: 30 },
+  down: { places: 2, xp: 4 },
+};
+
+describe('weekZoneLines', () => {
+  it('says how far the last promotion place is', () => {
+    expect(weekZoneLines(you({ weeklyRank: 5, weeklyXp: 25 }), zone)).toEqual([
+      { tone: 'safe', text: 'Faltam 5,00 XP para o último lugar de subida.' },
+      { tone: 'safe', text: 'Tens 21,00 XP de margem para a descida.' },
+    ]);
+  });
+
+  it('uses the server flags for the zones the player is in', () => {
+    expect(weekZoneLines(you({ weeklyRank: 2, weeklyXp: 40, weeklyZone: 'up' }), zone)).toEqual([
+      { tone: 'up', text: 'Zona de subida: sobes se a semana acabar agora.' },
+      { tone: 'safe', text: 'Tens 36,00 XP de margem para a descida.' },
+    ]);
+    expect(weekZoneLines(you({ weeklyRank: 11, weeklyXp: 2, weeklyZone: 'down' }), zone)).toEqual([
+      { tone: 'safe', text: 'Faltam 28,00 XP para o último lugar de subida.' },
+      { tone: 'down', text: 'Zona de descida: faltam 2,00 XP para sair.' },
+    ]);
+  });
+
+  it('does not promise a way out when the tie decides', () => {
+    const line = weekZoneLines(you({ weeklyXp: 4, weeklyRank: 11, weeklyZone: 'down' }), zone);
+    expect(line[1]).toEqual({
+      tone: 'down',
+      text: 'Zona de descida: precisas de mais XP do que o último lugar seguro.',
+    });
+  });
+
+  it('has no target when the player closed no ticket this week', () => {
+    expect(weekZoneLines(you({ weeklySettled: 0 }), zone)).toEqual([
+      { tone: 'idle', text: 'Sem bilhetes fechados esta semana: não sobes nem desces.' },
+    ]);
+  });
+
+  it('says nothing without a row or a division', () => {
+    expect(weekZoneLines(null, zone)).toEqual([]);
+    expect(weekZoneLines(you(), null)).toEqual([]);
+  });
+
+  it('does not invent a promotion out of division 1', () => {
+    const first = { division: 1, players: 12, up: null, down: { places: 2, xp: 0 } };
+    expect(weekZoneLines(you({ division: 1, weeklyRank: 1, weeklyXp: 0 }), first)).toEqual([
+      { tone: 'safe', text: 'Tens 0,00 XP de margem para a descida.' },
+    ]);
+  });
+});
