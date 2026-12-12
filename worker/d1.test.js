@@ -601,6 +601,38 @@ describe('D1 leaderboard', () => {
   });
 });
 
+describe('D1 divisionAccounts', () => {
+  /** One row with a division and, when given, a finished profile. */
+  const add = (id, nickname, division) =>
+    db
+      .prepare(
+        `INSERT INTO accounts (id, revision, updated_at, name, nickname, nickname_key, xp, wins, settled, division)
+         VALUES (?, 0, ?, 'Nome', ?, ?, 0, 0, 0, ?)`,
+      )
+      .run(id, NOW, nickname, nickname?.toLowerCase() ?? null, division);
+
+  it('returns only the named accounts of the requested division', async () => {
+    add('d2a', 'ana', 2);
+    add('d2b', 'bia', 2);
+    add('d1a', 'caio', 1);
+    add('d3a', 'zulu', 3);
+    // A row that never finished registering has no nickname to show.
+    add('d2x', null, 2);
+
+    const rows = await store.divisionAccounts(2);
+    expect(rows.map((row) => row.id).sort()).toEqual(['d2a', 'd2b']);
+    expect(rows.map((row) => row.nickname).sort()).toEqual(['ana', 'bia']);
+  });
+
+  it('reads another division on its own', async () => {
+    add('d2a', 'ana', 2);
+    add('d1a', 'caio', 1);
+
+    expect((await store.divisionAccounts(1)).map((row) => row.nickname)).toEqual(['caio']);
+    expect(await store.divisionAccounts(9)).toEqual([]);
+  });
+});
+
 describe('D1 playerCount', () => {
   it('counts only players with a profile', async () => {
     expect(await store.playerCount()).toBe(0);
