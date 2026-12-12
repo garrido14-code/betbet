@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleApi, memoryStore, sweep, weekKeyOf, monthKeyOf } from './api.js';
+import { handleApi, memoryStore, repairLeague, sweep, weekKeyOf, monthKeyOf } from './api.js';
 
 const SECRET = 'segredo-de-teste';
 const ADMIN = { adminToken: SECRET };
@@ -541,5 +541,47 @@ describe('/admin/repair-league', () => {
     expect(Number((await store.accountById('p1')).weeklyXp)).toBe(0);
     expect((await sweep(store, { now: NOW + 61 * 60 * 1000, fetch: vi.fn() })).repaired).toBe(1);
     expect(Number((await store.accountById('p1')).weeklyXp)).toBe(2);
+  });
+
+  // An idle account cannot have lost a write: the hourly repair only reads the
+  // ones touched in the last hours, and the admin call still reaches everyone.
+  it('only walks the accounts touched inside the window', async () => {
+    const HOUR = 60 * 60 * 1000;
+    await store.createPlayer(player('recent', { updatedAt: NOW - HOUR }));
+    await closed('recent', 'b1', 2);
+    await store.createPlayer(player('idle', { updatedAt: NOW - 8 * HOUR }));
+    await closed('idle', 'b2', 3);
+
+    const walk = await repairLeague(store, { now: NOW, touchedSince: NOW - 6 * HOUR });
+    expect(walk.repaired).toBe(1);
+    expect(walk.changes.map((c) => c.nickname)).toEqual(['recent']);
+    expect(Number((await store.accountById('idle')).weeklyXp)).toBe(0);
+
+    const all = await repairLeague(store, { now: NOW });
+    expect(all.repaired).toBe(1);
+    expect(Number((await store.accountById('idle')).weeklyXp)).toBe(3);
+  });
+
+  // The sweep and the admin call share one lock, so the counters are never read
+  // and written twice; a lock left behind expires on its own.
+  it('answers busy while another repair holds the lock', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b1', 2);
+    await store.setLeagueState('lock:repair-league', String(NOW));
+
+    const busy = await (await send(store, 'POST', '/admin/repair-league')).json();
+    expect(busy).toMatchObject({ ok: true, skipped: 'busy', repaired: 0 });
+    expect(Number((await store.accountById('p1')).weeklyXp)).toBe(0);
+
+    // Five minutes later the lock is stale and the next call walks again.
+    vi.setSystemTime(NOW + 6 * 60 * 1000);
+    const after = await (await send(store, 'POST', '/admin/repair-league')).json();
+    expect(after).toMatchObject({ skipped: null, repaired: 1 });
+    expect(Number((await store.accountById('p1')).weeklyXp)).toBe(2);
+
+    // A dry run writes nothing, so it needs no lock and never answers busy.
+    await store.setLeagueState('lock:repair-league', String(NOW + 6 * 60 * 1000));
+    const dry = await (await send(store, 'POST', '/admin/repair-league?dry=1')).json();
+    expect(dry).toMatchObject({ dry: true, skipped: null, repaired: 0 });
   });
 });

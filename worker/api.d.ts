@@ -206,6 +206,8 @@ export interface SyncStore {
   }): Promise<{ total: number; rows: AdminAction[] }>;
   /** One audit entry by id, or null when it does not exist. */
   adminActionById(id: string): Promise<AdminAction | null>;
+  /** True when this call took the lock: false while another one still holds it. */
+  tryAcquireLock(key: string, value: string, ttlMs: number): Promise<boolean>;
   /** Deletes the account and writes the audit entry in one atomic operation. */
   adminDeleteAccount(id: string, audit: AdminAction): Promise<boolean>;
   /** Rewrites the wallet payload and writes the audit entry in one atomic operation. */
@@ -453,12 +455,17 @@ export function overWeekXp(
   weekKey: string;
   accounts: { id: string; nickname: string; weeklyXp: number; justifiedXp: number; extraXp: number; weeklySettled: number }[];
 }>;
-/** Rebuilds the league counters of every account from the tickets the server closed. */
+/**
+ * Rebuilds the league counters from the tickets the server closed: every account
+ * by default, or only the ones touched at or after `touchedSince`. One repair
+ * runs at a time, so a second call answers `skipped: 'busy'`.
+ */
 export function repairLeague(
   store: SyncStore,
-  options?: { now?: number; force?: boolean; dry?: boolean },
+  options?: { now?: number; force?: boolean; dry?: boolean; touchedSince?: number },
 ): Promise<{
   dry: boolean;
+  skipped: 'busy' | null;
   repaired: number;
   changes: {
     id: string;

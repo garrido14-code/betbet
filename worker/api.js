@@ -65,6 +65,16 @@ const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const SWEEP = { groups: 8, legs: 400, late: 50, delivered: 300, keepSettledMs: 30 * 24 * 60 * 60 * 1000 };
 /** How often a sweep rebuilds the league counters on its own, so nobody needs the admin call. */
 const REPAIR_EVERY_MS = 60 * 60 * 1000;
+/**
+ * The hourly repair reads only the accounts touched in this window. A counter
+ * lost to a failed write belongs to an account that was active a moment before,
+ * so it is seen by one of these hourly runs; an account untouched for longer is
+ * left alone instead of costing two queries on every run.
+ */
+const REPAIR_WINDOW_MS = 6 * 60 * 60 * 1000;
+/** One repair walks a page of accounts at most; five minutes is far more than it needs. */
+const REPAIR_LOCK_TTL_MS = 5 * 60 * 1000;
+const REPAIR_LOCK_KEY = 'lock:repair-league';
 
 /** XP a ticket carries once the referee closes it: (stake × odd) / 10, only when won. */
 // (No constant: computed from stake and odds in ticketScore.)
@@ -2266,9 +2276,10 @@ export function memoryStore() {
     },
     async tryAcquireLock(key, value, ttlMs) {
       const now = Date.now();
-      const existing = leagueState.get(key);
-      const ts = existing === undefined || existing === null ? 0 : Number(existing);
-      if (Number.isFinite(ts) && ts > 0 && now - ts < ttlMs) return false;
+      // The same reading as the D1 CAST: "1699999999999-ab12" holds its timestamp,
+      // so a value with a random part expires like a plain one.
+      const ts = Number.parseInt(String(leagueState.get(key) ?? '0'), 10) || 0;
+      if (ts > 0 && now - ts < ttlMs) return false;
       leagueState.set(key, value);
       return true;
     },
@@ -4055,63 +4066,87 @@ async function closeTicket(store, { accountId, betId }, now) {
  * `dry=1` answers with the same list of values and saves nothing, so the result
  * can be read before it is applied. Each row carries the stored counters in
  * `before` and the ones it would write beside them.
+ *
+ * `touchedSince` limits the walk to accounts updated at or after that moment,
+ * which is how the hourly run keeps its cost down. The admin call omits it to
+ * look at every account.
+ *
+ * One repair runs at a time: the lock is taken before the walk and released
+ * after it, so a manual call during a sweep answers `skipped: 'busy'` instead of
+ * reading and writing the same counters twice. A dry run takes no lock, because
+ * it writes nothing.
  */
 export async function repairLeague(store, options = {}) {
   const now = Number(options.now) || Date.now();
   const force = Boolean(options.force);
   const dry = Boolean(options.dry);
+  const touchedSince = Number.isFinite(options.touchedSince) ? Number(options.touchedSince) : null;
   const wk = weekKeyOf(now);
   const mk = monthKeyOf(now);
   // Both are UTC midnights of the Lisbon week and month the keys name.
   const weekStart = Date.parse(`${wk}T00:00:00Z`);
   const monthStart = Date.parse(`${mk}-01T00:00:00Z`);
+  // A dry run writes nothing, so it takes no lock. The value carries a random
+  // part because D1 compares it by equality: two runs in the same millisecond
+  // would otherwise both read back their own value and both go ahead.
+  const lock = dry ? null : `${now}-${Math.random().toString(36).slice(2, 10)}`;
+  if (lock && !(await store.tryAcquireLock(REPAIR_LOCK_KEY, lock, REPAIR_LOCK_TTL_MS))) {
+    return { dry, skipped: 'busy', repaired: 0, changes: [], weekKey: wk, monthKey: mk };
+  }
   const changes = [];
-  for (const a of await store.allAccounts()) {
-    if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
-    // Only the tickets the total still pays for count: an older one was paid
-    // before a reset and must not come back.
-    const cap = Number(a.xp) || 0;
-    const week = await store.claimTotals(a.id, weekStart, cap);
-    const storedWeek = a.weekKey === wk ? Number(a.weeklyXp) || 0 : 0;
-    const storedMonth = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
-    // The activity of another week is not this week's floor.
-    const storedTickets = a.weekKey === wk ? Number(a.weeklySettled) || 0 : 0;
-    const before = {
-      weeklyXp: Number(a.weeklyXp) || 0,
-      monthlyXp: Number(a.monthlyXp) || 0,
-      weeklySettled: Number(a.weeklySettled) || 0,
-    };
-    // Nothing this week the total backs, and nothing stored either: no work.
-    const empty = week.xp <= 0 && week.tickets <= 0;
-    if (empty && storedWeek <= 0 && storedMonth <= 0) continue;
-    // The month is weighted by the division the player is in now, as
-    // recordLeagueXp does when it adds a ticket. A week nothing backs counts
-    // as zero and only `force` lets that clear a stored month.
-    const month = empty ? null : await store.claimTotals(a.id, monthStart, cap);
-    const countedMonth = month ? Math.round(month.xp * divisionWeight(a.division) * 100) / 100 : 0;
-    const monthlyXp = force ? countedMonth : Math.max(storedMonth, countedMonth);
-    const weeklyXp = force ? week.xp : Math.max(storedWeek, week.xp);
-    const weeklySettled = force ? week.tickets : Math.max(storedTickets, week.tickets);
-    // A week already written as this reports is left alone, so a second call
-    // changes nothing.
-    if (
-      !force &&
-      a.weekKey === wk &&
-      storedWeek === weeklyXp &&
-      storedMonth === monthlyXp &&
-      storedTickets === weeklySettled
-    ) {
-      continue;
+  try {
+    for (const a of await store.allAccounts()) {
+      if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
+      if (touchedSince !== null && (Number(a.updatedAt) || 0) < touchedSince) continue;
+      // Only the tickets the total still pays for count: an older one was paid
+      // before a reset and must not come back.
+      const cap = Number(a.xp) || 0;
+      const week = await store.claimTotals(a.id, weekStart, cap);
+      const storedWeek = a.weekKey === wk ? Number(a.weeklyXp) || 0 : 0;
+      const storedMonth = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
+      // The activity of another week is not this week's floor.
+      const storedTickets = a.weekKey === wk ? Number(a.weeklySettled) || 0 : 0;
+      const before = {
+        weeklyXp: Number(a.weeklyXp) || 0,
+        monthlyXp: Number(a.monthlyXp) || 0,
+        weeklySettled: Number(a.weeklySettled) || 0,
+      };
+      // Nothing this week the total backs, and nothing stored either: no work.
+      const empty = week.xp <= 0 && week.tickets <= 0;
+      if (empty && storedWeek <= 0 && storedMonth <= 0) continue;
+      // The month is weighted by the division the player is in now, as
+      // recordLeagueXp does when it adds a ticket. A week nothing backs counts
+      // as zero and only `force` lets that clear a stored month.
+      const month = empty ? null : await store.claimTotals(a.id, monthStart, cap);
+      const countedMonth = month ? Math.round(month.xp * divisionWeight(a.division) * 100) / 100 : 0;
+      const monthlyXp = force ? countedMonth : Math.max(storedMonth, countedMonth);
+      const weeklyXp = force ? week.xp : Math.max(storedWeek, week.xp);
+      const weeklySettled = force ? week.tickets : Math.max(storedTickets, week.tickets);
+      // A week already written as this reports is left alone, so a second call
+      // changes nothing.
+      if (
+        !force &&
+        a.weekKey === wk &&
+        storedWeek === weeklyXp &&
+        storedMonth === monthlyXp &&
+        storedTickets === weeklySettled
+      ) {
+        continue;
+      }
+      changes.push({ id: a.id, nickname: a.nickname ?? '', before, weeklyXp, monthlyXp, weeklySettled });
+      if (dry) continue;
+      await store.repairLeagueCounters(a.id, {
+        weeklyXp,
+        monthlyXp,
+        weekKey: wk,
+        monthKey: mk,
+        weeklySettled,
+      });
     }
-    changes.push({ id: a.id, nickname: a.nickname ?? '', before, weeklyXp, monthlyXp, weeklySettled });
-    if (dry) continue;
-    await store.repairLeagueCounters(a.id, {
-      weeklyXp,
-      monthlyXp,
-      weekKey: wk,
-      monthKey: mk,
-      weeklySettled,
-    });
+  } finally {
+    // Freed even when the walk throws, so one bad account cannot block the
+    // repair until the lock expires.
+    if (lock) await store.setLeagueState(REPAIR_LOCK_KEY, '0').catch(() => {});
   }
   // A repair that changed something is never silent: the audit trail keeps what
   // each account held before and after.
@@ -4127,7 +4162,7 @@ export async function repairLeague(store, options = {}) {
       /* the counters are already written; the audit is best effort */
     }
   }
-  return { dry, repaired: changes.length, changes, weekKey: wk, monthKey: mk };
+  return { dry, skipped: null, repaired: changes.length, changes, weekKey: wk, monthKey: mk };
 }
 
 /**
@@ -4392,13 +4427,15 @@ export async function sweep(store, options = {}) {
 
   // The league counters are rebuilt from the closed tickets once an hour, so an
   // account whose week was lost (a failed write, an old reset) heals without an
-  // admin call, and an account made later is covered too. Best effort on
-  // purpose: a repair never fails a settlement.
+  // admin call, and an account made later is covered too. Only the accounts
+  // touched in the last hours are read, so an idle account costs nothing; a
+  // manual repair running at the same time makes this one answer `busy`.
+  // Best effort on purpose: a repair never fails a settlement.
   let repaired = 0;
   try {
     const repairedAt = Number(await store.getLeagueState('leagueRepairAt')) || 0;
     if (now - repairedAt >= REPAIR_EVERY_MS) {
-      repaired = (await repairLeague(store, { now })).repaired;
+      repaired = (await repairLeague(store, { now, touchedSince: now - REPAIR_WINDOW_MS })).repaired;
       await store.setLeagueState('leagueRepairAt', String(now));
     }
   } catch {
