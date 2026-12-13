@@ -743,22 +743,23 @@ export function messageForWeeklyRecap(recap, now = Date.now()) {
 }
 
 /**
- * The push message for a mid-week promotion / relegation warning: where the
- * player stands and what is at stake. One tap opens the ranking.
+ * The push message for the promotion / relegation warning sent on the Sunday
+ * before the close: where the player stands and how long is left. One tap opens
+ * the ranking.
  */
 export function messageForLeagueWarning(warning) {
   const division = Number(warning?.division) || 1;
   if (warning?.kind === 'promotion') {
     return {
       title: 'Em zona de promoção',
-      body: `Estás na zona de promoção da ${division}ª divisão. Continua assim! Toca para ver o ranking.`,
+      body: `Estás na zona de subida da ${division}ª divisão. O fecho é domingo às 23:59. Toca para ver o ranking.`,
       url: '/',
       tag: `betbet-promo-${warning?.accountId ?? ''}`,
     };
   }
   return {
     title: 'Em risco de despromoção',
-    body: `Estás na zona de despromoção da ${division}ª divisão. Joga para te salvares! Toca para ver o ranking.`,
+    body: `Estás na zona de descida da ${division}ª divisão. O fecho é domingo às 23:59. Toca para ver o ranking.`,
     url: '/',
     tag: `betbet-rel-${warning?.accountId ?? ''}`,
   };

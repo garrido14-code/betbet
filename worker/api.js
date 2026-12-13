@@ -1361,12 +1361,14 @@ async function tick(store, origin, options, source = 'primary') {
   } catch {
     /* finalization never breaks the tick */
   }
-  // Mid-week promotion / relegation warnings: once per week, Wed..Sat (Lisbon).
+  // Promotion / relegation warnings: once per week, on the Sunday before the
+  // Monday 00:00 close, so the phone still has about a day to act. The zones
+  // and the places come from `computeLeagueWarnings`, which reads the same rule
+  // as the week end.
   if (options.push) {
     try {
       const now = Date.now();
-      const day = new Date(lisbonDateStr(now) + 'T12:00:00Z').getUTCDay();
-      if (day >= 3 && day <= 6) {
+      if (isWarningDay(now)) {
         const currentWeek = weekKeyOf(now);
         const last = await store.getLeagueState('lastWarningWeek');
         if (last !== currentWeek) {
@@ -1555,6 +1557,14 @@ export function weekKeyOf(ms) {
 }
 export function monthKeyOf(ms) {
   return lisbonDateStr(ms).slice(0, 7);
+}
+
+/**
+ * The day the week-end warning goes out: the Sunday before the Monday 00:00
+ * close, so a player still has about a day to change the outcome.
+ */
+export function isWarningDay(ms) {
+  return new Date(lisbonDateStr(ms) + 'T12:00:00Z').getUTCDay() === 0;
 }
 
 /** The share of its XP a player keeps in the monthly table, by division. */

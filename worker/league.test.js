@@ -13,6 +13,7 @@ import {
   memoryStore,
   weekKeyOf,
   monthKeyOf,
+  isWarningDay,
 } from './api.js';
 
 function reg(store, i) {
@@ -290,6 +291,24 @@ describe('finalizeMonthIfNeeded', () => {
     const u0 = await store.accountById('u0');
     expect(Number(u0.prizePoints)).toBeGreaterThan(0);
     expect(Number(u0.monthlyXp)).toBe(0);
+  });
+});
+
+describe('isWarningDay', () => {
+  it('warns on the Sunday before the Monday close', () => {
+    expect(isWarningDay(Date.parse('2026-12-13T00:05:00Z'))).toBe(true);
+    expect(isWarningDay(Date.parse('2026-12-13T22:00:00Z'))).toBe(true);
+  });
+
+  it('stays quiet on the other days', () => {
+    expect(isWarningDay(Date.parse('2026-12-12T09:00:00Z'))).toBe(false); // Saturday
+    expect(isWarningDay(Date.parse('2026-12-14T09:00:00Z'))).toBe(false); // Monday
+    expect(isWarningDay(Date.parse('2026-12-09T09:00:00Z'))).toBe(false); // Wednesday
+  });
+
+  it('follows the Lisbon calendar, not UTC', () => {
+    // Saturday 23:30 UTC is already Sunday in Lisbon in summer (UTC+1).
+    expect(isWarningDay(Date.parse('2026-07-11T23:30:00Z'))).toBe(true);
   });
 });
 
