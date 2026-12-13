@@ -8,6 +8,7 @@ import { d1Store, handleApi, sweep, finalizeLeaguesAndNotify } from './api.js';
 import { FEED_LEAGUES } from './leagues.js';
 import {
   DAY_TTL_RELAXED_MS,
+  DAY_TTL_TIGHT_MS,
   MAX_FETCHES,
   d1FeedStore,
   feedDayKey,
@@ -220,7 +221,8 @@ export async function warmBothDays(store, options = {}) {
     snapshot,
     maxFetches: dayFetches,
     discovery: mode === 'normal',
-    ttlMs: mode === 'throttle' ? DAY_TTL_RELAXED_MS : undefined,
+    ttlMs:
+      mode === 'throttle' ? DAY_TTL_RELAXED_MS : mode === 'tight' ? DAY_TTL_TIGHT_MS : undefined,
   }).catch(() => null);
   const busy = Array.isArray(day?.busy) ? day.busy : FEED_LEAGUES;
   const live = await warmFeed(store, {

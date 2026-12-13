@@ -176,13 +176,14 @@ describe('the write guard', () => {
     };
   };
 
-  it('opens at 70% of the day share and tightens at 85%', () => {
+  it('opens at 50% of the day share and tightens at 85%', () => {
     expect(writeGuard(0)).toBe('normal');
-    expect(writeGuard(DAILY_WRITE_TARGET * 0.69)).toBe('normal');
-    expect(writeGuard(DAILY_WRITE_TARGET * 0.7)).toBe('tight');
+    expect(writeGuard(DAILY_WRITE_TARGET * 0.49)).toBe('normal');
+    expect(writeGuard(DAILY_WRITE_TARGET * 0.5)).toBe('tight');
     expect(writeGuard(DAILY_WRITE_TARGET * 0.85)).toBe('throttle');
     // A target the caller passes in moves both points with it.
     expect(writeGuard(70, 100)).toBe('tight');
+    expect(writeGuard(40, 100)).toBe('normal');
   });
 
   it('counts the live board only from where the day opened', () => {

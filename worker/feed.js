@@ -45,10 +45,12 @@ const DAY_TTL_MS = 10 * 60 * 1000;
  *
  * The month allows 100 000 row writes; spread over the 30.4 days of an average
  * month that is 3 289 a day, and 3 200 is the number the guard plans around. At
- * 70% it stops the discovery attempts, which are two writes a tick; at 85% it
- * also stretches the day's TTL to thirty minutes, which is where the rest of
- * the bill comes from. Degrading beats failing: a warm that answers with odds a
- * few minutes older is a better app than one whose writes D1 refuses.
+ * 50% it stops the discovery attempts, which are two writes a tick, and stretches
+ * the day's TTL to twenty minutes; at 85% it stretches it to thirty, which is
+ * where the rest of the bill comes from. Degrading beats failing: a warm that
+ * answers with odds a few minutes older is a better app than one whose writes D1
+ * refuses. A busy day reaches the first step in the afternoon, so the last hours
+ * — the ones with most games — spend about half of what they used to.
  *
  * The count is exact and costs nothing: every row of `feed_league` carries how
  * many times it was written, so the day adds its own rows and the live board's
@@ -56,11 +58,20 @@ const DAY_TTL_MS = 10 * 60 * 1000;
  * polls, which is the half of the bill a per-tick counter would have missed.
  */
 export const DAILY_WRITE_TARGET = 3200;
-const WRITE_SOFT = 0.7;
+const WRITE_SOFT = 0.5;
 const WRITE_HARD = 0.85;
 
 /**
- * The day's TTL once the guard has tightened it: fewer refetches, older odds.
+ * The day's TTL at the first step: half the refetches of a quiet day.
+ *
+ * Twenty, so a busy afternoon fetches each board half as often. It applies from
+ * 50% of the share, which is exactly when a crowded day needs it and a quiet one
+ * never reaches it.
+ */
+export const DAY_TTL_TIGHT_MS = 20 * 60 * 1000;
+
+/**
+ * The day's TTL at the hard step: fewer refetches, older odds.
  *
  * Thirty, and not fifteen: at fifteen the day still closed at 3 370 writes
  * with the odds of the busiest days (a `saved` of 8 in every tick), which is
@@ -88,7 +99,7 @@ export function spentNow(spend) {
   return dayTotal + live;
 }
 
-/** `normal`, `tight` (no discovery) or `throttle` (and a longer day TTL). */
+/** `normal`, `tight` (no discovery, twenty-minute TTL) or `throttle` (thirty). */
 export function writeGuard(writes, target = DAILY_WRITE_TARGET) {
   if (Number(writes) >= target * WRITE_HARD) return 'throttle';
   if (Number(writes) >= target * WRITE_SOFT) return 'tight';

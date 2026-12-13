@@ -89,15 +89,15 @@ describe('the day write guard', () => {
     status: { type: { state: 'pre' } },
   });
 
-  it('stops the discovery attempts once the day has written 70% of its share', async () => {
+  it('stops the discovery attempts once the day has written 50% of its share', async () => {
     const store = feedStore();
     const espn$ = espn();
     const rows = {};
     for (let i = 0; i < 20; i += 1) {
-      rows[`play.${i}`] = { at: T0 - 20 * MINUTE, tried: 0, writes: 0, events: [kickoff(`p${i}`)] };
+      rows[`play.${i}`] = { at: T0 - 25 * MINUTE, tried: 0, writes: 0, events: [kickoff(`p${i}`)] };
     }
     // Eight empties, so the quarter of twenty is five held back, not four.
-    for (let i = 0; i < 8; i += 1) rows[`empty.${i}`] = { at: T0 - 20 * MINUTE, tried: 0, writes: 0, events: [] };
+    for (let i = 0; i < 8; i += 1) rows[`empty.${i}`] = { at: T0 - 25 * MINUTE, tried: 0, writes: 0, events: [] };
     // 2 300 of the day's 3 200 is past the first step.
     rows['play.0'].writes = 2300;
     store.days.set('20261202', rows);
@@ -114,6 +114,34 @@ describe('the day write guard', () => {
     // and not one attempt is recorded.
     expect(result.day.fetched).toBe(15);
     expect(result.day.attempted).toBe(0);
+  });
+
+  it('stretches the day TTL to twenty minutes once the day has written 50%', async () => {
+    // Fifteen minutes old: past the usual ten, short of the twenty the first
+    // step buys, so this only stays unfetched if the guard really moved the TTL.
+    const run = async (writes) => {
+      const store = feedStore();
+      store.days.set('20261202', {
+        'eng.1': { at: T0 - 15 * MINUTE, tried: 0, writes, events: [kickoff('m1')] },
+      });
+      const espn$ = espn();
+      const result = await warmBothDays(store, {
+        fetchImpl: espn$.impl,
+        leagues: ['eng.1'],
+        day: '20261202',
+        now: T0,
+      });
+      return { result, calls: espn$.calls.length };
+    };
+
+    const normal = await run(0);
+    expect(normal.result.budget.mode).toBe('normal');
+    expect(normal.result.day.fetched).toBe(1);
+
+    const tight = await run(1700);
+    expect(tight.result.budget.mode).toBe('tight');
+    expect(tight.result.day.fetched).toBe(0);
+    expect(tight.calls).toBe(0);
   });
 
   it('stretches the day TTL once the day has written 85% of its share', async () => {

@@ -58,6 +58,8 @@ export const MAX_FETCHES: number;
 export const MAX_LEAGUES: number;
 /** A day's share of the monthly write allowance (100 000 over 30.4 days). */
 export const DAILY_WRITE_TARGET: number;
+/** The day's TTL at the guard's first step. */
+export const DAY_TTL_TIGHT_MS: number;
 /** The day's TTL once the guard has tightened it. */
 export const DAY_TTL_RELAXED_MS: number;
 
@@ -68,7 +70,7 @@ export function writesFor(
   liveBase: number | undefined,
 ): number;
 
-/** `normal`, `tight` (no discovery) or `throttle` (and a longer day TTL). */
+/** `normal`, `tight` (no discovery, twenty-minute TTL) or `throttle` (thirty). */
 export function writeGuard(writes: number, target?: number): 'normal' | 'tight' | 'throttle';
 
 /** The day's spend, from the one small query `FeedStore.spend` answers. */
