@@ -9,7 +9,7 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
-import { feedDayKey, spentNow } from './feed.js';
+import { feedDayKey, spentNow, writeGuard } from './feed.js';
 import { PORTUGAL_LEAGUES, fetchPortugalScores } from './portugal.js';
 import {
   TEST_KIND,
@@ -1046,6 +1046,13 @@ const CRON_STALE_MS = 15 * 60 * 1000;
 const REPAIR_STALE_MS = 2 * 60 * 60 * 1000;
 
 /**
+ * The write guard's steps, in the words the status page shows: `tight` is where
+ * discovery stops and the day's boards age twenty minutes, `throttle` where they
+ * age thirty and the client is answered from the cache.
+ */
+const WRITE_STEP_NAME = { normal: 'normal', tight: 'apertado', throttle: 'limitado' };
+
+/**
  * The scheduler's last signal and the last sweep's outcome, shared by the admin
  * panel and the public watchdog. A scheduler-triggered sweep is the fallback for
  * deployments that predate the dedicated ping row.
@@ -1117,6 +1124,9 @@ async function schedulerStatus(store, origin) {
   const spend =
     typeof store.feedSpend === 'function' ? await store.feedSpend(feedDayKey()).catch(() => null) : null;
   const feedWritesToday = spend ? spentNow(spend) : null;
+  // `limitado` is the moment the day passed 85%: from there the client gets the
+  // board from the cache, so it is the number to watch on a busy day.
+  const feedWriteStep = feedWritesToday === null ? null : WRITE_STEP_NAME[writeGuard(feedWritesToday)];
   const healthy = !state.sweepStale && !state.sweepFailed;
   return respond(
     healthy ? 200 : 503,
@@ -1137,6 +1147,7 @@ async function schedulerStatus(store, origin) {
       cronAgeMs: state.cronAgeMs,
       cronStale: state.cronStale,
       feedWritesToday,
+      feedWriteStep,
       now: Date.now(),
     },
     origin,

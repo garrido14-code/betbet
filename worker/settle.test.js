@@ -1099,7 +1099,9 @@ describe('heartbeat freshness', () => {
     const fallbackReply = await send(fallback, 'GET', '/scheduler/status');
     expect(fallbackReply.status).toBe(200);
     // A store that cannot count the feed's writes says so with null.
-    expect((await fallbackReply.json()).feedWritesToday).toBeNull();
+    const fallbackBody = await fallbackReply.json();
+    expect(fallbackBody.feedWritesToday).toBeNull();
+    expect(fallbackBody.feedWriteStep).toBeNull();
 
     // The same number the write guard reads: the day's rows plus the live
     // board's since the day opened.
@@ -1110,7 +1112,9 @@ describe('heartbeat freshness', () => {
     const body = await fresh.json();
     expect(body.ok).toBe(true);
     expect(body.stale).toBe(false);
+    // 2 800 of 3 200 is past 85%: the day is at the hard step.
     expect(body.feedWritesToday).toBe(2800);
+    expect(body.feedWriteStep).toBe('limitado');
 
     // Twenty minutes without a sweep or a ping is the feed window: 503.
     await store.markSchedulerPing(Date.now() - 20 * 60_000);
