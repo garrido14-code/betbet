@@ -490,7 +490,11 @@ describe('XP and ranking', () => {
       prizePoints: 0,
     }));
     store.leaderboard = async (limit) => rows.slice(0, limit);
-    store.allAccounts = async () => rows;
+    // The same read feeds the divisions: a second read of the accounts is a
+    // wasted query, so the route must not make one.
+    store.allAccounts = async () => {
+      throw new Error('a tabela de contas foi lida outra vez');
+    };
     store.playerCount = async () => rows.length;
 
     const board = await (await send(store, 'GET', '/leaderboard', { token: ana.token })).json();

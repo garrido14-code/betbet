@@ -540,10 +540,11 @@ async function leaderboard(request, store, origin) {
   }));
   const you = rows.find((row) => row.you) ?? null;
   const division = Number(account.division) || 1;
-  // Every account, not only the ranked rows: the cut lines and the weekly rank
-  // must not depend on the size of the visible list, and every division must
-  // show the same rule the week end applies, last division included.
-  const accounts = await store.allAccounts();
+  // The rows just read are the whole ladder, so the divisions are built from
+  // them: one read of the accounts per opening, not two. The cut lines and the
+  // weekly rank must not depend on the size of the visible list, and every
+  // division must show the same rule the week end applies, last one included.
+  const accounts = players;
   const byDiv = new Map();
   for (const row of accounts) {
     const d = Number(row.division) || 1;
