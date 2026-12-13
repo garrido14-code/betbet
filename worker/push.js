@@ -749,17 +749,26 @@ export function messageForWeeklyRecap(recap, now = Date.now()) {
  */
 export function messageForLeagueWarning(warning) {
   const division = Number(warning?.division) || 1;
+  const gap = Number(warning?.gap) || 0;
   if (warning?.kind === 'promotion') {
+    const where =
+      gap > 0
+        ? `Estás ${xpText(gap)} XP acima do último lugar de subida da ${division}ª divisão.`
+        : `Estás no último lugar de subida da ${division}ª divisão: o desempate decide.`;
     return {
       title: 'Em zona de promoção',
-      body: `Estás na zona de subida da ${division}ª divisão. O fecho é domingo às 23:59. Toca para ver o ranking.`,
+      body: `${where} O fecho é domingo às 23:59. Toca para ver o ranking.`,
       url: '/',
       tag: `betbet-promo-${warning?.accountId ?? ''}`,
     };
   }
+  const where =
+    gap > 0
+      ? `Faltam ${xpText(gap)} XP para saíres da zona de descida da ${division}ª divisão.`
+      : `Estás empatado com o último lugar seguro da ${division}ª divisão: o desempate decide.`;
   return {
     title: 'Em risco de despromoção',
-    body: `Estás na zona de descida da ${division}ª divisão. O fecho é domingo às 23:59. Toca para ver o ranking.`,
+    body: `${where} O fecho é domingo às 23:59. Toca para ver o ranking.`,
     url: '/',
     tag: `betbet-rel-${warning?.accountId ?? ''}`,
   };

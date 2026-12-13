@@ -1370,11 +1370,13 @@ async function tick(store, origin, options, source = 'primary') {
       const now = Date.now();
       if (isWarningDay(now)) {
         const currentWeek = weekKeyOf(now);
-        const last = await store.getLeagueState('lastWarningWeek');
+        // Its own mark: a warning from the old mid-week pass must not stop the
+        // Sunday one from going out.
+        const last = await store.getLeagueState('lastSundayWarningWeek');
         if (last !== currentWeek) {
           const warnings = await computeLeagueWarnings(store, now);
           if (warnings.length > 0) await notifyLeagueWarnings(store, warnings, options.push, { now });
-          await store.setLeagueState('lastWarningWeek', currentWeek);
+          await store.setLeagueState('lastSundayWarningWeek', currentWeek);
         }
       }
     } catch {
@@ -1979,9 +1981,12 @@ export function divisionCuts(players, division, lastDivision) {
 }
 
 /**
- * Mid-week snapshot of who is in the promotion / relegation zone, so the player
- * can be warned while there is still time to change the outcome. Pure read:
- * it writes nothing and never throws.
+ * Snapshot of who is in the promotion / relegation zone, so the player can be
+ * warned while there is still time to change the outcome. The zones and the
+ * places come from `divisionCuts`, the same rule the week end and the screen
+ * use. `gap` is how many XP separate that player from the line: the margin
+ * above the last promotion place, or the XP still missing to leave the descent.
+ * Pure read: it writes nothing and never throws.
  */
 export async function computeLeagueWarnings(store, now) {
   const accounts = await store.allAccounts();
@@ -1994,16 +1999,23 @@ export async function computeLeagueWarnings(store, now) {
   const lastDivision = Math.max(1, ...byDiv.keys());
   const warnings = [];
   for (const [div, players] of byDiv) {
-    const places = divisionPlaces(players, div, lastDivision);
-    const ranking = weeklyOrder(players);
-    const winners = ranking.filter((p) => (Number(p.weeklyXp) || 0) > 0).slice(0, places.up);
-    const winnerIds = new Set(winners.map((w) => w.id));
-    for (const w of winners) warnings.push({ accountId: w.id, kind: 'promotion', division: div });
-    if (places.down > 0) {
-      const bottom = weeklyBottomOrder(players)
-        .filter((p) => !winnerIds.has(p.id))
-        .slice(0, places.down);
-      for (const p of bottom) warnings.push({ accountId: p.id, kind: 'relegation', division: div });
+    const zone = divisionCuts(players, div, lastDivision);
+    const xpOf = new Map(players.map((p) => [p.id, Number(p.weeklyXp) || 0]));
+    for (const id of zone.upIds) {
+      warnings.push({
+        accountId: id,
+        kind: 'promotion',
+        division: div,
+        gap: zone.up ? Math.max(0, (xpOf.get(id) || 0) - zone.up.xp) : 0,
+      });
+    }
+    for (const id of zone.downIds) {
+      warnings.push({
+        accountId: id,
+        kind: 'relegation',
+        division: div,
+        gap: zone.down ? Math.max(0, zone.down.xp - (xpOf.get(id) || 0)) : 0,
+      });
     }
   }
   return warnings;

@@ -846,6 +846,20 @@ describe('messageForLeagueWarning', () => {
     expect(m.body).toContain('1ª divisão');
     expect(m.tag).toBe('betbet-rel-b');
   });
+  it('names the margin above the last promotion place', () => {
+    const m = messageForLeagueWarning({ accountId: 'a', kind: 'promotion', division: 2, gap: 4.5 });
+    expect(m.body).toContain('4,50 XP acima do último lugar de subida');
+    expect(m.body).toContain('domingo às 23:59');
+  });
+  it('names the XP still missing to leave the descent', () => {
+    const m = messageForLeagueWarning({ accountId: 'b', kind: 'relegation', division: 1, gap: 2 });
+    expect(m.body).toContain('Faltam 2,00 XP para saíres da zona de descida');
+    expect(m.body).toContain('domingo às 23:59');
+  });
+  it('does not promise a way out when the tie decides', () => {
+    const m = messageForLeagueWarning({ accountId: 'b', kind: 'relegation', division: 1, gap: 0 });
+    expect(m.body).toContain('o desempate decide');
+  });
 });
 
 describe('notifyLeagueWarnings', () => {

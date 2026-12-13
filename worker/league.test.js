@@ -335,6 +335,21 @@ describe('computeLeagueWarnings', () => {
     }
   });
 
+  it('reports the XP still missing on each line', async () => {
+    for (let i = 0; i < 12; i += 1) await store.setDivision(`u${i}`, 2);
+    await reg(store, 99);
+    await store.setDivision('u99', 3);
+    const warnings = await computeLeagueWarnings(store, Date.now());
+    const promo = warnings.filter((w) => w.kind === 'promotion');
+    // u0 has 100 XP and the last place that goes up has 90: 10 above the line.
+    expect(promo.find((w) => w.accountId === 'u0').gap).toBe(10);
+    expect(promo.find((w) => w.accountId === 'u1').gap).toBe(0);
+    // The last safe place sits at 50 XP, and both demotees have 0.
+    const rel = warnings.filter((w) => w.kind === 'relegation');
+    expect(rel.length).toBe(2);
+    for (const w of rel) expect(w.gap).toBe(50);
+  });
+
   it('does not warn promotion in division 1', async () => {
     const warnings = await computeLeagueWarnings(store, Date.now());
     const promos = warnings.filter((w) => w.kind === 'promotion');
