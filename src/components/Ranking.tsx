@@ -205,20 +205,18 @@ export function Ranking() {
             VITÓRIAS <b>{you?.wins ?? 0}</b>
           </span>
         </div>
-        {zoneLines.map((line) => (
-          <span
-            key={line.text}
-            className="kicker"
-            style={{
-              display: 'block',
-              marginTop: 6,
-              letterSpacing: '0.04em',
-              color: line.tone === 'up' ? 'var(--lime)' : line.tone === 'down' ? '#ff8a70' : undefined,
-            }}
-          >
-            {line.text}
-          </span>
-        ))}
+        {zoneLines.length > 0 && (
+          <div className="zone-lines">
+            {zoneLines.map((line) => (
+              <span key={line.text} className={`zone-line ${line.tone}`}>
+                {line.text}
+              </span>
+            ))}
+            {zoneLines.some((line) => line.tone !== 'idle') && (
+              <span className="zone-line when">Fecho: domingo às 23:59, hora de Lisboa.</span>
+            )}
+          </div>
+        )}
       </section>
 
       <div className="row kicker" style={{ marginTop: 14 }}>

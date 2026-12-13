@@ -25,6 +25,7 @@ import {
 } from '../lib/progress';
 import { openTour } from '../lib/tour';
 import { START_BALANCE, awaitingResult, betTitle, type Stats, type Wallet } from '../lib/wallet';
+import { loadLeaderboard, weekZoneLines, zoneOf, type ZoneLine } from '../lib/ranking';
 import { IconInfo, IconRefresh } from './Icons';
 
 function statusLabel(status: 'pending' | 'won' | 'lost' | 'cashed' | 'void') {
@@ -137,7 +138,29 @@ export function Account({
   const monthlyXp = syncAccount?.player.monthlyXp ?? 0;
   const trophies = syncAccount?.player.trophies ?? 0;
   const prizePoints = syncAccount?.player.prizePoints ?? 0;
+  // The same two cut lines the week end applies, read from the server.
+  const [zoneLines, setZoneLines] = useState<ZoneLine[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const weeklyXpKey = syncAccount?.player.weeklyXp ?? null;
+  const nickname = syncAccount?.player.nickname ?? '';
+  useEffect(() => {
+    if (!nickname) {
+      setZoneLines([]);
+      return;
+    }
+    let alive = true;
+    loadLeaderboard()
+      .then((board) => {
+        if (!alive) return;
+        const division = board.you?.division ?? syncAccount?.player.division ?? 1;
+        setZoneLines(weekZoneLines(board.you, zoneOf(board, division)));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nickname, weeklyXpKey]);
 
   const withBusy = async (job: () => Promise<void>) => {
     setSyncBusy(true);
@@ -196,6 +219,19 @@ export function Account({
           </span>
         </div>
       </section>
+
+      {zoneLines.length > 0 && (
+        <div className="zone-lines">
+          {zoneLines.map((line) => (
+            <span key={line.text} className={`zone-line ${line.tone}`}>
+              {line.text}
+            </span>
+          ))}
+          {zoneLines.some((line) => line.tone !== 'idle') && (
+            <span className="zone-line when">Fecho: domingo às 23:59, hora de Lisboa.</span>
+          )}
+        </div>
+      )}
 
       {open.length > 0 && (
         <>

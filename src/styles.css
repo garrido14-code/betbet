@@ -2736,6 +2736,40 @@ textarea.backup-box::placeholder {
   text-align: right;
 }
 
+/* ------------------------------------------ the two weekly cut lines, with
+   how many XP are left to cross them. The numbers come from the server, which
+   applies the same rule at the week end. */
+.zone-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(18, 26, 36, 0.5);
+}
+
+.zone-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: #9aa8b4;
+}
+
+.zone-line.up {
+  color: var(--lime);
+}
+
+.zone-line.down {
+  color: #ff8a70;
+}
+
+.zone-line.when {
+  color: #6f7c89;
+  letter-spacing: 0.04em;
+}
+
 /* ------------------------------------------- odds from an unconfirmed feed */
 .odds-unco {
   margin: 0 0 5px;
