@@ -304,6 +304,18 @@ const HELD_BACK_MS = 5 * 60 * 1000;
 export const feedStale = () => heldBackAt > 0 && Date.now() - heldBackAt < HELD_BACK_MS;
 
 /**
+ * When the feed's own answer last carried odds, by the server's clock.
+ *
+ * The heartbeat only says when the referee last looked; this says when this
+ * device last received a board the worker did not hold back. It is what lets a
+ * feed answer clear the warning without waiting for the next status check.
+ * `reply.at` and not the phone's clock: a board stored an hour ago is old, even
+ * if the answer carrying it arrived this second.
+ */
+let confirmedAt = 0;
+export const feedConfirmedAt = () => confirmedAt;
+
+/**
  * Whether the last hand refresh was answered from the cache by the guard.
  *
  * The screen has to say it: the board that comes back is the one already on
@@ -313,8 +325,12 @@ export const feedStale = () => heldBackAt > 0 && Date.now() - heldBackAt < HELD_
 let forcedHeldBack = false;
 export const forcedWasHeldBack = () => forcedHeldBack;
 
-function noteHeldBack(reply: FeedReply, forced = false) {
-  if (reply.throttled !== true) return;
+function noteReply(reply: FeedReply, forced = false) {
+  if (reply.throttled !== true) {
+    const at = typeof reply.at === 'number' && reply.at > 0 ? reply.at : Date.now();
+    if (at > confirmedAt) confirmedAt = at;
+    return;
+  }
   heldBackAt = Date.now();
   if (forced) forcedHeldBack = true;
 }
@@ -425,7 +441,7 @@ export async function fetchDay(
   let pending = LEAGUES.filter((league) => !league.external).map((league) => league.slug);
   try {
     const first = await getFeed({ day: stamp }, signal);
-    noteHeldBack(first);
+    noteReply(first);
     out.push(...parseFeed(first));
     // A league with no fixtures today still arrives as an empty list: what counts
     // as answered is the key being there, not a match coming out of it.
@@ -507,7 +523,7 @@ export async function fetchDay(
       // The endpoint itself did not answer; the rest of the queue may still.
       continue;
     }
-    noteHeldBack(reply);
+    noteReply(reply);
     out.push(...parseFeed(reply));
     const got = new Set(Object.keys(reply.leagues ?? {}));
     pending = pending.filter((slug) => !got.has(slug));
@@ -564,13 +580,13 @@ export async function fetchLive(
   const external = Promise.all([
     getPortugalFeed({ day: 'live', ...externalForce }, signal)
       .then((reply) => {
-        noteHeldBack(reply, force);
+        noteReply(reply, force);
         return parseFeed(reply);
       })
       .catch(() => [] as Match[]),
     getCupsFeed({ day: 'live', ...externalForce }, signal)
       .then((reply) => {
-        noteHeldBack(reply, force);
+        noteReply(reply, force);
         return parseFeed(reply);
       })
       .catch(() => [] as Match[]),
@@ -588,7 +604,7 @@ export async function fetchLive(
       },
       signal,
     );
-    noteHeldBack(reply, force);
+    noteReply(reply, force);
     if (typeof reply.at === 'number' && reply.at > liveAt) liveAt = reply.at;
     return [...parseFeed(reply), ...(await external)];
   } catch {

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { oddText, pts, signed, timeOfDay, xpFmt } from '../lib/format';
-import { STALE_WARNING } from '../lib/freshness';
 import { useAccount, type SweepHeartbeat } from '../lib/account';
 import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
 import { PushAvisos } from './PushAvisos';
@@ -94,7 +93,7 @@ export function Account({
   today,
   checking,
   resultsLabel,
-  resultsStale,
+  oddsNote,
   lastSweep,
   focusBetId,
   onCheck,
@@ -112,8 +111,8 @@ export function Account({
   checking: boolean;
   /** How fresh the referee's verdicts are, already as text. */
   resultsLabel: string;
-  /** True when the last sweep is old enough that the results may be stale. */
-  resultsStale: boolean;
+  /** The line that says why the odds cannot be trusted, or null. */
+  oddsNote: string | null;
   /** What the last sweep found: how many groups answered and how many failed. */
   lastSweep: SweepHeartbeat['lastSweep'];
   /** The ticket a notification opened the app for, highlighted once. */
@@ -281,9 +280,9 @@ export function Account({
         </>
       )}
 
-      {resultsStale ? (
+      {oddsNote ? (
         <span className="results__warn">
-        {STALE_WARNING}
+        {oddsNote}
         </span>
       ) : null}
       <span className="kicker" style={{ display: 'block', marginTop: 8 }}>

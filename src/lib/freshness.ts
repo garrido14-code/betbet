@@ -11,13 +11,24 @@
 export const STALE_RESULTS_MS = 15 * 60 * 1000;
 
 /**
- * The warning's only wording, so every screen that shows it says the same.
+ * The warning when the feed stopped answering: no contact, or an answer older
+ * than the window.
  *
  * It talks about the odds, not the results: the referee keeps confirming
  * results when the odds feed is held back, so blaming the results would be
  * false. The odds are what the screen cannot vouch for.
  */
-export const STALE_WARNING = 'Odds sem confirmação — podem estar velhas.';
+export const NO_CONTACT_WARNING = 'Sem contacto com o servidor — as odds podem estar velhas.';
+
+/**
+ * The warning when the worker held the feed back to stay inside its writes.
+ *
+ * It names the cause, because these odds are not wrong: they are the ones the
+ * server already had, and the guard lets go of them on its own. Saying "sem
+ * contacto" here would blame a server that is answering.
+ */
+export const HELD_BACK_ODDS_WARNING =
+  'Servidor no limite de escritas — as odds vêm da cache e podem estar atrasadas.';
 
 /** Minutes in the freshness window, for wording that quotes it. */
 const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
@@ -58,18 +69,31 @@ export type FeedState = 'unknown' | 'confirmed' | 'unconfirmed';
 /**
  * What the screen may say about the feed.
  *
- * `unknown` is the only silent state, and it lasts only while the first
- * heartbeat is still in flight: the screen must not accuse the feed before it
- * has had a chance to answer. A failed heartbeat is different from silence — it
- * means offline or a server that refused, so the odds on screen cannot be
- * confirmed and the feed counts as `unconfirmed`.
+ * `lastConfirmedAt` is the newest confirmation from either side: the referee's
+ * heartbeat or a feed answer this device received. `unknown` is the only silent
+ * state, and it lasts only while nothing has confirmed and no attempt has
+ * failed. A failed heartbeat is different from silence — it means offline or a
+ * server that refused — but a fresh confirmation still wins: the odds arrived,
+ * and a missed status check does not make them old.
  */
 export function feedState(
   lastConfirmedAt: number | null,
   heartbeatFailed: boolean,
   now: number,
 ): FeedState {
-  if (heartbeatFailed) return 'unconfirmed';
-  if (lastConfirmedAt === null) return 'unknown';
-  return now - lastConfirmedAt > STALE_RESULTS_MS ? 'unconfirmed' : 'confirmed';
+  if (lastConfirmedAt !== null) {
+    return now - lastConfirmedAt > STALE_RESULTS_MS ? 'unconfirmed' : 'confirmed';
+  }
+  return heartbeatFailed ? 'unconfirmed' : 'unknown';
+}
+
+/**
+ * The line a screen shows, chosen by the reason the feed cannot be trusted.
+ *
+ * Held back comes first: the server is answering, so the lost-contact text
+ * would be false even when the heartbeat is also old.
+ */
+export function oddsWarning(state: FeedState, heldBack: boolean): string | null {
+  if (heldBack) return HELD_BACK_ODDS_WARNING;
+  return state === 'unconfirmed' ? NO_CONTACT_WARNING : null;
 }

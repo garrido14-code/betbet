@@ -5,6 +5,7 @@ import {
   LEAGUES,
   bettingOpen,
   buildMarkets,
+  feedConfirmedAt,
   feedStale,
   fetchDay,
   fetchLeagueDay,
@@ -19,7 +20,10 @@ import { observeServerNow, resetClock } from './clock';
  * `budget` competitions one invocation may fetch. An ESPN URL is a failure: the
  * whole point of the feed is that the browser never talks to ESPN.
  */
-function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean } = {}) {
+function endpoint(
+  budget = 20,
+  options: { stalls?: boolean; throttled?: boolean; at?: number } = {},
+) {
   const calls: string[] = [];
   const stored = new Set<string>();
   const impl = async (input: RequestInfo | URL) => {
@@ -37,7 +41,7 @@ function endpoint(budget = 20, options: { stalls?: boolean; throttled?: boolean 
       ok: true,
       json: async () => ({
         day: params.get('day'),
-        at: 1,
+        at: options.at ?? 1,
         leagues,
         missing: [],
         unchanged: [],
@@ -179,6 +183,25 @@ describe('the worker holding the feed back', () => {
 
     // The app can now say the odds are old instead of showing them as fresh.
     expect(feedStale()).toBe(true);
+  });
+
+  it('confirms the odds from a feed answer, without the heartbeat', async () => {
+    vi.stubGlobal('fetch', endpoint(20, { at: 6_000 }).impl);
+    await fetchDay('20261201');
+
+    expect(feedConfirmedAt()).toBe(6_000);
+  });
+
+  it('does not confirm anything from an answer the worker held back', async () => {
+    vi.stubGlobal('fetch', endpoint(20, { at: 7_000 }).impl);
+    await fetchDay('20261201');
+    expect(feedConfirmedAt()).toBe(7_000);
+
+    vi.stubGlobal('fetch', endpoint(20, { at: 9_000, throttled: true }).impl);
+    await fetchDay('20261201');
+
+    // The board came from the cache: its own clock is what may confirm it.
+    expect(feedConfirmedAt()).toBeLessThan(9_000);
   });
 
   it('tells a hand refresh that the board came back from the cache', async () => {

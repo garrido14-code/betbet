@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { STALE_RESULTS_MS, feedState, resultsStale } from './freshness';
+import {
+  HELD_BACK_ODDS_WARNING,
+  NO_CONTACT_WARNING,
+  STALE_RESULTS_MS,
+  feedState,
+  oddsWarning,
+  resultsStale,
+} from './freshness';
 
 const NOW = Date.UTC(2026, 10, 30, 0, 30, 0);
 
@@ -36,8 +43,29 @@ describe('feedState', () => {
     expect(feedState(NOW - STALE_RESULTS_MS - 1, false, NOW)).toBe('unconfirmed');
   });
 
-  it('treats a failed heartbeat as unconfirmed, however recent the last answer', () => {
-    expect(feedState(NOW - 30_000, true, NOW)).toBe('unconfirmed');
+  it('lets a fresh confirmation outvote a failed heartbeat', () => {
+    // The answer arrived a moment ago: a lost status check does not make it old.
+    expect(feedState(NOW - 30_000, true, NOW)).toBe('confirmed');
+  });
+
+  it('treats a failed heartbeat as unconfirmed when nothing confirmed recently', () => {
     expect(feedState(null, true, NOW)).toBe('unconfirmed');
+    expect(feedState(NOW - STALE_RESULTS_MS - 1, true, NOW)).toBe('unconfirmed');
+  });
+});
+
+describe('oddsWarning', () => {
+  it('names the write limit when the server held the odds back', () => {
+    expect(oddsWarning('confirmed', true)).toBe(HELD_BACK_ODDS_WARNING);
+    expect(oddsWarning('unconfirmed', true)).toBe(HELD_BACK_ODDS_WARNING);
+  });
+
+  it('names the lost contact when nothing confirms', () => {
+    expect(oddsWarning('unconfirmed', false)).toBe(NO_CONTACT_WARNING);
+  });
+
+  it('says nothing while the feed is confirmed', () => {
+    expect(oddsWarning('confirmed', false)).toBeNull();
+    expect(oddsWarning('unknown', false)).toBeNull();
   });
 });

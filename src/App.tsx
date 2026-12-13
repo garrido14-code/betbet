@@ -13,12 +13,12 @@ import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { account, heartbeat, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, bettingOpen, buildMarkets, feedStale, forcedWasHeldBack, marketLabel } from './lib/espn';
+import { LEAGUES, bettingOpen, buildMarkets, feedConfirmedAt, feedStale, forcedWasHeldBack, marketLabel } from './lib/espn';
 import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
 import { clearMarks, scoreKey, scoredSince } from './lib/live';
 import type { GoalMark } from './lib/live';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
-import { HELD_BACK_WARNING, STALE_WARNING, feedState } from './lib/freshness';
+import { HELD_BACK_WARNING, feedState, oddsWarning } from './lib/freshness';
 import {
   loadWindow,
   merge,
@@ -164,7 +164,11 @@ export default function App() {
   /** The confirmation step before a bet is accepted with unconfirmed odds. */
   const [askOdds, setAskOdds] = useState(false);
   /** The odds on screen come from a feed the server has not confirmed. */
-  const oddsUnconfirmed = feedState(resultsAt, heartbeatFailed, clock) === 'unconfirmed' || feedStale();
+  const confirmedAt = Math.max(resultsAt ?? 0, feedConfirmedAt()) || null;
+  const oddsState = feedState(confirmedAt, heartbeatFailed, clock);
+  /** Why the odds cannot be trusted right now, or null while they can. */
+  const oddsNote = oddsWarning(oddsState, feedStale());
+  const oddsUnconfirmed = oddsNote !== null;
   const [pull, setPull] = useState(0);
   /** The last refresh was answered from the cache: the odds were not confirmed. */
   const [heldBack, setHeldBack] = useState(false);
@@ -1288,9 +1292,9 @@ export default function App() {
               >
                 {checking ? 'A actualizar…' : 'Actualizar resultados'}
               </button>
-              {oddsUnconfirmed && (
+              {oddsNote && (
                 <span className="results__warn">
-                  {STALE_WARNING}
+                  {oddsNote}
                 </span>
               )}
             </div>
@@ -1461,7 +1465,7 @@ export default function App() {
             today={today}
             checking={checking}
             resultsLabel={resultsLabel}
-            resultsStale={oddsUnconfirmed}
+            oddsNote={oddsNote}
             lastSweep={lastSweep}
             focusBetId={noticeBet ?? focusBet}
             onCheck={checkResults}
