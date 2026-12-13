@@ -470,6 +470,35 @@ describe('XP and ranking', () => {
     expect(board.you).toMatchObject({ rank: 3, xp: 0 });
   });
 
+  it('sends the whole ladder, not only the top hundred', async () => {
+    const ana = await (await register(store, { name: 'Ana', nickname: 'ana' })).json();
+    // 150 players: the hundredth row would be the last of a capped list, and a
+    // division below it would lose rows and draw its cut lines in the wrong
+    // place.
+    const rows = Array.from({ length: 150 }, (_, i) => ({
+      id: i === 0 ? ana.accountId : `id-${i}`,
+      name: `Jogador ${i}`,
+      nickname: i === 0 ? 'ana' : `jogador${i}`,
+      xp: 1000 - i,
+      wins: 0,
+      settled: 0,
+      division: Math.floor(i / 10) + 1,
+      weeklyXp: 10,
+      weeklySettled: 1,
+      monthlyXp: 5,
+      trophies: 0,
+      prizePoints: 0,
+    }));
+    store.leaderboard = async (limit) => rows.slice(0, limit);
+    store.allAccounts = async () => rows;
+    store.playerCount = async () => rows.length;
+
+    const board = await (await send(store, 'GET', '/leaderboard', { token: ana.token })).json();
+    expect(board.total).toBe(150);
+    expect(board.players).toHaveLength(150);
+    expect(board.players[149]).toMatchObject({ nickname: 'jogador149', rank: 150 });
+  });
+
   it('keeps the ladder behind a session', async () => {
     expect((await send(store, 'GET', '/leaderboard')).status).toBe(401);
   });

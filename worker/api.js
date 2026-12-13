@@ -529,7 +529,10 @@ async function leaderboard(request, store, origin) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
 
-  const players = await store.leaderboard(100);
+  // The whole ladder, not the top hundred: a division list must be complete or
+  // its cut lines are drawn in the wrong place. A player below the hundredth
+  // place of the global table would otherwise be missing from their division.
+  const players = await store.leaderboard(100000);
   const rows = players.map((row, index) => ({
     rank: index + 1,
     ...playerOf(row),
@@ -537,9 +540,9 @@ async function leaderboard(request, store, origin) {
   }));
   const you = rows.find((row) => row.you) ?? null;
   const division = Number(account.division) || 1;
-  // The whole ladder, not only the rows on screen: the cut lines and the weekly
-  // rank must not depend on the size of the visible list, and every division
-  // must show the same rule the week end applies, last division included.
+  // Every account, not only the ranked rows: the cut lines and the weekly rank
+  // must not depend on the size of the visible list, and every division must
+  // show the same rule the week end applies, last division included.
   const accounts = await store.allAccounts();
   const byDiv = new Map();
   for (const row of accounts) {
