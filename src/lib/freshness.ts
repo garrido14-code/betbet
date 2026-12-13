@@ -28,7 +28,7 @@ export const NO_CONTACT_WARNING = 'Sem contacto com o servidor — as odds podem
  * contacto" here would blame a server that is answering.
  */
 export const HELD_BACK_ODDS_WARNING =
-  'Servidor no limite de escritas — as odds vêm da cache e podem estar atrasadas.';
+  'Servidor no limite — as odds vêm da última cópia e podem estar atrasadas.';
 
 /** Minutes in the freshness window, for wording that quotes it. */
 const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
@@ -41,7 +41,7 @@ const STALE_MINUTES = Math.round(STALE_RESULTS_MS / 60_000);
  * broken.
  */
 export const HELD_BACK_WARNING =
-  'Odds não confirmadas agora: o servidor está no limite de escritas e devolveu a placa que já tinha. Tenta daqui a pouco.';
+  'Odds não confirmadas agora: o servidor está no limite e devolveu a placa que já tinha. Tenta daqui a pouco.';
 
 /** Marker on odds that come from a feed whose last confirmation is old. */
 export const UNCONFIRMED_ODDS_TAG = 'Odds por confirmar';
