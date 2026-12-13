@@ -744,9 +744,9 @@ img {
 
 .odd__k {
   font-family: var(--mono);
-  font-size: 8.5px;
+  font-size: 9.5px;
   letter-spacing: 0.09em;
-  color: #7d8a97;
+  color: #a7b4c0;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -822,7 +822,8 @@ img {
 }
 
 .odd.big .odd__k {
-  font-size: 9.5px;
+  font-size: 10.5px;
+  color: #b3c0cc;
 }
 
 .mkts-label {
