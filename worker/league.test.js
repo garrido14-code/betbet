@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  handleApi,
   finalizeLeagues,
   finalizeWeek,
   finalizeWeekIfNeeded,
@@ -291,6 +292,89 @@ describe('finalizeMonthIfNeeded', () => {
     const u0 = await store.accountById('u0');
     expect(Number(u0.prizePoints)).toBeGreaterThan(0);
     expect(Number(u0.monthlyXp)).toBe(0);
+  });
+});
+
+describe('Sunday warning in the tick', () => {
+  const SUNDAY = Date.parse('2026-12-13T12:00:00Z');
+  const SUNDAY_LATE = Date.parse('2026-12-13T21:30:00Z');
+
+  /** Twelve active players in division 2, one player below them, one phone each. */
+  async function setup() {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(SUNDAY));
+    const store = memoryStore();
+    for (let i = 0; i < 12; i += 1) await reg(store, i);
+    for (let i = 0; i < 12; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+      await store.recordLeagueXp(`u${i}`, xp, SUNDAY, 1);
+      await store.setDivision(`u${i}`, 2);
+      await store.savePushSub(
+        `u${i}`,
+        { endpoint: `https://push.example/${i}`, p256dh: 'p'.repeat(80), auth: 'a'.repeat(20) },
+        SUNDAY,
+      );
+    }
+    await reg(store, 99);
+    await store.setDivision('u99', 3);
+    // The one-time division migration would reshuffle the board by total XP;
+    // a live store has this mark already.
+    await store.setLeagueState('divisionsAssignedV1', '1');
+    return store;
+  }
+
+  /** Counts every delivery attempt, sent or failed, one per phone. */
+  function track(store) {
+    const attempts = [];
+    const original = store.notePushDelivery.bind(store);
+    store.notePushDelivery = async (endpoint, accountId, status, now) => {
+      attempts.push({ endpoint, accountId, status });
+      return original(endpoint, accountId, status, now);
+    };
+    return attempts;
+  }
+
+  function tick(store) {
+    return handleApi(
+      new Request('https://betbet.test/api/tick', {
+        method: 'GET',
+        headers: { authorization: 'Bearer segredo' },
+      }),
+      store,
+      {
+        tickToken: 'segredo',
+        tick: async () => null,
+        push: { publicKey: 'k', privateJwk: { d: 'd', x: 'x', y: 'y' }, subject: 's' },
+      },
+    );
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('warns the two promotion and the two relegation places once, not twice', async () => {
+    const store = await setup();
+    const attempts = track(store);
+
+    expect((await tick(store)).status).toBe(200);
+    expect(attempts.length).toBe(4);
+    expect(attempts.map((a) => a.accountId).sort()).toEqual(['u0', 'u1', 'u10', 'u11']);
+
+    // A second tick later the same Sunday finds the week already warned.
+    vi.setSystemTime(new Date(SUNDAY_LATE));
+    expect((await tick(store)).status).toBe(200);
+    expect(attempts.length).toBe(4);
+  });
+
+  it('is not blocked by the old Wednesday mark', async () => {
+    const store = await setup();
+    // The mid-week pass left this mark before the Sunday warning existed.
+    await store.setLeagueState('lastWarningWeek', weekKeyOf(SUNDAY));
+    const attempts = track(store);
+
+    expect((await tick(store)).status).toBe(200);
+    expect(attempts.length).toBe(4);
   });
 });
 
