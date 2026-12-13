@@ -428,10 +428,17 @@ export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{ 
 export function weeklyOrder<T extends { nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>(
   players: T[],
 ): T[];
+/** How many places the week end moves in one division, under the one ladder rule. */
+export function divisionPlaces(
+  players: unknown[],
+  division: number,
+  lastDivision: number,
+): { up: number; down: number };
 /** The two cut lines of one division, read with the orders the week end moves on. */
 export function divisionCuts(
   players: Array<{ id?: string; nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>,
   division: number,
+  lastDivision: number,
 ): {
   division: number;
   players: number;

@@ -536,11 +536,25 @@ async function leaderboard(request, store, origin) {
   }));
   const you = rows.find((row) => row.you) ?? null;
   const division = Number(account.division) || 1;
-  // The whole division, not only the rows on screen: the cut lines and the
-  // weekly rank must not depend on the size of the visible list. Nothing here
-  // needs the other divisions, so the store reads this one only.
-  const inDivision = await store.divisionAccounts(division);
-  const zone = divisionCuts(inDivision, division);
+  // The whole ladder, not only the rows on screen: the cut lines and the weekly
+  // rank must not depend on the size of the visible list, and every division
+  // must show the same rule the week end applies, last division included.
+  const accounts = await store.allAccounts();
+  const byDiv = new Map();
+  for (const row of accounts) {
+    const d = Number(row.division) || 1;
+    if (!byDiv.has(d)) byDiv.set(d, []);
+    byDiv.get(d).push(row);
+  }
+  const lastDivision = Math.max(1, ...byDiv.keys());
+  const zones = [...byDiv.keys()]
+    .sort((a, b) => a - b)
+    .map((d) => {
+      const cuts = divisionCuts(byDiv.get(d), d, lastDivision);
+      return { division: cuts.division, players: cuts.players, up: cuts.up, down: cuts.down };
+    });
+  const inDivision = byDiv.get(division) ?? [];
+  const zone = divisionCuts(inDivision, division, lastDivision);
   const weeklyRank = weeklyOrder(inDivision).findIndex((row) => row.id === account.id) + 1 || null;
   const weeklyZone = zone.upIds.includes(account.id)
     ? 'up'
@@ -553,6 +567,7 @@ async function leaderboard(request, store, origin) {
       players: rows,
       you: you ? { ...you, weeklyRank, weeklyZone } : null,
       zone: { division: zone.division, players: zone.players, up: zone.up, down: zone.down },
+      zones,
       total: await store.playerCount(),
     },
     origin,
@@ -1606,6 +1621,7 @@ export async function finalizeWeek(store, weekKey) {
   const trophyOf = new Map(inWeek.map((a) => [a.id, false]));
   const rankOf = new Map();
   const divisions = [...allByDiv.keys()].sort((a, b) => a - b);
+  const lastDivision = divisions[divisions.length - 1] ?? 1;
   for (const div of divisions) {
     const divAll = allByDiv.get(div);
     const weekPlayers = byDiv.get(div) || [];
@@ -1635,7 +1651,8 @@ export async function finalizeWeek(store, weekKey) {
       trophyOf.set(p.id, true);
       newDiv.set(p.id, newDivision);
     }
-    if (divAll.length >= 10) {
+    const places = divisionPlaces(divAll, div, lastDivision);
+    if (places.down > 0) {
       // Only players who settled at least one ticket this week can be demoted;
       // inactive players are frozen in place (mirrors the activity gate for promotion).
       const activeAll = divAll.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
@@ -1645,7 +1662,7 @@ export async function finalizeWeek(store, weekKey) {
           (Number(a.wins) || 0) - (Number(b.wins) || 0) ||
           String(b.nickname).localeCompare(String(a.nickname)),
       );
-      const demotees = bottomRanking.filter((p) => !winnerIds.has(p.id)).slice(0, 2);
+      const demotees = bottomRanking.filter((p) => !winnerIds.has(p.id)).slice(0, places.down);
       for (const p of demotees) {
         if ((p.finalizedWeek ?? null) === weekKey) continue;
         // Single atomic write: division + finalized marker.
@@ -1895,17 +1912,34 @@ function weeklyBottomOrder(players) {
 }
 
 /**
+ * How many places the week end moves in one division, under one rule: the first
+ * division has nowhere to go up, the last division has nowhere to go down, and
+ * a descent needs at least ten players. The screen, the week end and the push
+ * warnings all read this function, so they cannot disagree.
+ */
+export function divisionPlaces(players, division, lastDivision) {
+  const div = Number(division) || 1;
+  const last = Math.max(Number(lastDivision) || 1, div);
+  const list = Array.isArray(players) ? players : [];
+  return {
+    up: div > 1 ? 2 : 0,
+    down: div < last && list.length >= 10 ? 2 : 0,
+  };
+}
+
+/**
  * The two cut lines of one division: the XP of the last place that goes up, and
  * the XP of the first place that stays. The orders and the number of places are
  * the ones `finalizeWeek` uses, so the screen and the week end cannot disagree.
  * `upIds` and `downIds` are the players those places move, and they stay on the
  * server (the response sends only the lines).
  */
-export function divisionCuts(players, division) {
+export function divisionCuts(players, division, lastDivision) {
   const div = Number(division) || 1;
   const list = Array.isArray(players) ? players : [];
-  const upPlaces = div > 1 ? 2 : 0;
-  const downPlaces = list.length >= 10 ? 2 : 0;
+  const places = divisionPlaces(list, div, lastDivision);
+  const upPlaces = places.up;
+  const downPlaces = places.down;
   // A winner needs weekly XP, exactly as in `finalizeWeek`.
   const winners = weeklyOrder(list)
     .filter((p) => weekXp(p) > 0)
@@ -1947,19 +1981,18 @@ export async function computeLeagueWarnings(store, now) {
     if (!byDiv.has(d)) byDiv.set(d, []);
     byDiv.get(d).push(a);
   }
+  const lastDivision = Math.max(1, ...byDiv.keys());
   const warnings = [];
   for (const [div, players] of byDiv) {
-    const winnerCount = div === 1 ? 3 : 2;
+    const places = divisionPlaces(players, div, lastDivision);
     const ranking = weeklyOrder(players);
-    const winners = ranking.filter((p) => (Number(p.weeklyXp) || 0) > 0).slice(0, winnerCount);
+    const winners = ranking.filter((p) => (Number(p.weeklyXp) || 0) > 0).slice(0, places.up);
     const winnerIds = new Set(winners.map((w) => w.id));
-    if (div > 1) {
-      for (const w of winners) warnings.push({ accountId: w.id, kind: 'promotion', division: div });
-    }
-    if (players.length >= 10) {
+    for (const w of winners) warnings.push({ accountId: w.id, kind: 'promotion', division: div });
+    if (places.down > 0) {
       const bottom = weeklyBottomOrder(players)
         .filter((p) => !winnerIds.has(p.id))
-        .slice(0, 2);
+        .slice(0, places.down);
       for (const p of bottom) warnings.push({ accountId: p.id, kind: 'relegation', division: div });
     }
   }

@@ -11,6 +11,7 @@ import {
   loadLeaderboard,
   weekCutIndexes,
   weekZoneLines,
+  zoneOf,
   type Leaderboard,
   type LeaderRow,
   type WeekCuts,
@@ -137,7 +138,7 @@ export function Ranking() {
         a.nickname.localeCompare(b.nickname),
     );
   }
-  const zoneLines = weekZoneLines(you, board?.zone ?? null);
+  const zoneLines = weekZoneLines(you, zoneOf(board, division));
 
   const renderRows = (
     rows: LeaderRow[],
@@ -275,8 +276,9 @@ export function Ranking() {
                   weeklyByDiv.get(d)!,
                   (r) => r.weeklyXp,
                   'XP SEM',
-                  // The server sends the cuts of this player's division only.
-                  board.zone && board.zone.division === d ? weekCutIndexes(weeklyByDiv.get(d)!, board.zone) : null,
+                  // The server sends the cuts of every division, read with the
+                  // same rule the week end applies.
+                  weekCutIndexes(weeklyByDiv.get(d)!, zoneOf(board, d)),
                 )}
               </div>
             </div>
@@ -329,8 +331,9 @@ export function Ranking() {
       </p>
       <p className="muted" style={{ marginTop: 10 }}>
         <b>Liga semanal (Seg 00:00 → Dom 23:59, hora de Lisboa):</b> no fim de cada semana os primeiros de
-        cada divisão sobem e os últimos descem (só se a divisão tiver 10 ou mais jogadores). Precisas de ter
-        liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Só vencem prémios quem tiver
+        cada divisão sobem e os últimos descem (só se a divisão tiver 10 ou mais jogadores). A 1.ª divisão não
+        sobe, porque não há nenhuma acima. A última divisão não desce, porque não há nenhuma abaixo. Precisas
+        de ter liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Só vencem prémios quem tiver
         XP semanal &gt; 0 (1.ª divisão 100/50/25 pts, 2.ª divisão 25/12 pts, restantes 12/6 pts).
       </p>
       <p className="muted" style={{ marginTop: 10 }}>

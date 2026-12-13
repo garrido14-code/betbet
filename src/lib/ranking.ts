@@ -48,8 +48,20 @@ export interface Leaderboard {
         weeklyZone: 'up' | 'down' | null;
       })
     | null;
+  /** The player's own division, as before. */
   zone: DivisionZone;
+  /** The cut lines of every division, read with the same rule as the week end. */
+  zones: DivisionZone[];
   total: number;
+}
+
+/** The cut lines of one division, last division and first division included. */
+export function zoneOf(board: Leaderboard | null, division: number): DivisionZone | null {
+  if (!board) return null;
+  return (
+    board.zones?.find((zone) => zone.division === division) ??
+    (board.zone?.division === division ? board.zone : null)
+  );
 }
 
 

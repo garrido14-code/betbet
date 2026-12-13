@@ -81,6 +81,9 @@ describe('weekly finalization promotion/demotion/prizes', () => {
       const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
       await store.recordLeagueXp(`u${i}`, xp, past, 1);
     }
+    // A division below 1, so the first division is not the last one.
+    await reg(store, 99);
+    await store.setDivision('u99', 2);
     // set marker to past week
     await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
   });
@@ -320,6 +323,10 @@ describe('computeLeagueWarnings', () => {
   });
 
   it('warns bottom 2 active players of relegation when division has >= 10', async () => {
+    // The last division never descends, so a division above it must exist.
+    for (let i = 0; i < 12; i += 1) await store.setDivision(`u${i}`, 2);
+    await reg(store, 99);
+    await store.setDivision('u99', 3);
     const warnings = await computeLeagueWarnings(store, Date.now());
     const rels = warnings.filter((w) => w.kind === 'relegation');
     expect(rels.length).toBe(2);
@@ -333,8 +340,19 @@ describe('computeLeagueWarnings', () => {
     const s = memoryStore();
     for (let i = 0; i < 5; i += 1) await reg(s, i);
     const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
-    for (let i = 0; i < 5; i += 1) await s.recordLeagueXp(`u${i}`, 10, past, 1);
+    for (let i = 0; i < 5; i += 1) {
+      await s.setDivision(`u${i}`, 2);
+      await s.recordLeagueXp(`u${i}`, 10, past, 1);
+    }
+    await reg(s, 99);
+    await s.setDivision('u99', 3);
     const warnings = await computeLeagueWarnings(s, Date.now());
+    expect(warnings.filter((w) => w.kind === 'relegation').length).toBe(0);
+  });
+
+  it('does not warn relegation in the last division', async () => {
+    // Everyone sits in the only division: there is no division below it.
+    const warnings = await computeLeagueWarnings(store, Date.now());
     expect(warnings.filter((w) => w.kind === 'relegation').length).toBe(0);
   });
 
@@ -343,7 +361,7 @@ describe('computeLeagueWarnings', () => {
     // inactive: the second promotion place is u1, and the last safe place is the
     // highest of the five 50s.
     const players = (await store.allAccounts()).filter((row) => Number(row.division) === 1);
-    const cuts = divisionCuts(players, 1);
+    const cuts = divisionCuts(players, 1, 2);
     expect(cuts.up).toBeNull();
     expect(cuts.down).toEqual({ places: 2, xp: 50 });
   });
@@ -364,8 +382,11 @@ describe('computeLeagueWarnings', () => {
       // Same weekly XP and same wins: only the nickname decides who goes down.
       await tied.recordLeagueXp(`u${i}`, 20, past, 1);
     }
-    const players = await tied.allAccounts();
-    const cuts = divisionCuts(players, 2);
+    // A division below 2, so 2 is not the last one.
+    await reg(tied, 99);
+    await tied.setDivision('u99', 3);
+    const players = (await tied.allAccounts()).filter((row) => Number(row.division) === 2);
+    const cuts = divisionCuts(players, 2, 3);
     expect(cuts.up).toEqual({ places: 2, xp: 20 });
     expect(cuts.upIds).toEqual(['u0', 'u1']);
     expect(cuts.down).toEqual({ places: 2, xp: 20 });
@@ -381,6 +402,24 @@ describe('computeLeagueWarnings', () => {
     expect(after.get('u8')).toBe(3);
   });
 
+  it('does not move anyone down in the last division', async () => {
+    const last = memoryStore();
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 10; i += 1) {
+      await reg(last, i);
+      await last.setDivision(`u${i}`, 2);
+      await last.recordLeagueXp(`u${i}`, 20, past, 1);
+    }
+    const players = await last.allAccounts();
+    expect(divisionCuts(players, 2, 2).down).toBeNull();
+    await finalizeWeek(last, weekKeyOf(past));
+    // The top still goes up; the bottom of the last division has nowhere to go.
+    for (const id of ['u9', 'u8']) {
+      const row = await last.accountById(id);
+      expect(Number(row.division)).toBe(2);
+    }
+  });
+
   it('ignores inactive players (frozen) in relegation', async () => {
     // rebuild a scenario where u10,u11 have 0 settled (inactive) -> not eligible for demotion
     const s = memoryStore();
@@ -388,8 +427,12 @@ describe('computeLeagueWarnings', () => {
     const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
     for (let i = 0; i < 10; i += 1) {
       const xp = i < 3 ? 100 - i * 10 : 50;
+      await s.setDivision(`u${i}`, 2);
       await s.recordLeagueXp(`u${i}`, xp, past, 1);
     }
+    for (let i = 10; i < 12; i += 1) await s.setDivision(`u${i}`, 2);
+    await reg(s, 99);
+    await s.setDivision('u99', 3);
     // u10,u11 left inactive (no recordLeagueXp)
     const warnings = await computeLeagueWarnings(s, Date.now());
     const rels = warnings.filter((w) => w.kind === 'relegation');
