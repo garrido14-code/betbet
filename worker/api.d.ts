@@ -363,6 +363,8 @@ export interface SyncStore {
   /** When the feed last answered every group a sweep asked about. */
   markConfirmed(at: number): Promise<void>;
   lastConfirmed(): Promise<number | null>;
+  /** What the feed has written for one day, read from its own rows. */
+  feedSpend?(day: string): Promise<{ dayTotal: number; liveTotal: number; liveBase: number } | null>;
   /** One row per browser; the endpoint is the only address a result is pushed to. */
   savePushSub(accountId: string, sub: PushSubscriptionRow, now: number): Promise<void>;
   pushSubsFor(accountId: string): Promise<PushSubscriptionRow[]>;

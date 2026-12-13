@@ -9,6 +9,7 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
+import { feedDayKey, spentNow } from './feed.js';
 import { PORTUGAL_LEAGUES, fetchPortugalScores } from './portugal.js';
 import {
   TEST_KIND,
@@ -1109,6 +1110,13 @@ async function schedulerState(store, now = Date.now()) {
  */
 async function schedulerStatus(store, origin) {
   const state = await schedulerState(store);
+  // What the feed has written for today, in the same count the write guard
+  // reads: the day's rows plus the live board's since the day opened. It is a
+  // read-only number, for checking on a busy day whether the 85% step was hit.
+  // `null` when the store cannot answer or the feed has never written.
+  const spend =
+    typeof store.feedSpend === 'function' ? await store.feedSpend(feedDayKey()).catch(() => null) : null;
+  const feedWritesToday = spend ? spentNow(spend) : null;
   const healthy = !state.sweepStale && !state.sweepFailed;
   return respond(
     healthy ? 200 : 503,
@@ -1128,6 +1136,7 @@ async function schedulerStatus(store, origin) {
       lastCronAt: state.lastCronAt,
       cronAgeMs: state.cronAgeMs,
       cronStale: state.cronStale,
+      feedWritesToday,
       now: Date.now(),
     },
     origin,
@@ -4031,6 +4040,26 @@ export function d1Store(db) {
     async pruneLegs(cutoff) {
       await ensure();
       await db.prepare("DELETE FROM bet_legs WHERE status <> 'pending' AND settled_at <= ?").bind(cutoff).run();
+    },
+    /**
+     * What the feed has written for one day, in the same count the write guard
+     * reads. One read, no write; `null` before the feed tables exist.
+     */
+    async feedSpend(day) {
+      try {
+        const { results } = await db
+          .prepare(
+            'SELECT (SELECT COALESCE(SUM(writes), 0) FROM feed_league WHERE day = ?) AS day_total,' +
+              " (SELECT COALESCE(SUM(writes), 0) FROM feed_league WHERE day = 'live') AS live_total," +
+              ' (SELECT live_base FROM feed_budget WHERE day = ?) AS live_base',
+          )
+          .bind(day, day)
+          .all();
+        const row = (results ?? [])[0] ?? {};
+        return { dayTotal: row.day_total ?? 0, liveTotal: row.live_total ?? 0, liveBase: row.live_base ?? 0 };
+      } catch {
+        return null;
+      }
     },
   };
 }

@@ -1034,3 +1034,22 @@ describe('/admin/repair-league over D1', () => {
     expect((await store.claimedAccountsSince(0)).sort()).toEqual(['a1', 'a2']);
   });
 });
+
+describe('the feed writes a day', () => {
+  it('counts the live board only since the day opened, in one read', async () => {
+    // Before the feed has ever written, there is nothing to count.
+    expect(await store.feedSpend(DAY)).toBeNull();
+
+    db.exec(
+      'CREATE TABLE feed_league (day TEXT, slug TEXT, writes INTEGER, PRIMARY KEY (day, slug));' +
+        'CREATE TABLE feed_budget (day TEXT PRIMARY KEY, live_base INTEGER, at INTEGER);',
+    );
+    db.exec(
+      `INSERT INTO feed_league (day, slug, writes) VALUES ('${DAY}', 'eng.1', 10);` +
+        "INSERT INTO feed_league (day, slug, writes) VALUES ('live', 'eng.1', 7);" +
+        `INSERT INTO feed_budget (day, live_base, at) VALUES ('${DAY}', 4, 0);`,
+    );
+
+    expect(await store.feedSpend(DAY)).toEqual({ dayTotal: 10, liveTotal: 7, liveBase: 4 });
+  });
+});

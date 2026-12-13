@@ -1096,14 +1096,21 @@ describe('heartbeat freshness', () => {
 
     const fallback = memoryStore();
     await fallback.markSweep(Date.now(), { ok: true, trigger: 'scheduler', groups: 0, fetched: 0, failed: 0 });
-    expect((await send(fallback, 'GET', '/scheduler/status')).status).toBe(200);
+    const fallbackReply = await send(fallback, 'GET', '/scheduler/status');
+    expect(fallbackReply.status).toBe(200);
+    // A store that cannot count the feed's writes says so with null.
+    expect((await fallbackReply.json()).feedWritesToday).toBeNull();
 
+    // The same number the write guard reads: the day's rows plus the live
+    // board's since the day opened.
+    store.feedSpend = async () => ({ dayTotal: 2000, liveTotal: 900, liveBase: 100 });
     await store.markSchedulerPing(Date.now());
     const fresh = await send(store, 'GET', '/scheduler/status');
     expect(fresh.status).toBe(200);
     const body = await fresh.json();
     expect(body.ok).toBe(true);
     expect(body.stale).toBe(false);
+    expect(body.feedWritesToday).toBe(2800);
 
     // Twenty minutes without a sweep or a ping is the feed window: 503.
     await store.markSchedulerPing(Date.now() - 20 * 60_000);
