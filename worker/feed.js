@@ -71,14 +71,16 @@ const WRITE_HARD = 0.85;
 export const DAY_TTL_TIGHT_MS = 20 * 60 * 1000;
 
 /**
- * The day's TTL at the hard step: fewer refetches, older odds.
+ * The day's TTL at the hard step: fewer refetches, older odds still.
  *
- * Thirty, and not fifteen: at fifteen the day still closed at 3 370 writes
- * with the odds of the busiest days (a `saved` of 8 in every tick), which is
- * 102 448 a month against the 100 000 allowed. Thirty closes it at 3 226 (98
- * 070 a month) and still only applies after 85% of the day has been spent, so
- * the odds on screen are the ten-minute ones for most of the day — and the
- * client's own poll keeps refreshing what it shows either way.
+ * The next step after the twenty minutes of `DAY_TTL_TIGHT_MS`. Thirty, and
+ * not fifteen: at fifteen the day still closed at 3 370 writes with the odds of
+ * the busiest days (a `saved` of 8 in every tick), which is 102 448 a month
+ * against the 100 000 allowed. Thirty closes it at 3 226 (98 070 a month). It
+ * applies only after 85% of the day has been spent; from 50% the boards are
+ * already at twenty minutes, so a busy day never falls back to the ten-minute
+ * TTL of a quiet one once it is half spent. The client's own poll keeps
+ * refreshing what it shows either way.
  */
 export const DAY_TTL_RELAXED_MS = 30 * 60 * 1000;
 
