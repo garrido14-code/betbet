@@ -12,6 +12,18 @@ import { fingerprint } from './backup';
 
 const KEY = 'betbet.account.v2';
 
+/** One closed week, as the server keeps it for the player who missed the push. */
+export interface WeekRecap {
+  /** The Monday of that week, as `YYYY-MM-DD`. */
+  week: string | null;
+  /** Where the player finished inside the division. */
+  rank: number | null;
+  weeklyXp: number;
+  oldDivision: number;
+  newDivision: number;
+  prizePoints: number;
+}
+
 export interface Player {
   name: string;
   nickname: string;
@@ -25,6 +37,20 @@ export interface Player {
   monthlyXp: number;
   trophies: number;
   prizePoints: number;
+  /** The last week end, or null when this account never closed a week. */
+  lastWeek: WeekRecap | null;
+}
+
+function weekRecapOf(raw: any): WeekRecap | null {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    week: typeof raw.week === 'string' ? raw.week : null,
+    rank: Number(raw.rank) || null,
+    weeklyXp: Number(raw.weeklyXp) || 0,
+    oldDivision: Number(raw.oldDivision) || 1,
+    newDivision: Number(raw.newDivision) || 1,
+    prizePoints: Number(raw.prizePoints) || 0,
+  };
 }
 
 export interface AccountState {
@@ -69,6 +95,7 @@ function playerOf(raw: any): Player {
     monthlyXp: Number(raw?.monthlyXp) || 0,
     trophies: Number(raw?.trophies) || 0,
     prizePoints: Number(raw?.prizePoints) || 0,
+    lastWeek: weekRecapOf(raw?.lastWeek),
   };
 }
 

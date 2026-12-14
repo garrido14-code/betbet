@@ -40,6 +40,12 @@ function countOf(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The week a close belongs to, as day/month: `2026-12-07` becomes `07/12`. */
+function weekLabel(key: string) {
+  const [, month, day] = key.split('-');
+  return month && day ? `${day}/${month}` : key;
+}
+
 function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: number }> }) {
   if (timeline.length < 2) return null;
   const w = 300;
@@ -137,6 +143,15 @@ export function Account({
   const monthlyXp = syncAccount?.player.monthlyXp ?? 0;
   const trophies = syncAccount?.player.trophies ?? 0;
   const prizePoints = syncAccount?.player.prizePoints ?? 0;
+  // The last week end, kept on the server: a missed push still has a place.
+  const lastWeek = syncAccount?.player.lastWeek ?? null;
+  const lastWeekChange = !lastWeek
+    ? ''
+    : lastWeek.newDivision < lastWeek.oldDivision
+      ? `Subiste para a ${lastWeek.newDivision}ª divisão`
+      : lastWeek.newDivision > lastWeek.oldDivision
+        ? `Desceste para a ${lastWeek.newDivision}ª divisão`
+        : `Ficaste na ${lastWeek.newDivision}ª divisão`;
   // The same two cut lines the week end applies, read from the server.
   const [zoneLines, setZoneLines] = useState<ZoneLine[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -526,6 +541,19 @@ export function Account({
             <b>{xpFmt(xp)} XP</b>
             <span> semana {xpFmt(weeklyXp)} · mês {xpFmt(monthlyXp)} · {trophies} troféus · {pts(prizePoints)} pts prémio</span>
           </div>
+          {lastWeek && (
+            <div className="week-recap">
+              <span className="kicker">
+                Último fecho{lastWeek.week ? ` · ${weekLabel(lastWeek.week)}` : ''}
+              </span>
+              <b>{lastWeek.rank ? `#${lastWeek.rank} na divisão` : 'Divisão'}</b>
+              <span>
+                {xpFmt(lastWeek.weeklyXp)} XP
+                {lastWeek.prizePoints > 0 ? ` · +${pts(lastWeek.prizePoints)} pts de prémio` : ''} ·{' '}
+                {lastWeekChange}
+              </span>
+            </div>
+          )}
           <button
             type="button"
             className="cta ghost sync-btn"

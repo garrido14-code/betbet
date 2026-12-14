@@ -272,6 +272,28 @@ describe('finalizeWeek recaps', () => {
     expect(Array.isArray(r.recaps)).toBe(true);
     expect(r.recaps.length).toBeGreaterThan(0);
   });
+
+  it('keeps the same close on the account, so a missed push still shows', async () => {
+    const store = memoryStore();
+    for (let i = 0; i < 12; i += 1) await reg(store, i);
+    const past = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 12; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+      await store.recordLeagueXp(`u${i}`, xp, past, 1);
+    }
+    await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
+    const r = await finalizeLeagues(store, Date.now());
+    const recap = r.recaps.find((row) => row.accountId === 'u0');
+    const kept = JSON.parse((await store.accountById('u0')).lastRecap);
+    expect(kept).toEqual({
+      week: weekKeyOf(past),
+      rank: recap.rank,
+      weeklyXp: recap.weeklyXp,
+      oldDivision: recap.oldDivision,
+      newDivision: recap.newDivision,
+      prizePoints: recap.prizePoints,
+    });
+  });
 });
 
 describe('finalizeMonthIfNeeded', () => {

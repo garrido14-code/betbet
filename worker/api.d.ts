@@ -25,6 +25,8 @@ export interface SyncAccount {
   finalizedMonth?: string | null;
   trophies?: number;
   prizePoints?: number;
+  /** The last closed week as JSON, written by the week end. */
+  lastRecap?: string | null;
 }
 
 /** One entry of the admin audit trail: what was done, to whom, and whether it worked. */
@@ -96,6 +98,19 @@ export interface Player {
   weeklySettled?: number;
   trophies?: number;
   prizePoints?: number;
+  /** The last week end: where the player finished and where they go next. */
+  lastWeek: WeekRecap | null;
+}
+
+/** One closed week as the account keeps it, for the player who missed the push. */
+export interface WeekRecap {
+  /** The Monday of that week, as `YYYY-MM-DD`. */
+  week: string | null;
+  rank: number | null;
+  weeklyXp: number;
+  oldDivision: number;
+  newDivision: number;
+  prizePoints: number;
 }
 
 export interface SettledLeg {
@@ -245,6 +260,8 @@ export interface SyncStore {
   addScore(id: string, score: { xp: number; wins: number; settled: number }): Promise<void>;
   setDivision(id: string, division: number): Promise<void>;
   finalizeWeekPlayer(id: string, prizePoints: number, trophies: number, division: number, weekKey: string): Promise<void>;
+  /** Keeps the last close on the account itself; absent from older test stores. */
+  saveWeekRecap?(id: string, recap: string): Promise<void>;
   finalizeMonthPlayer(id: string, prizePoints: number, trophies: number, monthKey: string): Promise<void>;
   recordLeagueXp(id: string, xp: number, now: number, settledInc?: number): Promise<void>;
   repairLeagueCounters(id: string, payload: { weeklyXp: number; monthlyXp: number; weekKey: string | null; monthKey: string | null; weeklySettled: number }): Promise<void>;

@@ -382,6 +382,28 @@ async function auth(request, store) {
   return store.accountByToken(await sha256(token));
 }
 
+/**
+ * The last close as it was stored, read back safely: a broken or missing row is
+ * simply no close to show.
+ */
+function weekRecapOf(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      week: typeof parsed.week === 'string' ? parsed.week : null,
+      rank: Number(parsed.rank) || null,
+      weeklyXp: Number(parsed.weeklyXp) || 0,
+      oldDivision: Number(parsed.oldDivision) || 1,
+      newDivision: Number(parsed.newDivision) || 1,
+      prizePoints: Number(parsed.prizePoints) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The public shape of a player: the profile and the ranking numbers. */
 function playerOf(row) {
   return {
@@ -398,6 +420,8 @@ function playerOf(row) {
     weeklySettled: Number(row.weeklySettled) || 0,
     trophies: Number(row.trophies) || 0,
     prizePoints: Number(row.prizePoints) || 0,
+    // The last week end, so a phone that missed the push still finds it here.
+    lastWeek: weekRecapOf(row.lastRecap),
   };
 }
 
@@ -1709,7 +1733,7 @@ export async function finalizeWeek(store, weekKey) {
   }
   for (const a of inWeek) {
     if ((Number(a.weeklySettled) || 0) < 1) continue;
-    recaps.push({
+    const recap = {
       accountId: a.id,
       nickname: a.nickname,
       weeklyXp: Number(a.weeklyXp) || 0,
@@ -1718,7 +1742,21 @@ export async function finalizeWeek(store, weekKey) {
       prizePoints: prizeOf.get(a.id) || 0,
       trophy: trophyOf.get(a.id) || false,
       rank: rankOf.get(a.id) ?? null,
-    });
+    };
+    // The close is kept on the account as well as pushed: a player who misses
+    // the notification reads the same numbers later in the Conta tab.
+    await store.saveWeekRecap?.(
+      a.id,
+      JSON.stringify({
+        week: weekKey,
+        rank: recap.rank,
+        weeklyXp: recap.weeklyXp,
+        oldDivision: recap.oldDivision,
+        newDivision: recap.newDivision,
+        prizePoints: recap.prizePoints,
+      }),
+    );
+    recaps.push(recap);
   }
   for (const a of accounts) await store.resetWeekly(a.id);
   return { recaps };
@@ -2323,6 +2361,11 @@ export function memoryStore() {
       if (!row) return;
       accounts.set(id, { ...row, division: Number(division) || 1 });
     },
+    async saveWeekRecap(id, recap) {
+      const row = accounts.get(id);
+      if (!row) return;
+      accounts.set(id, { ...row, lastRecap: recap });
+    },
     async finalizeWeekPlayer(id, prizePoints, trophies, division, weekKey) {
       const row = accounts.get(id);
       if (!row) return;
@@ -2401,6 +2444,7 @@ export function memoryStore() {
         finalizedMonth: null,
         trophies: 0,
         prizePoints: 0,
+        lastRecap: null,
         revision: (Number(row.revision) || 0) + 1,
         updatedAt: Date.now(),
       });
@@ -2966,7 +3010,7 @@ export function memoryStore() {
 }
 
 const SCHEMA = [
-  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp REAL NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, division INTEGER NOT NULL DEFAULT 1, weekly_xp REAL NOT NULL DEFAULT 0, monthly_xp REAL NOT NULL DEFAULT 0, week_key TEXT, month_key TEXT, weekly_settled INTEGER NOT NULL DEFAULT 0, finalized_week TEXT, finalized_month TEXT, trophies INTEGER NOT NULL DEFAULT 0, prize_points REAL NOT NULL DEFAULT 0, created_at INTEGER)',
+  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp REAL NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, division INTEGER NOT NULL DEFAULT 1, weekly_xp REAL NOT NULL DEFAULT 0, monthly_xp REAL NOT NULL DEFAULT 0, week_key TEXT, month_key TEXT, weekly_settled INTEGER NOT NULL DEFAULT 0, finalized_week TEXT, finalized_month TEXT, trophies INTEGER NOT NULL DEFAULT 0, prize_points REAL NOT NULL DEFAULT 0, last_recap TEXT, created_at INTEGER)',
   'CREATE TABLE IF NOT EXISTS league_state (key TEXT PRIMARY KEY, value TEXT)',
   'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
@@ -3006,6 +3050,7 @@ const COLUMNS = [
   'weekly_settled INTEGER NOT NULL DEFAULT 0',
   'trophies INTEGER NOT NULL DEFAULT 0',
   'prize_points REAL NOT NULL DEFAULT 0',
+  'last_recap TEXT',
   'created_at INTEGER',
 ];
 
@@ -3031,7 +3076,7 @@ const SUB_COLUMNS = [
 const QUEUE_COLUMNS = ['attempts INTEGER NOT NULL DEFAULT 0'];
 
 const PLAYER_COLUMNS =
-  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth, created_at AS createdAt';
+  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, last_recap AS lastRecap, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth, created_at AS createdAt';
 
 const ADMIN_ACTION_COLUMNS =
   'id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok';
@@ -3113,7 +3158,7 @@ export function d1Store(db) {
           // store serves anything, or register/login would fail with a 500.
           await db
             .prepare(
-              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points FROM accounts LIMIT 1',
+              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, last_recap FROM accounts LIMIT 1',
             )
             .all();
           await db.prepare('SELECT indexed_at, placed_at, real_kickoff FROM bet_legs LIMIT 1').all();
@@ -3138,8 +3183,8 @@ export function d1Store(db) {
       const result = await db
         .prepare(
           `INSERT OR IGNORE INTO accounts
-             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, last_recap, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           row.id,
@@ -3164,6 +3209,7 @@ export function d1Store(db) {
           row.finalizedMonth ?? null,
           row.trophies ?? 0,
           row.prizePoints ?? 0,
+          row.lastRecap ?? null,
           row.createdAt,
         )
         .run();
@@ -3218,6 +3264,10 @@ export function d1Store(db) {
     async setDivision(id, division) {
       await ensure();
       await db.prepare('UPDATE accounts SET division = ? WHERE id = ?').bind(division, id).run();
+    },
+    async saveWeekRecap(id, recap) {
+      await ensure();
+      await db.prepare('UPDATE accounts SET last_recap = ? WHERE id = ?').bind(recap, id).run();
     },
     async finalizeWeekPlayer(id, prizePoints, trophies, division, weekKey) {
       await ensure();
@@ -3282,7 +3332,7 @@ export function d1Store(db) {
       }
       await db
         .prepare(
-          'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?',
+          'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, last_recap = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
         )
         .bind(payload, Date.now(), id)
         .run();
@@ -3605,7 +3655,7 @@ export function d1Store(db) {
       const statements = updates.map((update) =>
         db
           .prepare(
-            'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, division = ?, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, revision = revision + 1, updated_at = ? WHERE id = ?',
+            'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, division = ?, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, last_recap = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
           )
           .bind(update.payload, update.division, update.updatedAt, update.id),
       );

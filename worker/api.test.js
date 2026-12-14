@@ -507,3 +507,45 @@ describe('XP and ranking', () => {
     expect((await send(store, 'GET', '/leaderboard')).status).toBe(401);
   });
 });
+
+describe('the last week end on the account', () => {
+  it('comes back with the session, for a player who missed the push', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    await store.saveWeekRecap(
+      ana.accountId,
+      JSON.stringify({
+        week: '2026-12-07',
+        rank: 2,
+        weeklyXp: 120,
+        oldDivision: 2,
+        newDivision: 1,
+        prizePoints: 25,
+      }),
+    );
+    const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
+    expect(body.player.lastWeek).toEqual({
+      week: '2026-12-07',
+      rank: 2,
+      weeklyXp: 120,
+      oldDivision: 2,
+      newDivision: 1,
+      prizePoints: 25,
+    });
+  });
+
+  it('is null when the account never closed a week', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
+    expect(body.player.lastWeek).toBeNull();
+  });
+
+  it('never breaks the profile on a broken row', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    await store.saveWeekRecap(ana.accountId, 'nao e json');
+    const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
+    expect(body.player.lastWeek).toBeNull();
+  });
+});

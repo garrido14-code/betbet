@@ -2736,6 +2736,27 @@ textarea.backup-box::placeholder {
   text-align: right;
 }
 
+/* The result of the last week end, kept on the account for the player who
+   missed the notification: position, XP, prize and the new division. */
+.week-recap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(18, 26, 36, 0.5);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.week-recap b {
+  color: var(--lime);
+  font-size: 13px;
+}
+
 /* ------------------------------------------ the two weekly cut lines, with
    how many XP are left to cross them. The numbers come from the server, which
    applies the same rule at the week end. */
