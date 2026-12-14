@@ -37,8 +37,8 @@ export interface Player {
   monthlyXp: number;
   trophies: number;
   prizePoints: number;
-  /** The last week end, or null when this account never closed a week. */
-  lastWeek: WeekRecap | null;
+  /** The recent week ends, newest first; empty when no week closed yet. */
+  weekRecaps: WeekRecap[];
 }
 
 function weekRecapOf(raw: any): WeekRecap | null {
@@ -51,6 +51,11 @@ function weekRecapOf(raw: any): WeekRecap | null {
     newDivision: Number(raw.newDivision) || 1,
     prizePoints: Number(raw.prizePoints) || 0,
   };
+}
+
+function weekRecapsOf(raw: any): WeekRecap[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(weekRecapOf).filter((row): row is WeekRecap => row !== null);
 }
 
 export interface AccountState {
@@ -95,7 +100,7 @@ function playerOf(raw: any): Player {
     monthlyXp: Number(raw?.monthlyXp) || 0,
     trophies: Number(raw?.trophies) || 0,
     prizePoints: Number(raw?.prizePoints) || 0,
-    lastWeek: weekRecapOf(raw?.lastWeek),
+    weekRecaps: weekRecapsOf(raw?.weekRecaps),
   };
 }
 

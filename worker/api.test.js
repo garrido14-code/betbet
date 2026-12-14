@@ -508,44 +508,37 @@ describe('XP and ranking', () => {
   });
 });
 
-describe('the last week end on the account', () => {
-  it('comes back with the session, for a player who missed the push', async () => {
-    const store = memoryStore();
-    const ana = await openAccount(store);
-    await store.saveWeekRecap(
-      ana.accountId,
-      JSON.stringify({
-        week: '2026-12-07',
-        rank: 2,
-        weeklyXp: 120,
-        oldDivision: 2,
-        newDivision: 1,
-        prizePoints: 25,
-      }),
-    );
-    const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
-    expect(body.player.lastWeek).toEqual({
-      week: '2026-12-07',
-      rank: 2,
-      weeklyXp: 120,
-      oldDivision: 2,
-      newDivision: 1,
-      prizePoints: 25,
-    });
+describe('the week ends on the account', () => {
+  const close = (week, rank, weeklyXp, prizePoints) => ({
+    week,
+    rank,
+    weeklyXp,
+    oldDivision: 2,
+    newDivision: 1,
+    prizePoints,
   });
 
-  it('is null when the account never closed a week', async () => {
+  it('come back with the session, newest first, for a player who missed the push', async () => {
     const store = memoryStore();
     const ana = await openAccount(store);
+    const closes = [close('2026-12-07', 2, 120, 25), close('2026-11-30', 4, 80, 0)];
+    await store.saveWeekRecaps(ana.accountId, JSON.stringify(closes));
     const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
-    expect(body.player.lastWeek).toBeNull();
+    expect(body.player.weekRecaps).toEqual(closes);
   });
 
-  it('never breaks the profile on a broken row', async () => {
+  it('are empty when the account never closed a week', async () => {
     const store = memoryStore();
     const ana = await openAccount(store);
-    await store.saveWeekRecap(ana.accountId, 'nao e json');
     const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
-    expect(body.player.lastWeek).toBeNull();
+    expect(body.player.weekRecaps).toEqual([]);
+  });
+
+  it('never break the profile on a broken row', async () => {
+    const store = memoryStore();
+    const ana = await openAccount(store);
+    await store.saveWeekRecaps(ana.accountId, 'nao e json');
+    const body = await (await send(store, 'GET', '/sync', { token: ana.token })).json();
+    expect(body.player.weekRecaps).toEqual([]);
   });
 });

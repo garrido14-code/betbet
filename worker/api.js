@@ -382,25 +382,34 @@ async function auth(request, store) {
   return store.accountByToken(await sha256(token));
 }
 
+/** How many closes one account keeps: a season of weeks, newest first. */
+export const RECAP_WEEKS = 12;
+
+/** One close, cleaned: a row that is not an object is no close at all. */
+function recapEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  return {
+    week: typeof entry.week === 'string' ? entry.week : null,
+    rank: Number(entry.rank) || null,
+    weeklyXp: Number(entry.weeklyXp) || 0,
+    oldDivision: Number(entry.oldDivision) || 1,
+    newDivision: Number(entry.newDivision) || 1,
+    prizePoints: Number(entry.prizePoints) || 0,
+  };
+}
+
 /**
- * The last close as it was stored, read back safely: a broken or missing row is
- * simply no close to show.
+ * The closes kept on a row, newest first. A database from before the history
+ * existed holds one close in `last_recap`, which is still read as a list of one.
  */
-function weekRecapOf(raw) {
-  if (typeof raw !== 'string' || raw.length === 0) return null;
+function weekRecapsOf(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return [];
   try {
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    return {
-      week: typeof parsed.week === 'string' ? parsed.week : null,
-      rank: Number(parsed.rank) || null,
-      weeklyXp: Number(parsed.weeklyXp) || 0,
-      oldDivision: Number(parsed.oldDivision) || 1,
-      newDivision: Number(parsed.newDivision) || 1,
-      prizePoints: Number(parsed.prizePoints) || 0,
-    };
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list.map(recapEntry).filter(Boolean).slice(0, RECAP_WEEKS);
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -420,8 +429,8 @@ function playerOf(row) {
     weeklySettled: Number(row.weeklySettled) || 0,
     trophies: Number(row.trophies) || 0,
     prizePoints: Number(row.prizePoints) || 0,
-    // The last week end, so a phone that missed the push still finds it here.
-    lastWeek: weekRecapOf(row.lastRecap),
+    // Every recent week end, so a phone that missed the push still finds it here.
+    weekRecaps: weekRecapsOf(row.weekRecaps ?? row.lastRecap),
   };
 }
 
@@ -1744,18 +1753,21 @@ export async function finalizeWeek(store, weekKey) {
       rank: rankOf.get(a.id) ?? null,
     };
     // The close is kept on the account as well as pushed: a player who misses
-    // the notification reads the same numbers later in the Conta tab.
-    await store.saveWeekRecap?.(
-      a.id,
-      JSON.stringify({
+    // the notification reads the same numbers later in the Conta tab. The list
+    // is newest first, and a re-run of the same week replaces its own entry.
+    const kept = weekRecapsOf(a.weekRecaps ?? a.lastRecap).filter((row) => row.week !== weekKey);
+    const closes = [
+      {
         week: weekKey,
         rank: recap.rank,
         weeklyXp: recap.weeklyXp,
         oldDivision: recap.oldDivision,
         newDivision: recap.newDivision,
         prizePoints: recap.prizePoints,
-      }),
-    );
+      },
+      ...kept,
+    ].slice(0, RECAP_WEEKS);
+    await store.saveWeekRecaps?.(a.id, JSON.stringify(closes));
     recaps.push(recap);
   }
   for (const a of accounts) await store.resetWeekly(a.id);
@@ -2361,10 +2373,10 @@ export function memoryStore() {
       if (!row) return;
       accounts.set(id, { ...row, division: Number(division) || 1 });
     },
-    async saveWeekRecap(id, recap) {
+    async saveWeekRecaps(id, closes) {
       const row = accounts.get(id);
       if (!row) return;
-      accounts.set(id, { ...row, lastRecap: recap });
+      accounts.set(id, { ...row, weekRecaps: closes, lastRecap: null });
     },
     async finalizeWeekPlayer(id, prizePoints, trophies, division, weekKey) {
       const row = accounts.get(id);
@@ -2445,6 +2457,7 @@ export function memoryStore() {
         trophies: 0,
         prizePoints: 0,
         lastRecap: null,
+        weekRecaps: null,
         revision: (Number(row.revision) || 0) + 1,
         updatedAt: Date.now(),
       });
@@ -3010,7 +3023,7 @@ export function memoryStore() {
 }
 
 const SCHEMA = [
-  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp REAL NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, division INTEGER NOT NULL DEFAULT 1, weekly_xp REAL NOT NULL DEFAULT 0, monthly_xp REAL NOT NULL DEFAULT 0, week_key TEXT, month_key TEXT, weekly_settled INTEGER NOT NULL DEFAULT 0, finalized_week TEXT, finalized_month TEXT, trophies INTEGER NOT NULL DEFAULT 0, prize_points REAL NOT NULL DEFAULT 0, last_recap TEXT, created_at INTEGER)',
+  'CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, payload TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, leg_fingerprint TEXT, name TEXT, nickname TEXT, nickname_key TEXT, pin_hash TEXT, pin_salt TEXT, xp REAL NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, division INTEGER NOT NULL DEFAULT 1, weekly_xp REAL NOT NULL DEFAULT 0, monthly_xp REAL NOT NULL DEFAULT 0, week_key TEXT, month_key TEXT, weekly_settled INTEGER NOT NULL DEFAULT 0, finalized_week TEXT, finalized_month TEXT, trophies INTEGER NOT NULL DEFAULT 0, prize_points REAL NOT NULL DEFAULT 0, last_recap TEXT, week_recaps TEXT, created_at INTEGER)',
   'CREATE TABLE IF NOT EXISTS league_state (key TEXT PRIMARY KEY, value TEXT)',
   'CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)',
@@ -3051,6 +3064,7 @@ const COLUMNS = [
   'trophies INTEGER NOT NULL DEFAULT 0',
   'prize_points REAL NOT NULL DEFAULT 0',
   'last_recap TEXT',
+  'week_recaps TEXT',
   'created_at INTEGER',
 ];
 
@@ -3076,7 +3090,7 @@ const SUB_COLUMNS = [
 const QUEUE_COLUMNS = ['attempts INTEGER NOT NULL DEFAULT 0'];
 
 const PLAYER_COLUMNS =
-  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, last_recap AS lastRecap, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth, created_at AS createdAt';
+  'id, payload, revision, updated_at AS updatedAt, leg_fingerprint AS legFingerprint, name, nickname, nickname_key AS nicknameKey, pin_hash AS pinHash, pin_salt AS pinSalt, xp, wins, settled, division, weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, week_key AS weekKey, month_key AS monthKey, weekly_settled AS weeklySettled, trophies, prize_points AS prizePoints, last_recap AS lastRecap, week_recaps AS weekRecaps, finalized_week AS finalizedWeek, finalized_month AS finalizedMonth, created_at AS createdAt';
 
 const ADMIN_ACTION_COLUMNS =
   'id, at, action, target_id AS targetId, target_nickname AS targetNickname, detail, ok';
@@ -3158,7 +3172,7 @@ export function d1Store(db) {
           // store serves anything, or register/login would fail with a 500.
           await db
             .prepare(
-              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, last_recap FROM accounts LIMIT 1',
+              'SELECT leg_fingerprint, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, last_recap, week_recaps FROM accounts LIMIT 1',
             )
             .all();
           await db.prepare('SELECT indexed_at, placed_at, real_kickoff FROM bet_legs LIMIT 1').all();
@@ -3183,7 +3197,7 @@ export function d1Store(db) {
       const result = await db
         .prepare(
           `INSERT OR IGNORE INTO accounts
-             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, last_recap, created_at)
+             (id, payload, revision, updated_at, name, nickname, nickname_key, pin_hash, pin_salt, xp, wins, settled, division, weekly_xp, monthly_xp, week_key, month_key, weekly_settled, finalized_week, finalized_month, trophies, prize_points, week_recaps, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
@@ -3209,7 +3223,7 @@ export function d1Store(db) {
           row.finalizedMonth ?? null,
           row.trophies ?? 0,
           row.prizePoints ?? 0,
-          row.lastRecap ?? null,
+          row.weekRecaps ?? null,
           row.createdAt,
         )
         .run();
@@ -3265,9 +3279,9 @@ export function d1Store(db) {
       await ensure();
       await db.prepare('UPDATE accounts SET division = ? WHERE id = ?').bind(division, id).run();
     },
-    async saveWeekRecap(id, recap) {
+    async saveWeekRecaps(id, closes) {
       await ensure();
-      await db.prepare('UPDATE accounts SET last_recap = ? WHERE id = ?').bind(recap, id).run();
+      await db.prepare('UPDATE accounts SET week_recaps = ?, last_recap = NULL WHERE id = ?').bind(closes, id).run();
     },
     async finalizeWeekPlayer(id, prizePoints, trophies, division, weekKey) {
       await ensure();
@@ -3332,7 +3346,7 @@ export function d1Store(db) {
       }
       await db
         .prepare(
-          'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, last_recap = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
+          'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, last_recap = NULL, week_recaps = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
         )
         .bind(payload, Date.now(), id)
         .run();

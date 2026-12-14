@@ -284,15 +284,46 @@ describe('finalizeWeek recaps', () => {
     await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
     const r = await finalizeLeagues(store, Date.now());
     const recap = r.recaps.find((row) => row.accountId === 'u0');
-    const kept = JSON.parse((await store.accountById('u0')).lastRecap);
-    expect(kept).toEqual({
-      week: weekKeyOf(past),
-      rank: recap.rank,
-      weeklyXp: recap.weeklyXp,
-      oldDivision: recap.oldDivision,
-      newDivision: recap.newDivision,
-      prizePoints: recap.prizePoints,
-    });
+    const kept = JSON.parse((await store.accountById('u0')).weekRecaps);
+    expect(kept).toEqual([
+      {
+        week: weekKeyOf(past),
+        rank: recap.rank,
+        weeklyXp: recap.weeklyXp,
+        oldDivision: recap.oldDivision,
+        newDivision: recap.newDivision,
+        prizePoints: recap.prizePoints,
+      },
+    ]);
+  });
+
+  it('keeps the earlier closes too, newest first', async () => {
+    const store = memoryStore();
+    await reg(store, 0);
+    const now = Date.now();
+    const older = now - 14 * 24 * 60 * 60 * 1000;
+    const newer = now - 7 * 24 * 60 * 60 * 1000;
+    await store.recordLeagueXp('u0', 10, older, 1);
+    await finalizeWeek(store, weekKeyOf(older));
+    await store.recordLeagueXp('u0', 20, newer, 1);
+    await finalizeWeek(store, weekKeyOf(newer));
+    const kept = JSON.parse((await store.accountById('u0')).weekRecaps);
+    expect(kept.map((row) => row.week)).toEqual([weekKeyOf(newer), weekKeyOf(older)]);
+    expect(kept.map((row) => row.weeklyXp)).toEqual([20, 10]);
+  });
+
+  it('keeps only the newest closes', async () => {
+    const store = memoryStore();
+    await reg(store, 0);
+    const start = Date.now() - 13 * 7 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 13; i += 1) {
+      const at = start + i * 7 * 24 * 60 * 60 * 1000;
+      await store.recordLeagueXp('u0', 10, at, 1);
+      await finalizeWeek(store, weekKeyOf(at));
+    }
+    const kept = JSON.parse((await store.accountById('u0')).weekRecaps);
+    expect(kept).toHaveLength(12);
+    expect(kept[0].week).toBe(weekKeyOf(start + 12 * 7 * 24 * 60 * 60 * 1000));
   });
 });
 

@@ -2736,12 +2736,12 @@ textarea.backup-box::placeholder {
   text-align: right;
 }
 
-/* The result of the last week end, kept on the account for the player who
-   missed the notification: position, XP, prize and the new division. */
+/* The week ends, kept on the account for the player who missed the
+   notification: position, XP, prize and the new division of each week. */
 .week-recap {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
   margin-top: 8px;
   padding: 10px 12px;
   border-radius: 12px;
@@ -2752,9 +2752,28 @@ textarea.backup-box::placeholder {
   color: var(--muted);
 }
 
-.week-recap b {
+.week-recap__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.week-recap__top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.week-recap__top b {
   color: var(--lime);
-  font-size: 13px;
+  font-size: 12px;
+}
+
+.week-recap__top span:last-child {
+  margin-left: auto;
+  text-align: right;
 }
 
 /* ------------------------------------------ the two weekly cut lines, with

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { WeekRecap } from '../lib/account';
 import { oddText, pts, signed, timeOfDay, xpFmt } from '../lib/format';
 import { useAccount, type SweepHeartbeat } from '../lib/account';
 import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
@@ -44,6 +45,13 @@ function countOf(n: number, one: string, many: string) {
 function weekLabel(key: string) {
   const [, month, day] = key.split('-');
   return month && day ? `${day}/${month}` : key;
+}
+
+/** What the week end did with the division, in the words the push uses. */
+function weekChange(row: WeekRecap) {
+  if (row.newDivision < row.oldDivision) return `Subiste para a ${row.newDivision}ª divisão`;
+  if (row.newDivision > row.oldDivision) return `Desceste para a ${row.newDivision}ª divisão`;
+  return `Ficaste na ${row.newDivision}ª divisão`;
 }
 
 function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: number }> }) {
@@ -143,15 +151,8 @@ export function Account({
   const monthlyXp = syncAccount?.player.monthlyXp ?? 0;
   const trophies = syncAccount?.player.trophies ?? 0;
   const prizePoints = syncAccount?.player.prizePoints ?? 0;
-  // The last week end, kept on the server: a missed push still has a place.
-  const lastWeek = syncAccount?.player.lastWeek ?? null;
-  const lastWeekChange = !lastWeek
-    ? ''
-    : lastWeek.newDivision < lastWeek.oldDivision
-      ? `Subiste para a ${lastWeek.newDivision}ª divisão`
-      : lastWeek.newDivision > lastWeek.oldDivision
-        ? `Desceste para a ${lastWeek.newDivision}ª divisão`
-        : `Ficaste na ${lastWeek.newDivision}ª divisão`;
+  // The week ends, kept on the server: a missed push still has a place.
+  const weekRecaps = syncAccount?.player.weekRecaps ?? [];
   // The same two cut lines the week end applies, read from the server.
   const [zoneLines, setZoneLines] = useState<ZoneLine[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -541,17 +542,22 @@ export function Account({
             <b>{xpFmt(xp)} XP</b>
             <span> semana {xpFmt(weeklyXp)} · mês {xpFmt(monthlyXp)} · {trophies} troféus · {pts(prizePoints)} pts prémio</span>
           </div>
-          {lastWeek && (
+          {weekRecaps.length > 0 && (
             <div className="week-recap">
-              <span className="kicker">
-                Último fecho{lastWeek.week ? ` · ${weekLabel(lastWeek.week)}` : ''}
-              </span>
-              <b>{lastWeek.rank ? `#${lastWeek.rank} na divisão` : 'Divisão'}</b>
-              <span>
-                {xpFmt(lastWeek.weeklyXp)} XP
-                {lastWeek.prizePoints > 0 ? ` · +${pts(lastWeek.prizePoints)} pts de prémio` : ''} ·{' '}
-                {lastWeekChange}
-              </span>
+              <span className="kicker">Fechos das semanas</span>
+              {weekRecaps.map((row) => (
+                <div className="week-recap__row" key={row.week ?? JSON.stringify(row)}>
+                  <div className="week-recap__top">
+                    <b>{row.week ? weekLabel(row.week) : 'Semana'}</b>
+                    <span>{row.rank ? `#${row.rank} na divisão` : 'Divisão'}</span>
+                    <span>
+                      {xpFmt(row.weeklyXp)} XP
+                      {row.prizePoints > 0 ? ` · +${pts(row.prizePoints)} pts` : ''}
+                    </span>
+                  </div>
+                  <span>{weekChange(row)}</span>
+                </div>
+              ))}
             </div>
           )}
           <button
