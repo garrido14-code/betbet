@@ -48,6 +48,23 @@ describe('weekZoneLines', () => {
     ]);
   });
 
+  it('reads negative XP like any other number', () => {
+    const below: DivisionZone = {
+      division: 2,
+      players: 12,
+      up: { places: 2, xp: -2 },
+      down: { places: 2, xp: -7 },
+    };
+    expect(weekZoneLines(you({ weeklyXp: -4 }), below)).toEqual([
+      { tone: 'safe', text: 'Faltam 2,00 XP para o último lugar de subida.' },
+      { tone: 'safe', text: 'Tens 3,00 XP de margem para a descida.' },
+    ]);
+    expect(weekZoneLines(you({ weeklyRank: 11, weeklyXp: -8, weeklyZone: 'down' }), below)).toEqual([
+      { tone: 'safe', text: 'Faltam 6,00 XP para o último lugar de subida.' },
+      { tone: 'down', text: 'Zona de descida: faltam 1,00 XP para sair.' },
+    ]);
+  });
+
   it('does not promise a way out when the tie decides', () => {
     const line = weekZoneLines(you({ weeklyXp: 4, weeklyRank: 11, weeklyZone: 'down' }), zone);
     expect(line[1]).toEqual({

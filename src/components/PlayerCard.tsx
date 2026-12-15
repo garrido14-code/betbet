@@ -53,7 +53,9 @@ function Bet({ bet }: { bet: PublicBet }) {
       )}
       {bet.status !== 'pending' && bet.xp !== null && (
         <div className="muted" style={{ marginTop: 3, fontSize: 12 }}>
-          {bet.xp > 0 ? `+${bet.xp} XP no ranking` : 'Não contou para o ranking'}
+          {bet.xp !== 0
+            ? `${bet.xp > 0 ? '+' : ''}${xpFmt(bet.xp)} XP no ranking`
+            : 'Não contou para o ranking'}
         </div>
       )}
     </div>

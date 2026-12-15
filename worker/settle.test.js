@@ -8,8 +8,14 @@ import {
   sweep,
 } from './api.js';
 
-// The clock is real: a leg pushed now is still ahead of its kick-off, and the
-// referee is asked for a score hours later.
+// The XP rule changes on 21 December 2026. These tests check settlement, not
+// the date of the rule, so the clock stays in the week before it: the suite
+// gives the same result before and after the changeover.
+const PINNED = Date.parse('2026-12-09T10:00:00Z');
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(PINNED);
+// A leg pushed now is still ahead of its kick-off, and the referee is asked for
+// a score hours later.
 const AT = new Date().toISOString();
 const KICKOFF = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 const TOMORROW = new Date(Date.parse(KICKOFF) + 24 * 60 * 60 * 1000).toISOString();
@@ -691,7 +697,6 @@ describe('settlement referee', () => {
     await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
 
     const later = Date.now() + 4 * 60 * 60 * 1000;
-    vi.useFakeTimers();
     vi.setSystemTime(later);
     try {
       const other = { ...pendingBet([leg({ matchId: '402', kickoff: TOMORROW })]), id: 'b-2' };
@@ -702,7 +707,7 @@ describe('settlement referee', () => {
       expect(response.status).toBe(200);
       expect((await store.legsOfBet(account.accountId, 'b-1')).map((row) => row.status)).toEqual(['pending']);
     } finally {
-      vi.useRealTimers();
+      vi.setSystemTime(PINNED);
     }
   });
 

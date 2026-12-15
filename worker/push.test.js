@@ -171,6 +171,10 @@ describe('messageFor', () => {
     );
   });
 
+  it('shows the XP a lost ticket costs under the profit rule', () => {
+    expect(messageFor({ won: 0, lost: 1, xp: -2 }, at).body).toContain('-2,00 XP');
+  });
+
   it('reads the clock in Lisbon, summer hour included', () => {
     expect(messageFor({ won: 1 }, Date.UTC(2026, 6, 1, 12, 0)).body).toContain('Confirmado às 13:00.');
   });

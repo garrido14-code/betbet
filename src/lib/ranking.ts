@@ -2,7 +2,8 @@
  * The competition between the participants.
  *
  * XP is not typed in: the server computes it from the tickets it closes
- * (10 XP per ticket, 25 more when every leg won), never from the synced bank.
+ * (from 21 December 2026, the ticket's profit divided by 10), never from the
+ * synced bank.
  * Divisions turn that number into a ladder, so every week has a target even
  * when the top of the board is far away.
  */

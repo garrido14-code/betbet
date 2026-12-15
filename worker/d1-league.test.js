@@ -80,6 +80,12 @@ describe('d1 store: resetLeagueAccount', () => {
     const p = JSON.parse(u.payload);
     expect(p.wallet.balance).toBe(100);
   });
+  it('also forgets the closed-ticket claims', async () => {
+    await store.createPlayer(player('d'));
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)').run('d', 'b1', 1000, 2);
+    await store.resetLeagueAccount('d');
+    expect(db.prepare('SELECT COUNT(*) AS n FROM scored_bets WHERE account_id = ?').get('d').n).toBe(0);
+  });
 });
 
 describe('d1 store: nextPlacementDivision', () => {
@@ -113,10 +119,12 @@ describe('d1 tryAcquireLock', () => {
 describe('d1 resetLeagueMigration', () => {
   it('runs once and is idempotent', async () => {
     await store.createPlayer(player('r', { xp: 10, prizePoints: 5 }));
+    db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)').run('r', 'b1', 1000, 2);
     const first = await resetLeagueMigration(store);
     expect(first.reset).toBe(1);
     const u = await store.accountById('r');
     expect(Number(u.xp)).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM scored_bets WHERE account_id = ?').get('r').n).toBe(0);
     const second = await resetLeagueMigration(store);
     expect(second.skipped).toBe(true);
   });

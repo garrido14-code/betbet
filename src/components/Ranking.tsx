@@ -302,11 +302,15 @@ export function Ranking() {
       </div>
       <div className="tbl">
         <div className="tbl__row">
-          <b>XP por bilhete ganho</b>
-          <span>(stake × odd) ÷ 10</span>
+          <b>Bilhete ganho</b>
+          <span>(prémio − aposta) ÷ 10</span>
         </div>
         <div className="tbl__row">
-          <b>Bilhetes perdidos/anulados/reembolsados/cash-out</b>
+          <b>Bilhete perdido</b>
+          <span>−(aposta ÷ 10)</span>
+        </div>
+        <div className="tbl__row">
+          <b>Bilhete anulado</b>
           <span>0 XP</span>
         </div>
         <div className="tbl__row">
@@ -315,9 +319,9 @@ export function Ranking() {
         </div>
       </div>
       <p className="muted" style={{ marginTop: 10 }}>
-        Sem cap nem arredondamento: o XP é exatamente (stake × odd) / 10. Uma perna anulada não perde o
-        bilhete (conta como odd 1), mas pernas perdidas anulam o XP. Editar a banca no dispositivo não
-        mexe no ranking.
+        Sem cap nem arredondamento: o XP é o lucro do bilhete dividido por 10. O lucro pode ser negativo.
+        Uma perna anulada conta como odd 1. Editar a banca no dispositivo não mexe no ranking. A regra
+        do lucro conta a partir de 21 de dezembro de 2026; as semanas anteriores mantêm o XP antigo.
       </p>
 
       <div className="sec">
@@ -331,8 +335,9 @@ export function Ranking() {
         <b>Liga semanal (Seg 00:00 → Dom 23:59, hora de Lisboa):</b> no fim de cada semana os primeiros de
         cada divisão sobem e os últimos descem (só se a divisão tiver 10 ou mais jogadores). A 1.ª divisão não
         sobe, porque não há nenhuma acima. A última divisão não desce, porque não há nenhuma abaixo. Precisas
-        de ter liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Só vencem prémios quem tiver
-        XP semanal &gt; 0 (1.ª divisão 100/50/25 pts, 2.ª divisão 25/12 pts, restantes 12/6 pts).
+        de ter liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Os primeiros de cada
+        divisão recebem prémio mesmo com XP negativo (1.ª divisão 100/50/25 pts, 2.ª divisão 25/12 pts,
+        restantes 12/6 pts).
       </p>
       <p className="muted" style={{ marginTop: 10 }}>
         <b>Liga mensal (dia 1 → último dia do mês):</b> o XP conta ponderado pela divisão — quanto maior a
@@ -344,8 +349,7 @@ export function Ranking() {
         O XP só conta os bilhetes que o servidor fecha com o resultado oficial, por isso não se
         escreve à mão: editar a banca no dispositivo não mexe no ranking. O horário é confirmado no
         calendário da ESPN: um bilhete que chega mais de dez minutos depois do apito inicial real, ou
-        que o calendário não mostra, não conta. Uma perna anulada fecha o bilhete mas não dá os 25 XP
-        de vitória.
+        que o calendário não mostra, não conta. Uma perna anulada fecha o bilhete e conta como odd 1.
       </p>
     </div>
   );

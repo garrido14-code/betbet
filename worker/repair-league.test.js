@@ -605,3 +605,53 @@ describe('/admin/repair-league', () => {
     expect(dry).toMatchObject({ dry: true, skipped: null, repaired: 0 });
   });
 });
+
+describe('/admin/repair-league under the profit rule', () => {
+  const PROFIT_NOW = Date.parse('2026-12-23T12:00:00Z');
+  const P_WEEK = Date.parse(`${weekKeyOf(PROFIT_NOW)}T00:00:00Z`);
+
+  beforeEach(() => {
+    vi.setSystemTime(PROFIT_NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('sums the wins and the losses of the week from the claims', async () => {
+    await store.createPlayer(player('p1'));
+    await closed('p1', 'b-win', 1.5, P_WEEK + 60_000);
+    await closed('p1', 'b-loss', -2, P_WEEK + 120_000);
+    const res = await send(store, 'POST', '/admin/repair-league');
+    expect(res.status).toBe(200);
+    expect((await res.json()).changes).toEqual([
+      {
+        id: 'p1',
+        nickname: 'p1',
+        before: { weeklyXp: 0, monthlyXp: 0, weeklySettled: 0 },
+        weeklyXp: -0.5,
+        monthlyXp: -0.5,
+        weeklySettled: 2,
+      },
+    ]);
+    const row = await store.accountById('p1');
+    expect(Number(row.weeklyXp)).toBe(-0.5);
+    expect(Number(row.monthlyXp)).toBe(-0.5);
+    expect(Number(row.weeklySettled)).toBe(2);
+  });
+
+  it('heals a negative week whose counter was lost', async () => {
+    await store.createPlayer(
+      player('p1', {
+        weekKey: weekKeyOf(PROFIT_NOW),
+        monthKey: monthKeyOf(PROFIT_NOW),
+        weeklyXp: 0,
+        monthlyXp: 0,
+        weeklySettled: 0,
+      }),
+    );
+    await closed('p1', 'b1', -1.2, P_WEEK + 60_000);
+    const res = await send(store, 'POST', '/admin/repair-league');
+    expect((await res.json()).repaired).toBe(1);
+    expect(Number((await store.accountById('p1')).weeklyXp)).toBe(-1.2);
+  });
+});

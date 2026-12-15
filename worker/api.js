@@ -78,8 +78,19 @@ const REPAIR_WINDOW_MS = 6 * 60 * 60 * 1000;
 const REPAIR_LOCK_TTL_MS = 5 * 60 * 1000;
 const REPAIR_LOCK_KEY = 'lock:repair-league';
 
-/** XP a ticket carries once the referee closes it: (stake × odd) / 10, only when won. */
-// (No constant: computed from stake and odds in ticketScore.)
+/**
+ * From this Monday (Lisbon) a closed ticket's XP is its profit divided by 10:
+ * a win adds the payout minus the stake, a loss takes the stake away, and an
+ * annulled ticket counts nothing. Earlier weeks keep the old rule (a win paid
+ * (stake × odd) / 10, a loss paid 0), so the changeover needs no migration.
+ */
+export const XP_PROFIT_FROM_WEEK = '2026-12-21';
+/** First whole month ranked under the profit rule; December 2026 mixes both. */
+export const XP_PROFIT_FROM_MONTH = '2027-01';
+/** Whether a moment falls in a week that uses the profit rule. */
+export function usesProfitRule(ms) {
+  return weekKeyOf(Number(ms)) >= XP_PROFIT_FROM_WEEK;
+}
 
 /** A bet already settled on the device is still indexed this long, so the referee can decide it. */
 const SETTLED_INDEX_MS = 7 * 24 * 60 * 60 * 1000;
@@ -448,12 +459,16 @@ function profileOf(body) {
 }
 
 /**
- * XP a ticket is worth once the referee closes it: (stake × odd) / 10, only
- * when every decided leg won. Nothing here reads the bank the device uploads
+ * XP a ticket is worth once the referee closes it.
+ *
+ * Before the profit week it was (stake × odd) / 10, only when every decided leg
+ * won. From XP_PROFIT_FROM_WEEK it is the profit divided by 10: a win adds the
+ * payout minus the stake, a loss takes the stake away, and a ticket with every
+ * leg annulled counts nothing. Nothing here reads the bank the device uploads
  * beyond the stake/odds the caller passes (verified by the referee), so a
  * hand-edited backup cannot buy ranking points on its own.
  */
-export function ticketScore(statuses, stake = 0, odds = 0) {
+export function ticketScore(statuses, stake = 0, odds = 0, at = Date.now()) {
   if (!Array.isArray(statuses) || statuses.length === 0) return { xp: 0, wins: 0, settled: 0 };
   // An annulled leg is worth odds 1: it neither wins nor loses the ticket, which
   // is also how the phone pays a multiple that lost a selection to a postponement.
@@ -461,8 +476,18 @@ export function ticketScore(statuses, stake = 0, odds = 0) {
   const won = decided.length > 0 && decided.every((status) => status === 'won');
   const s = Number(stake);
   const o = Number(odds);
-  const raw = won && Number.isFinite(s) && s > 0 && Number.isFinite(o) && o > 0 ? (s * o) / 10 : 0;
-  const xp = Math.round(raw * 100) / 100;
+  const stakeOk = Number.isFinite(s) && s > 0;
+  const oddsOk = Number.isFinite(o) && o > 0;
+  let raw = 0;
+  if (usesProfitRule(at)) {
+    if (decided.length > 0 && stakeOk) {
+      if (won) raw = oddsOk ? (s * o - s) / 10 : 0;
+      else raw = -s / 10;
+    }
+  } else if (won && stakeOk && oddsOk) {
+    raw = (s * o) / 10;
+  }
+  const xp = Math.round(raw * 100) / 100 || 0;
   return { xp, wins: won ? 1 : 0, settled: 1 };
 }
 
@@ -565,6 +590,7 @@ async function leaderboard(request, store, origin) {
   // The whole ladder, not the top hundred: a division list must be complete or
   // its cut lines are drawn in the wrong place. A player below the hundredth
   // place of the global table would otherwise be missing from their division.
+  const at = Date.now();
   const players = await store.leaderboard(100000);
   const rows = players.map((row, index) => ({
     rank: index + 1,
@@ -588,11 +614,11 @@ async function leaderboard(request, store, origin) {
   const zones = [...byDiv.keys()]
     .sort((a, b) => a - b)
     .map((d) => {
-      const cuts = divisionCuts(byDiv.get(d), d, lastDivision);
+      const cuts = divisionCuts(byDiv.get(d), d, lastDivision, at);
       return { division: cuts.division, players: cuts.players, up: cuts.up, down: cuts.down };
     });
   const inDivision = byDiv.get(division) ?? [];
-  const zone = divisionCuts(inDivision, division, lastDivision);
+  const zone = divisionCuts(inDivision, division, lastDivision, at);
   const weeklyRank = weeklyOrder(inDivision).findIndex((row) => row.id === account.id) + 1 || null;
   const weeklyZone = zone.upIds.includes(account.id)
     ? 'up'
@@ -1702,10 +1728,16 @@ export async function finalizeWeek(store, weekKey) {
     );
     ranking.forEach((p, i) => rankOf.set(p.id, i + 1));
     const winnerCount = div === 1 ? 3 : 2;
-    // A player needs at least one closed ticket with XP to win a prize /
-    // promotion; settling tickets that all lost earns nothing.
+    // From the profit week a negative XP is a real result: the best active
+    // players of the division still take the places and the prizes. Before it,
+    // only a player with positive XP could win anything.
+    const profitWeek = weekKey >= XP_PROFIT_FROM_WEEK;
     const winners = ranking
-      .filter((p) => (Number(p.weeklySettled) || 0) >= 1 && (Number(p.weeklyXp) || 0) > 0)
+      .filter(
+        (p) =>
+          (Number(p.weeklySettled) || 0) >= 1 &&
+          (profitWeek || (Number(p.weeklyXp) || 0) > 0),
+      )
       .slice(0, winnerCount);
     const winnerIds = new Set(winners.map((w) => w.id));
     for (let i = 0; i < winners.length; i += 1) {
@@ -1815,7 +1847,12 @@ export async function finalizeMonth(store, monthKey) {
       String(a.nickname).localeCompare(String(b.nickname)),
   );
   const monthlyPrizes = [200, 100, 50];
-  const eligibleMonthly = ranking.filter((p) => (Number(p.monthlyXp) || 0) > 0);
+  // Under the profit rule a month can end with every score negative: the top
+  // three still win. December 2026 mixes both rules, so it keeps the old gate.
+  const eligibleMonthly =
+    monthKey >= XP_PROFIT_FROM_MONTH
+      ? ranking
+      : ranking.filter((p) => (Number(p.monthlyXp) || 0) > 0);
   for (let i = 0; i < Math.min(3, eligibleMonthly.length); i += 1) {
     const p = eligibleMonthly[i];
     if ((p.finalizedMonth ?? null) === monthKey) continue;
@@ -2020,15 +2057,17 @@ export function divisionPlaces(players, division, lastDivision) {
  * `upIds` and `downIds` are the players those places move, and they stay on the
  * server (the response sends only the lines).
  */
-export function divisionCuts(players, division, lastDivision) {
+export function divisionCuts(players, division, lastDivision, at = Date.now()) {
   const div = Number(division) || 1;
   const list = Array.isArray(players) ? players : [];
   const places = divisionPlaces(list, div, lastDivision);
   const upPlaces = places.up;
   const downPlaces = places.down;
-  // A winner needs weekly XP, exactly as in `finalizeWeek`.
+  // Before the profit week a winner needs weekly XP; from it, the best active
+  // players go up even when the whole division is negative, as `finalizeWeek`.
+  const profitWeek = usesProfitRule(at);
   const winners = weeklyOrder(list)
-    .filter((p) => weekXp(p) > 0)
+    .filter((p) => profitWeek || weekXp(p) > 0)
     .slice(0, upPlaces);
   const winnerIds = new Set(winners.map((p) => p.id));
   const lastUp = winners[winners.length - 1] ?? null;
@@ -2073,7 +2112,7 @@ export async function computeLeagueWarnings(store, now) {
   const lastDivision = Math.max(1, ...byDiv.keys());
   const warnings = [];
   for (const [div, players] of byDiv) {
-    const zone = divisionCuts(players, div, lastDivision);
+    const zone = divisionCuts(players, div, lastDivision, now);
     const xpOf = new Map(players.map((p) => [p.id, Number(p.weeklyXp) || 0]));
     for (const id of zone.upIds) {
       warnings.push({
@@ -2441,6 +2480,7 @@ export function memoryStore() {
           /* keep payload */
         }
       }
+      for (const key of [...scored.keys()]) if (key.startsWith(`${id}|`)) scored.delete(key);
       accounts.set(id, {
         ...row,
         payload,
@@ -2653,6 +2693,11 @@ export function memoryStore() {
           revision: (Number(row.revision) || 0) + 1,
           updatedAt: update.updatedAt,
         });
+      }
+      // A reset also forgets the closed-ticket claims: the profit rule sums the
+      // claims of the window, so claims from before the reset must not return.
+      for (const update of updates) {
+        for (const key of [...scored.keys()]) if (key.startsWith(`${update.id}|`)) scored.delete(key);
       }
       for (const [key, value] of Object.entries(markers)) leagueState.set(key, value);
       if (audit) adminActions.push({ ...audit });
@@ -2971,6 +3016,26 @@ export function memoryStore() {
         });
       }
       rows.sort((a, b) => b.at - a.at || (a.betId < b.betId ? 1 : -1));
+      if (cap === null) {
+        // Profit rule: the claims of the window are the week. A ticket counts
+        // when it paid or cost XP, or when the referee decided a leg (an
+        // old-rule loss paid 0, and a refund has every leg void).
+        let total = 0;
+        let tickets = 0;
+        for (const row of rows) {
+          if (row.at < since) continue;
+          if (row.xp !== 0) {
+            total += row.xp;
+            tickets += 1;
+            continue;
+          }
+          const decided = [...legs.values()].some(
+            (leg) => leg.accountId === accountId && leg.betId === row.betId && leg.status !== 'void',
+          );
+          if (decided) tickets += 1;
+        }
+        return { xp: Math.round(total * 100) / 100 || 0, tickets };
+      }
       let xp = 0;
       let tickets = 0;
       let run = 0;
@@ -3344,12 +3409,14 @@ export function d1Store(db) {
           /* keep payload */
         }
       }
-      await db
-        .prepare(
-          'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, last_recap = NULL, week_recaps = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
-        )
-        .bind(payload, Date.now(), id)
-        .run();
+      await db.batch([
+        db
+          .prepare(
+            'UPDATE accounts SET payload = ?, xp = 0, wins = 0, settled = 0, weekly_xp = 0, monthly_xp = 0, week_key = NULL, month_key = NULL, weekly_settled = 0, finalized_week = NULL, finalized_month = NULL, trophies = 0, prize_points = 0, last_recap = NULL, week_recaps = NULL, revision = revision + 1, updated_at = ? WHERE id = ?',
+          )
+          .bind(payload, Date.now(), id),
+        db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
+      ]);
     },
     async nextPlacementDivision() {
       await ensure();
@@ -3673,6 +3740,11 @@ export function d1Store(db) {
           )
           .bind(update.payload, update.division, update.updatedAt, update.id),
       );
+      // The reset also forgets the claims: the profit rule sums the claims of
+      // the window, so claims from before the reset must not come back.
+      for (const update of updates) {
+        statements.push(db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(update.id));
+      }
       for (const [key, value] of Object.entries(markers)) {
         statements.push(db.prepare('INSERT OR REPLACE INTO league_state (key, value) VALUES (?, ?)').bind(key, value));
       }
@@ -4002,6 +4074,24 @@ export function d1Store(db) {
     },
     async claimTotals(accountId, since, cap) {
       await ensure();
+      if (cap === null) {
+        // Profit rule: every claim of the window adds, negative ones included.
+        const exact = await db
+          .prepare(
+            `SELECT COUNT(*) AS tickets, COALESCE(SUM(s.xp), 0) AS xp FROM scored_bets s
+             WHERE s.account_id = ? AND s.at >= ?
+               AND (s.xp <> 0 OR EXISTS (
+                 SELECT 1 FROM bet_legs l
+                 WHERE l.account_id = s.account_id AND l.bet_id = s.bet_id AND l.status <> 'void'
+               ))`,
+          )
+          .bind(accountId, since)
+          .first();
+        return {
+          xp: Math.round((Number(exact?.xp) || 0) * 100) / 100 || 0,
+          tickets: Number(exact?.tickets) || 0,
+        };
+      }
       // The running sum, newest ticket first, is the order the total XP was
       // built in: a ticket that does not fit in `cap` was paid before a reset.
       const paid = await db
@@ -4320,18 +4410,20 @@ async function closeTicket(store, { accountId, betId }, now) {
     });
   let earnedXp = 0;
   if (countable) {
-    // Stake and effective odds come from the synced bank (verified by the referee);
-    // a won ticket pays (stake × odd) / 10, nothing otherwise.
+    // Stake and effective odds come from the synced bank (verified by the referee).
+    // Before the profit week a won ticket paid (stake × odd) / 10; from it the
+    // ticket pays its profit / 10, and a loss costs the stake / 10.
     const payload = (await store.accountById(accountId))?.payload;
     const bet = ticketOf(payload, betId);
     const stake = stakeOfBet(payload, betId);
     const odds = destinationOdds(bet, legs);
-    const score = ticketScore(statuses, stake ?? 0, odds ?? 0);
+    const score = ticketScore(statuses, stake ?? 0, odds ?? 0, now);
+    // The claim is written first: the hourly repair reads it to rebuild the
+    // counters, so it must never lag behind them.
+    await store.setClaimScore(accountId, betId, score.xp);
     await store.addScore(accountId, score);
     // League counters: weekly (raw) and monthly (weighted by division).
     await store.recordLeagueXp(accountId, score.xp, now, 1);
-    // What the ticket actually paid, so a profile can show it.
-    await store.setClaimScore(accountId, betId, score.xp);
     earnedXp = score.xp;
   }
   // The verdict is the whole message of the notification: won, lost or refunded.
@@ -4421,10 +4513,13 @@ export async function repairLeague(store, options = {}) {
     for (const a of await store.allAccounts()) {
       if (a.finalizedWeek === wk || a.finalizedMonth === mk) continue;
       if (touchedSince !== null && (Number(a.updatedAt) || 0) < touchedSince && !claimed.has(a.id)) continue;
-      // Only the tickets the total still pays for count: an older one was paid
-      // before a reset and must not come back.
+      // Before the profit week only the tickets the total still pays for count:
+      // an older one was paid before a reset and must not come back. From the
+      // profit week a ticket may cost XP, so the running total cannot cut the
+      // list: a reset clears the claims themselves and the week is their sum.
+      const profitRule = usesProfitRule(now);
       const cap = Number(a.xp) || 0;
-      const week = await store.claimTotals(a.id, weekStart, cap);
+      const week = await store.claimTotals(a.id, weekStart, profitRule ? null : cap);
       const storedWeek = a.weekKey === wk ? Number(a.weeklyXp) || 0 : 0;
       const storedMonth = a.monthKey === mk ? Number(a.monthlyXp) || 0 : 0;
       // The activity of another week is not this week's floor.
@@ -4434,17 +4529,30 @@ export async function repairLeague(store, options = {}) {
         monthlyXp: Number(a.monthlyXp) || 0,
         weeklySettled: Number(a.weeklySettled) || 0,
       };
-      // Nothing this week the total backs, and nothing stored either: no work.
-      const empty = week.xp <= 0 && week.tickets <= 0;
-      if (empty && storedWeek <= 0 && storedMonth <= 0) continue;
-      // The month is weighted by the division the player is in now, as
-      // recordLeagueXp does when it adds a ticket. A week nothing backs counts
-      // as zero and only `force` lets that clear a stored month.
-      const month = empty ? null : await store.claimTotals(a.id, monthStart, cap);
-      const countedMonth = month ? Math.round(month.xp * divisionWeight(a.division) * 100) / 100 : 0;
-      const monthlyXp = force ? countedMonth : Math.max(storedMonth, countedMonth);
-      const weeklyXp = force ? week.xp : Math.max(storedWeek, week.xp);
-      const weeklySettled = force ? week.tickets : Math.max(storedTickets, week.tickets);
+      // Nothing this week and nothing stored either: no work.
+      const empty = week.tickets <= 0;
+      if (empty && storedWeek === 0 && storedMonth === 0) continue;
+      let monthlyXp;
+      let weeklyXp;
+      let weeklySettled;
+      if (profitRule) {
+        // The claims of the window are the week, negative tickets included.
+        // The month is weighted by the division the player is in now, as
+        // recordLeagueXp does when it adds a ticket.
+        const month = await store.claimTotals(a.id, monthStart, null);
+        monthlyXp = Math.round(month.xp * divisionWeight(a.division) * 100) / 100;
+        weeklyXp = week.xp;
+        weeklySettled = week.tickets;
+      } else {
+        // The month is weighted by the division the player is in now, as
+        // recordLeagueXp does when it adds a ticket. A week nothing backs counts
+        // as zero and only `force` lets that clear a stored month.
+        const month = empty ? null : await store.claimTotals(a.id, monthStart, cap);
+        const countedMonth = month ? Math.round(month.xp * divisionWeight(a.division) * 100) / 100 : 0;
+        monthlyXp = force ? countedMonth : Math.max(storedMonth, countedMonth);
+        weeklyXp = force ? week.xp : Math.max(storedWeek, week.xp);
+        weeklySettled = force ? week.tickets : Math.max(storedTickets, week.tickets);
+      }
       // A week already written as this reports is left alone, so a second call
       // changes nothing.
       if (
@@ -4497,12 +4605,13 @@ export async function overWeekXp(store, options = {}) {
   const now = Number(options.now) || Date.now();
   const wk = weekKeyOf(now);
   const weekStart = Date.parse(`${wk}T00:00:00Z`);
+  const profitRule = usesProfitRule(now);
   const accounts = [];
   for (const a of await store.allAccounts()) {
     if (a.weekKey !== wk) continue;
     const stored = Number(a.weeklyXp) || 0;
-    if (stored <= 0) continue;
-    const week = await store.claimTotals(a.id, weekStart, Number(a.xp) || 0);
+    if (!profitRule && stored <= 0) continue;
+    const week = await store.claimTotals(a.id, weekStart, profitRule ? null : Number(a.xp) || 0);
     // Rounding of the stored counter must not read as an excess.
     if (stored <= week.xp + 0.004) continue;
     accounts.push({

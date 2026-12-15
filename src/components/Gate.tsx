@@ -177,8 +177,8 @@ function AuthScreen() {
       <div className="auth__rules">
         <b>Como se joga</b>
         <span>Todos começam com 100 pontos e apostam nos jogos reais que a app mostra.</span>
-        <span>Cada bilhete que o servidor fecha vale 10 XP; se todas as pernas ganharem, mais 25 XP.</span>
-        <span>O ranking é dos participantes: do Bronze à Lenda, sobe quem soma mais XP.</span>
+        <span>O XP é o lucro de cada bilhete dividido por 10: o ganho soma o prémio menos a aposta, o perdido desconta a aposta.</span>
+        <span>Um bilhete anulado não conta. O XP pode ficar negativo. Sobe quem soma mais XP.</span>
       </div>
     </div>
   );

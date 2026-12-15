@@ -202,6 +202,7 @@ export function messageFor(counts, now) {
   // A win now says what it paid too; a refund already names its points.
   if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
   if (xp > 0) parts.push(`+${xpText(xp)} XP`);
+  else if (xp < 0) parts.push(`${xpText(xp)} XP`);
   if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
   if (voided) parts.push(refundLine(counts));
   // One ticket in the message is one ticket to open: the tap lands on it. With

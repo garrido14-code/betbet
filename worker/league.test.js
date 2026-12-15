@@ -109,6 +109,38 @@ describe('weekly finalization promotion/demotion/prizes', () => {
   });
 });
 
+describe('the profit week (from 21 December 2026)', () => {
+  const WEEK = '2026-12-21';
+  const AT = Date.parse('2026-12-23T12:00:00Z');
+
+  it('promotes and pays the best active players even when every XP is negative', async () => {
+    const store = memoryStore();
+    for (let i = 0; i < 12; i += 1) {
+      await reg(store, i);
+      await store.setDivision(`u${i}`, 2);
+      // All twelve lost: the least negative XP is the best of the week.
+      await store.recordLeagueXp(`u${i}`, -(i + 1), AT, 1);
+    }
+    await reg(store, 99);
+    await store.setDivision('u99', 3);
+    const players = (await store.allAccounts()).filter((row) => Number(row.division) === 2);
+    const cuts = divisionCuts(players, 2, 3, AT);
+    expect(cuts.up).toEqual({ places: 2, xp: -2 });
+    expect(cuts.upIds).toEqual(['u0', 'u1']);
+    expect(cuts.down).toEqual({ places: 2, xp: -10 });
+
+    await finalizeWeek(store, WEEK);
+    expect(Number((await store.accountById('u0')).division)).toBe(1);
+    expect(Number((await store.accountById('u1')).division)).toBe(1);
+    expect(Number((await store.accountById('u0')).prizePoints)).toBeGreaterThan(0);
+    expect(Number((await store.accountById('u1')).prizePoints)).toBeGreaterThan(0);
+    expect(Number((await store.accountById('u10')).division)).toBe(3);
+    expect(Number((await store.accountById('u11')).division)).toBe(3);
+    const recaps = JSON.parse((await store.accountById('u0')).weekRecaps);
+    expect(recaps[0]).toMatchObject({ week: WEEK, weeklyXp: -1 });
+  });
+});
+
 describe('promotion from lower division', () => {
   let store;
   beforeEach(async () => {

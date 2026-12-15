@@ -429,7 +429,11 @@ export function ticketScore(
   statuses: string[],
   stake?: number,
   odds?: number,
+  at?: number,
 ): { xp: number; wins: number; settled: number };
+export const XP_PROFIT_FROM_WEEK: string;
+export const XP_PROFIT_FROM_MONTH: string;
+export function usesProfitRule(ms: number): boolean;
 export function assignDivisions(store: SyncStore): Promise<{ assigned: number }>;
 export function assignDivisionsWithAudit(store: SyncStore): Promise<{ assigned: number }>;
 export function finalizeWeek(store: SyncStore, weekKey: string): Promise<void>;
@@ -460,6 +464,7 @@ export function divisionCuts(
   players: Array<{ id?: string; nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>,
   division: number,
   lastDivision: number,
+  at?: number,
 ): {
   division: number;
   players: number;

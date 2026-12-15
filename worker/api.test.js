@@ -429,17 +429,39 @@ describe('XP and ranking', () => {
     store = memoryStore();
   });
 
-  it('pays a closed ticket stake*odd/10, only when every leg won', () => {
+  const BEFORE = Date.parse('2026-12-20T23:59:59Z');
+  const AFTER = Date.parse('2026-12-21T00:00:00Z');
+
+  it('pays a closed ticket stake*odd/10, only when every leg won, before the profit week', () => {
     // stake 10, odds 2 -> 10*2/10 = 2
-    expect(ticketScore(['won'], 10, 2)).toEqual({ xp: 2, wins: 1, settled: 1 });
-    expect(ticketScore(['won', 'won'], 10, 4)).toEqual({ xp: 4, wins: 1, settled: 1 });
-    expect(ticketScore(['won', 'lost'], 10, 2)).toEqual({ xp: 0, wins: 0, settled: 1 });
+    expect(ticketScore(['won'], 10, 2, BEFORE)).toEqual({ xp: 2, wins: 1, settled: 1 });
+    expect(ticketScore(['won', 'won'], 10, 4, BEFORE)).toEqual({ xp: 4, wins: 1, settled: 1 });
+    expect(ticketScore(['won', 'lost'], 10, 2, BEFORE)).toEqual({ xp: 0, wins: 0, settled: 1 });
     // An annulled leg is worth odds 1: the rest of the multiple still counts.
-    expect(ticketScore(['won', 'void'], 10, 2)).toEqual({ xp: 2, wins: 1, settled: 1 });
-    expect(ticketScore(['lost', 'void'], 10, 2)).toEqual({ xp: 0, wins: 0, settled: 1 });
-    expect(ticketScore([])).toEqual({ xp: 0, wins: 0, settled: 0 });
+    expect(ticketScore(['won', 'void'], 10, 2, BEFORE)).toEqual({ xp: 2, wins: 1, settled: 1 });
+    expect(ticketScore(['lost', 'void'], 10, 2, BEFORE)).toEqual({ xp: 0, wins: 0, settled: 1 });
+    expect(ticketScore([], 10, 2, BEFORE)).toEqual({ xp: 0, wins: 0, settled: 0 });
     // No cap, no rounding: decimals are kept.
-    expect(ticketScore(['won'], 10, 1.5)).toEqual({ xp: 1.5, wins: 1, settled: 1 });
+    expect(ticketScore(['won'], 10, 1.5, BEFORE)).toEqual({ xp: 1.5, wins: 1, settled: 1 });
+    expect(ticketScore(['lost'], 10, 2, BEFORE)).toEqual({ xp: 0, wins: 0, settled: 1 });
+  });
+
+  it('pays the profit divided by 10 from Monday 21 December, losses included', () => {
+    // Win 10 at odd 2 pays 20: profit 10 -> +1 XP.
+    expect(ticketScore(['won'], 10, 2, AFTER)).toEqual({ xp: 1, wins: 1, settled: 1 });
+    // Two won legs at odd 4 pay 40: profit 30 -> +3 XP.
+    expect(ticketScore(['won', 'won'], 10, 4, AFTER)).toEqual({ xp: 3, wins: 1, settled: 1 });
+    // A lost ticket costs its stake / 10, whether it is a single or a multiple.
+    expect(ticketScore(['lost'], 10, 2, AFTER)).toEqual({ xp: -1, wins: 0, settled: 1 });
+    expect(ticketScore(['won', 'lost'], 10, 2, AFTER)).toEqual({ xp: -1, wins: 0, settled: 1 });
+    // An annulled ticket counts nothing; an annulled leg is worth odd 1.
+    expect(ticketScore(['void'], 10, 2, AFTER)).toEqual({ xp: 0, wins: 0, settled: 1 });
+    expect(ticketScore(['won', 'void'], 10, 2, AFTER)).toEqual({ xp: 1, wins: 1, settled: 1 });
+    expect(ticketScore(['lost', 'void'], 10, 2, AFTER)).toEqual({ xp: -1, wins: 0, settled: 1 });
+    // No cap, no rounding: decimals are kept; odd 1 wins nothing and costs nothing.
+    expect(ticketScore(['won'], 10, 1.5, AFTER)).toEqual({ xp: 0.5, wins: 1, settled: 1 });
+    expect(ticketScore(['won'], 10, 1, AFTER)).toEqual({ xp: 0, wins: 1, settled: 1 });
+    expect(ticketScore([], 10, 2, AFTER)).toEqual({ xp: 0, wins: 0, settled: 0 });
   });
 
   it('ignores the XP a hand-edited bank claims', async () => {

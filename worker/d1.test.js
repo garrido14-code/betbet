@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { d1Store, handleApi, monthKeyOf, weekKeyOf } from './api.js';
 
 // Loaded through require so the Vite module resolver never has to know
@@ -933,6 +933,16 @@ describe('sweep state', () => {
 });
 
 describe('/admin/repair-league over D1', () => {
+  // Pin the clock before the profit week (21 December 2026): these tests check
+  // the running-total rule, and must not change with the calendar.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-12-09T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // The repair rebuilds the counters from the close dates of the tickets the
   // referee paid, so the aggregate must run in D1 and reach an account that
   // joined long before this week.
@@ -1006,6 +1016,39 @@ describe('/admin/repair-league over D1', () => {
       .get('a1');
     expect(row.weeklyXp).toBe(0);
     expect(row.weeklySettled).toBe(1);
+  });
+
+  // From the profit week the claims of the window add up, losses included, and
+  // a ticket that cost XP counts as a ticket played.
+  it('sums wins and losses from the claims under the profit rule', async () => {
+    vi.setSystemTime(Date.parse('2026-12-23T12:00:00Z'));
+    const now = Date.now();
+    const weekStart = Date.parse(`${weekKeyOf(now)}T00:00:00Z`);
+    addAccount('a1', { nickname: 'ana', xp: 0 });
+    const insert = db.prepare('INSERT INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)');
+    insert.run('a1', 'b-win', weekStart + HOUR, 1.5);
+    insert.run('a1', 'b-loss', weekStart + 2 * HOUR, -2);
+
+    const response = await handleApi(
+      new Request('https://betbet.test/api/admin/repair-league', {
+        method: 'POST',
+        headers: { 'x-admin-token': 'segredo' },
+      }),
+      store,
+      { adminToken: 'segredo' },
+    );
+    expect(await response.json()).toMatchObject({
+      repaired: 1,
+      changes: [{ id: 'a1', weeklyXp: -0.5, monthlyXp: -0.5, weeklySettled: 2 }],
+    });
+    const row = db
+      .prepare(
+        'SELECT weekly_xp AS weeklyXp, monthly_xp AS monthlyXp, weekly_settled AS weeklySettled FROM accounts WHERE id = ?',
+      )
+      .get('a1');
+    expect(row.weeklyXp).toBe(-0.5);
+    expect(row.monthlyXp).toBe(-0.5);
+    expect(row.weeklySettled).toBe(2);
   });
 
   // The ledger reads the closed tickets of the week from D1, newest first.
