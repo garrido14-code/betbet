@@ -153,6 +153,8 @@ export function Account({
   const prizePoints = syncAccount?.player.prizePoints ?? 0;
   // The week ends, kept on the server: a missed push still has a place.
   const weekRecaps = syncAccount?.player.weekRecaps ?? [];
+  // What the server paid each closed ticket, as the public card shows it.
+  const claims = syncAccount?.claims ?? {};
   // The same two cut lines the week end applies, read from the server.
   const [zoneLines, setZoneLines] = useState<ZoneLine[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -472,6 +474,7 @@ export function Account({
             // What the ticket came back as: a refund, or a multiple re-priced
             // because one of its selections was annulled.
             const note = bet.status === 'void' ? refundDetail(bet) : partialVoidDetail(bet);
+            const xp = claims[bet.id];
             return (
               <div
                 className={`hist${bet.id === focusBetId ? ' is-focus' : ''}`}
@@ -489,6 +492,13 @@ export function Account({
                         : ''}
                   </div>
                   {note && <div className="hist__s">{note}</div>}
+                  {bet.status !== 'pending' && typeof xp === 'number' && (
+                    <div className="hist__s">
+                      {xp !== 0
+                        ? `${xp > 0 ? '+' : ''}${xpFmt(xp)} XP no ranking`
+                        : 'Não contou para o ranking'}
+                    </div>
+                  )}
                 </div>
                 <div className="hist__r">
                   <b

@@ -224,6 +224,24 @@ describe('settlement referee', () => {
     expect(due).toHaveLength(1);
   });
 
+  it('sends the owner the XP of each closed ticket with the account data', async () => {
+    await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
+    await sweep(store, { now: NOW, fetch: fakeEspn(scoreboard('401', 2, 0, true, KICKOFF)) });
+
+    const pulled = await (await send(store, 'GET', '/sync', { token: account.token })).json();
+    expect(pulled.claims).toEqual({ 'b-1': 1.8 });
+
+    const pushed = await (
+      await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 2 }, token: account.token })
+    ).json();
+    expect(pushed.claims).toEqual({ 'b-1': 1.8 });
+
+    const login = await send(store, 'POST', '/login', {
+      body: { nickname: account.player.nickname, pin: '1234' },
+    });
+    expect((await login.json()).claims).toEqual({ 'b-1': 1.8 });
+  });
+
   it('settles a won and a lost leg and never decides one twice', async () => {
     const twoLegs = [
       leg({ matchId: '401', market: 'home' }),

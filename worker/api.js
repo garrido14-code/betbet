@@ -577,6 +577,7 @@ async function login(request, store, origin) {
       updatedAt: player.updatedAt,
       payload: player.payload,
       player: playerOf(player),
+      claims: Object.fromEntries(await store.claimScores(player.id)),
     },
     origin,
   );
@@ -788,7 +789,15 @@ async function pull(request, store, origin) {
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
   return respond(
     200,
-    { revision: account.revision, updatedAt: account.updatedAt, payload: account.payload, player: playerOf(account) },
+    {
+      revision: account.revision,
+      updatedAt: account.updatedAt,
+      payload: account.payload,
+      player: playerOf(account),
+      // What the referee paid each closed ticket, so the owner's history can
+      // show the same XP line as the public card.
+      claims: Object.fromEntries(await store.claimScores(account.id)),
+    },
     origin,
   );
 }
@@ -929,7 +938,16 @@ async function push(request, store, origin, options) {
   // Re-read the account: a late settlement above (or a sweep that closed a
   // ticket in between) may have moved the ranking since this request started.
   const latest = await store.accountById(account.id);
-  return respond(200, { revision: base + 1, updatedAt: now, player: playerOf(latest ?? account) }, origin);
+  return respond(
+    200,
+    {
+      revision: base + 1,
+      updatedAt: now,
+      player: playerOf(latest ?? account),
+      claims: Object.fromEntries(await store.claimScores(account.id)),
+    },
+    origin,
+  );
 }
 
 /** Settled legs this device has not applied yet, oldest first. */

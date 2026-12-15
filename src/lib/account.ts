@@ -66,6 +66,8 @@ export interface AccountState {
   revision: number;
   /** Fingerprint of the payload the server confirmed, to spot local edits. */
   synced: string | null;
+  /** XP the server gave each closed ticket, by bet id. */
+  claims: Record<string, number>;
 }
 
 export interface RemoteSnapshot {
@@ -73,6 +75,7 @@ export interface RemoteSnapshot {
   updatedAt: number;
   payload: string | null;
   player?: Player;
+  claims?: Record<string, number>;
 }
 
 export class ApiError extends Error {
@@ -104,6 +107,18 @@ function playerOf(raw: any): Player {
   };
 }
 
+/** Claims come from the server as a map of bet id to XP; ignore anything else. */
+function claimsOf(raw: any): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [betId, xp] of Object.entries(raw)) {
+    if (betId.length === 0) continue;
+    const value = Number(xp);
+    if (Number.isFinite(value)) out[betId] = value;
+  }
+  return out;
+}
+
 function load(): AccountState | null {
   try {
     const raw = localStorage.getItem(KEY);
@@ -117,6 +132,7 @@ function load(): AccountState | null {
       player: playerOf(parsed.player),
       revision: Number(parsed.revision) || 0,
       synced: typeof parsed.synced === 'string' ? parsed.synced : null,
+      claims: claimsOf(parsed.claims),
     };
   } catch {
     return null;
@@ -240,6 +256,7 @@ interface SessionBody {
   token: string;
   revision: number;
   player: Player;
+  claims?: Record<string, number>;
   payload?: string | null;
 }
 
@@ -250,6 +267,7 @@ function adopt(body: SessionBody, payload: string | null): AccountState {
     player: playerOf(body.player),
     revision: Number(body.revision) || 0,
     synced: payload === null ? null : fingerprint(payload),
+    claims: claimsOf(body.claims),
   };
   commit(next);
   return next;
@@ -392,7 +410,12 @@ export function pull(): Promise<RemoteSnapshot> {
 }
 
 export async function push(payload: string, baseRevision: number): Promise<RemoteSnapshot> {
-  const body = await call<{ revision: number; updatedAt: number; player?: Player }>('/sync', {
+  const body = await call<{
+    revision: number;
+    updatedAt: number;
+    player?: Player;
+    claims?: Record<string, number>;
+  }>('/sync', {
     method: 'PUT',
     headers: { authorization: `Bearer ${token()}` },
     body: JSON.stringify({ payload, baseRevision }),
@@ -406,6 +429,7 @@ export async function push(payload: string, baseRevision: number): Promise<Remot
       revision: body.revision,
       synced: fingerprint(payload),
       player: body.player ? playerOf(body.player) : current.player,
+      claims: body.claims ? claimsOf(body.claims) : current.claims,
     });
   }
   return { revision: body.revision, updatedAt: body.updatedAt, payload };
@@ -430,5 +454,6 @@ export function adoptRemote(remote: RemoteSnapshot) {
     revision: remote.revision,
     synced: remote.payload === null ? null : fingerprint(remote.payload),
     player: remote.player ? playerOf(remote.player) : current.player,
+    claims: remote.claims ? claimsOf(remote.claims) : current.claims,
   });
 }
