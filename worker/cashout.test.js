@@ -260,6 +260,30 @@ describe('cash-out priced by the server', () => {
     expect((await response.json()).code).toBe('lost');
   });
 
+  it('refuses a ticket whose only selection was annulled', async () => {
+    await store.settleLeg({
+      accountId: account.accountId,
+      betId: 'b-1',
+      matchId: '401',
+      status: 'void',
+      score: null,
+      now: NOW,
+      realKickoff: null,
+      reason: 'postponed',
+    });
+    const response = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      store,
+      { fetch: feed(board()) },
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('closed');
+  });
+
   it('pays nothing for a cash-out an older phone made without the server', async () => {
     const old = await openAccount(
       store,

@@ -4645,6 +4645,7 @@ async function priceCashout(store, accountId, bet, betId, now, fetchImpl) {
   const ledger = new Map((await store.legsOfBet(accountId, betId)).map((row) => [row.matchId, row]));
   const openLegs = [];
   let potential = stake;
+  let live = 0;
   for (const leg of legs) {
     const kickoff = Date.parse(leg.kickoff);
     if (placedAt > 0 && Number.isFinite(kickoff) && placedAt > kickoff + LATE_BET_GRACE_MS) {
@@ -4655,12 +4656,13 @@ async function priceCashout(store, accountId, bet, betId, now, fetchImpl) {
       return { error: { status: 409, code: 'lost', message: 'Uma seleção já perdeu' } };
     }
     if (row?.status === 'void') continue;
+    live += 1;
     const odds = Number(leg.odds);
     if (!Number.isFinite(odds) || odds <= 0) return { error: closed };
     potential *= odds;
     if (!row || row.status === 'pending') openLegs.push(leg);
   }
-  if (!Number.isFinite(potential) || potential <= 0) return { error: closed };
+  if (live === 0 || !Number.isFinite(potential) || potential <= 0) return { error: closed };
   let probability = 1;
   let stateKey = '';
   if (openLegs.length > 0) {
@@ -4677,6 +4679,9 @@ async function priceCashout(store, accountId, bet, betId, now, fetchImpl) {
         return { error: { status: 503, code: 'feed', message: 'Fecho indisponível agora. Tenta outra vez.' } };
       }
       used.set(match.id, match);
+      if (match.postponed) {
+        return { error: { status: 409, code: 'closed', message: 'Este bilhete já não pode fechar' } };
+      }
       if (match.state === 'post') {
         const gh = match.home?.score;
         const ga = match.away?.score;
