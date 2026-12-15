@@ -10,7 +10,8 @@
     { "name": "worker/oddssafari.js", "type": "esm", "path": "./worker/oddssafari.js" },
     { "name": "worker/cups.js", "type": "esm", "path": "./worker/cups.js" },
     { "name": "worker/leagues.js", "type": "esm", "path": "./worker/leagues.js" },
-    { "name": "shared/void-reasons.js", "type": "esm", "path": "./shared/void-reasons.js" }
+    { "name": "shared/void-reasons.js", "type": "esm", "path": "./shared/void-reasons.js" },
+    { "name": "shared/market.js", "type": "esm", "path": "./shared/market.js" }
   ],
   "assetsDirectory": "./dist",
   "spa": true

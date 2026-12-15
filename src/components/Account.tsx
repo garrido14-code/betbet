@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WeekRecap } from '../lib/account';
 import { oddText, pts, signed, timeOfDay, xpFmt } from '../lib/format';
-import { useAccount, type SweepHeartbeat } from '../lib/account';
+import {
+  ApiError,
+  cashoutConfirm,
+  cashoutQuote,
+  useAccount,
+  type SweepHeartbeat,
+} from '../lib/account';
 import { hapticsEnabled, pasteText, requestNotifications, setHaptics } from '../lib/native';
 import { PushAvisos } from './PushAvisos';
 import {
@@ -103,7 +109,6 @@ function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: num
 export function Account({
   wallet,
   stats,
-  offers,
   today,
   checking,
   resultsLabel,
@@ -120,7 +125,6 @@ export function Account({
 }: {
   wallet: Wallet;
   stats: Stats;
-  offers: Record<string, number>;
   today: string;
   checking: boolean;
   /** How fresh the referee's verdicts are, already as text. */
@@ -132,7 +136,7 @@ export function Account({
   /** The ticket a notification opened the app for, highlighted once. */
   focusBetId?: string | null;
   onCheck: () => void;
-  onCashOut: (id: string) => void;
+  onCashOut: (id: string, value: number, at?: number) => void;
   onClaim: (mission: Mission) => void;
   onExport: () => void;
   onRestore: (text: string) => boolean;
@@ -158,6 +162,46 @@ export function Account({
   // The same two cut lines the week end applies, read from the server.
   const [zoneLines, setZoneLines] = useState<ZoneLine[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [cashoutQuoteFor, setCashoutQuoteFor] = useState<{
+    betId: string;
+    offerId: string;
+    value: number;
+  } | null>(null);
+  const [cashoutBusy, setCashoutBusy] = useState('');
+  const [cashoutError, setCashoutError] = useState<{ betId: string; text: string } | null>(null);
+  const askCashout = async (betId: string) => {
+    setCashoutError(null);
+    setCashoutQuoteFor(null);
+    setCashoutBusy(betId);
+    try {
+      const quote = await cashoutQuote(betId);
+      setCashoutQuoteFor({ betId, offerId: quote.offerId, value: quote.value });
+    } catch (error) {
+      setCashoutError({
+        betId,
+        text: error instanceof ApiError ? error.message : 'Fecho indisponível agora. Tenta outra vez.',
+      });
+    } finally {
+      setCashoutBusy('');
+    }
+  };
+  const confirmCashout = async (betId: string, offerId: string) => {
+    setCashoutError(null);
+    setCashoutBusy(betId);
+    try {
+      const result = await cashoutConfirm(betId, offerId);
+      setCashoutQuoteFor(null);
+      onCashOut(betId, result.value, result.at);
+    } catch (error) {
+      setCashoutQuoteFor(null);
+      setCashoutError({
+        betId,
+        text: error instanceof ApiError ? error.message : 'Fecho indisponível agora. Tenta outra vez.',
+      });
+    } finally {
+      setCashoutBusy('');
+    }
+  };
   const weeklyXpKey = syncAccount?.player.weeklyXp ?? null;
   const nickname = syncAccount?.player.nickname ?? '';
   useEffect(() => {
@@ -258,7 +302,7 @@ export function Account({
             <span className="count">{open.length}</span>
           </div>
           {open.slice(0, 6).map((bet) => {
-            const offer = offers[bet.id];
+            const quote = cashoutQuoteFor?.betId === bet.id ? cashoutQuoteFor : null;
             // A multiple that already lost a selection no longer pays what its
             // card says: the annulment is named here before it settles.
             const reprice = openRepriceDetail(bet);
@@ -280,17 +324,44 @@ export function Account({
                     </span>
                   )}
                 </div>
-                {offer ? (
-                  <button type="button" className="cashout" onClick={() => onCashOut(bet.id)}>
-                    Fechar
-                    <b>+{pts(offer)}</b>
-                  </button>
-                ) : awaitingResult(bet) ? (
+                {quote ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="cashout"
+                      disabled={cashoutBusy === bet.id}
+                      onClick={() => void confirmCashout(bet.id, quote.offerId)}
+                    >
+                      {cashoutBusy === bet.id ? 'A fechar…' : 'Confirmar'}
+                      <b>+{pts(quote.value)}</b>
+                    </button>
+                    <button
+                      type="button"
+                      className="kicker"
+                      disabled={cashoutBusy === bet.id}
+                      onClick={() => setCashoutQuoteFor(null)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : awaitingResult(bet) && cashoutBusy !== bet.id && cashoutError?.betId !== bet.id ? (
                   <span className="kicker" style={{ maxWidth: 84, textAlign: 'right', lineHeight: 1.4 }}>
                     A CONFIRMAR RESULTADO
                   </span>
                 ) : (
-                  <span className="kicker">—</span>
+                  <button
+                    type="button"
+                    className="cashout"
+                    disabled={cashoutBusy === bet.id}
+                    onClick={() => void askCashout(bet.id)}
+                  >
+                    {cashoutBusy === bet.id ? 'A pedir…' : 'Fechar'}
+                  </button>
+                )}
+                {cashoutError?.betId === bet.id && (
+                  <div className="hist__s" style={{ width: '100%', marginTop: 4 }}>
+                    {cashoutError.text}
+                  </div>
                 )}
               </div>
             );

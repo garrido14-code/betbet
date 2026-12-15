@@ -9,8 +9,10 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
-import { feedDayKey, spentNow, writeGuard } from './feed.js';
-import { PORTUGAL_LEAGUES, fetchPortugalScores } from './portugal.js';
+import { feedDayKey, spentNow, trimScoreboard, writeGuard } from './feed.js';
+import { PORTUGAL_LEAGUES, fetchPortugalEvents, fetchPortugalScores } from './portugal.js';
+import { CUP_LEAGUES, fetchCupEvents } from './cups.js';
+import { buildMarkets, cashOutValue, parseEvent } from '../shared/market.js';
 import {
   TEST_KIND,
   flushMorning,
@@ -578,6 +580,7 @@ async function login(request, store, origin) {
       payload: player.payload,
       player: playerOf(player),
       claims: Object.fromEntries(await store.claimScores(player.id)),
+      cashouts: Object.fromEntries(await store.cashoutsOf(player.id)),
     },
     origin,
   );
@@ -945,6 +948,7 @@ async function push(request, store, origin, options) {
       updatedAt: now,
       player: playerOf(latest ?? account),
       claims: Object.fromEntries(await store.claimScores(account.id)),
+      cashouts: Object.fromEntries(await store.cashoutsOf(account.id)),
     },
     origin,
   );
@@ -2182,6 +2186,8 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'GET' && path === '/sync') return pull(request, store, origin);
   if (method === 'PUT' && path === '/sync') return push(request, store, origin, options);
   if (method === 'GET' && path === '/settlements') return settlements(request, store, origin, options);
+  if (method === 'POST' && path === '/cashout/quote') return cashoutQuote(request, store, origin, options);
+  if (method === 'POST' && path === '/cashout/confirm') return cashoutConfirm(request, store, origin, options);
   if (method === 'GET' && path === '/push/key') return respond(200, { key: options.push?.publicKey ?? '' }, origin);
   if (method === 'GET' && path === '/push/status') return pushStatus(request, store, origin);
   if (method === 'POST' && path === '/push/test') return pushTest(request, store, origin, options);
@@ -2351,6 +2357,8 @@ export function memoryStore() {
       const attempts = new Map();
     const legs = new Map();
     const scored = new Map();
+    const quotes = new Map();
+    const cashouts = new Map();
     const pushSubs = new Map();
     const pushQueue = new Map();
     let pushSeq = 0;
@@ -2371,6 +2379,8 @@ export function memoryStore() {
     for (const [hash, owner] of tokens) if (owner === id) tokens.delete(hash);
     for (const [key, leg] of legs) if (leg.accountId === id) legs.delete(key);
     for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
+    for (const key of quotes.keys()) if (key.startsWith(`${id}|`)) quotes.delete(key);
+    for (const key of cashouts.keys()) if (key.startsWith(`${id}|`)) cashouts.delete(key);
     for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
     for (const [seq, row] of pushQueue) if (row.accountId === id) pushQueue.delete(seq);
     for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
@@ -2995,6 +3005,37 @@ export function memoryStore() {
       const claim = scored.get(betKey(accountId, betId));
       if (claim) claim.xp = Number(xp) || 0;
     },
+    async setQuote(accountId, betId, quote) {
+      quotes.set(betKey(accountId, betId), { ...quote });
+    },
+    async getQuote(accountId, betId) {
+      const quote = quotes.get(betKey(accountId, betId));
+      return quote ? { ...quote } : null;
+    },
+    async deleteQuote(accountId, betId) {
+      quotes.delete(betKey(accountId, betId));
+    },
+    async cashoutRecord(accountId, betId) {
+      const row = cashouts.get(betKey(accountId, betId));
+      return row ? { ...row } : null;
+    },
+    async recordCashout(accountId, betId, { value, stake, xp }, now) {
+      const key = betKey(accountId, betId);
+      const existing = cashouts.get(key);
+      if (existing) return existing;
+      // A ticket the sweep already closed cannot be cashed out afterwards.
+      if (scored.has(key)) return null;
+      const record = { betId, value: Number(value) || 0, stake: Number(stake) || 0, xp: Number(xp) || 0, at: now };
+      cashouts.set(key, record);
+      scored.set(key, { at: now, xp: record.xp });
+      return record;
+    },
+    async cashoutsOf(accountId) {
+      const prefix = `${accountId}|`;
+      const out = new Map();
+      for (const [key, row] of cashouts) if (key.startsWith(prefix)) out.set(key.slice(prefix.length), row.value);
+      return out;
+    },
     async claimScores(accountId) {
       const prefix = `${accountId}|`;
       const out = new Map();
@@ -3116,6 +3157,8 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS bet_legs_acct ON bet_legs (account_id, settled_at)',
   'CREATE INDEX IF NOT EXISTS bet_legs_match ON bet_legs (match_id, status)',
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp REAL NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS cashout_quotes (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, offer_id TEXT NOT NULL, value INTEGER NOT NULL, stake REAL NOT NULL DEFAULT 0, state_key TEXT NOT NULL, at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS cashouts (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, value INTEGER NOT NULL, stake REAL NOT NULL DEFAULT 0, xp REAL NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
@@ -4068,6 +4111,83 @@ export function d1Store(db) {
         .all();
       return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.xp) || 0]));
     },
+    async setQuote(accountId, betId, quote) {
+      await ensure();
+      await db
+        .prepare(
+          `INSERT INTO cashout_quotes (account_id, bet_id, offer_id, value, stake, state_key, at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(account_id, bet_id) DO UPDATE SET
+             offer_id = excluded.offer_id, value = excluded.value, stake = excluded.stake,
+             state_key = excluded.state_key, at = excluded.at, expires_at = excluded.expires_at`,
+        )
+        .bind(accountId, betId, quote.offerId, quote.value, quote.stake, quote.stateKey, quote.at, quote.expiresAt)
+        .run();
+    },
+    async getQuote(accountId, betId) {
+      await ensure();
+      const row = await db
+        .prepare(
+          'SELECT offer_id AS offerId, value, stake, state_key AS stateKey, at, expires_at AS expiresAt FROM cashout_quotes WHERE account_id = ? AND bet_id = ?',
+        )
+        .bind(accountId, betId)
+        .first();
+      return row
+        ? {
+            ...row,
+            value: Number(row.value) || 0,
+            stake: Number(row.stake) || 0,
+            at: Number(row.at) || 0,
+            expiresAt: Number(row.expiresAt) || 0,
+          }
+        : null;
+    },
+    async deleteQuote(accountId, betId) {
+      await ensure();
+      await db.prepare('DELETE FROM cashout_quotes WHERE account_id = ? AND bet_id = ?').bind(accountId, betId).run();
+    },
+    async cashoutRecord(accountId, betId) {
+      await ensure();
+      const row = await db
+        .prepare('SELECT bet_id AS betId, value, stake, xp, at FROM cashouts WHERE account_id = ? AND bet_id = ?')
+        .bind(accountId, betId)
+        .first();
+      return row
+        ? { betId: row.betId, value: Number(row.value) || 0, stake: Number(row.stake) || 0, xp: Number(row.xp) || 0, at: Number(row.at) || 0 }
+        : null;
+    },
+    async recordCashout(accountId, betId, { value, stake, xp }, now) {
+      await ensure();
+      const existing = await this.cashoutRecord(accountId, betId);
+      if (existing) return existing;
+      const scoredRow = await db
+        .prepare('SELECT 1 AS ok FROM scored_bets WHERE account_id = ? AND bet_id = ?')
+        .bind(accountId, betId)
+        .first();
+      if (scoredRow) return null;
+      const inserted = await db
+        .prepare('INSERT OR IGNORE INTO cashouts (account_id, bet_id, value, stake, xp, at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(accountId, betId, Number(value) || 0, Number(stake) || 0, Number(xp) || 0, now)
+        .run();
+      if ((inserted?.meta?.changes ?? 0) === 0) return this.cashoutRecord(accountId, betId);
+      const claim = await db
+        .prepare('INSERT OR IGNORE INTO scored_bets (account_id, bet_id, at, xp) VALUES (?, ?, ?, ?)')
+        .bind(accountId, betId, now, Number(xp) || 0)
+        .run();
+      if ((claim?.meta?.changes ?? 0) === 0) {
+        await db.prepare('DELETE FROM cashouts WHERE account_id = ? AND bet_id = ?').bind(accountId, betId).run();
+        return null;
+      }
+      return { betId, value: Number(value) || 0, stake: Number(stake) || 0, xp: Number(xp) || 0, at: now };
+    },
+    async cashoutsOf(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT bet_id AS betId, value FROM cashouts WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.value) || 0]));
+    },
     async claimsSince(accountId, since) {
       await ensure();
       const rows = await db
@@ -4396,6 +4516,270 @@ export async function openVoidNotice(store, { accountId, betId }) {
   };
 }
 
+/** Cash-out: the server prices the close from a fresh scoreboard, never from the phone. */
+const CASHOUT_TIMEOUT_MS = 4000;
+const CASHOUT_QUOTE_MS = 30 * 1000;
+
+/** The slug of a leg for the cash-out feed, Portugal and cups included. */
+function cashoutSlug(leg) {
+  const raw =
+    typeof leg?.leagueSlug === 'string' && leg.leagueSlug.length > 0
+      ? leg.leagueSlug
+      : typeof leg?.league === 'string'
+        ? leg.league.trim()
+        : '';
+  const code = raw.toUpperCase();
+  const candidates = [raw, LEAGUE_SLUGS[code]];
+  for (const slug of candidates) {
+    if (!slug) continue;
+    if (PORTUGAL_LEAGUES.some((l) => l.slug === slug)) return slug;
+    if (CUP_LEAGUES.some((l) => l.slug === slug)) return slug;
+  }
+  return slugOfLeg(leg);
+}
+
+/** fetch with a hard timeout and one retry on a network error (not on a timeout). */
+function guardedFetch(fetchImpl, timeoutMs = CASHOUT_TIMEOUT_MS) {
+  return async (url, init = {}) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), timeoutMs);
+        });
+        const res = await Promise.race([fetchImpl(url, init), timeout]);
+        clearTimeout(timer);
+        if (!res || !res.ok) {
+          throw Object.assign(new Error(`feed ${res?.status ?? 0}`), { feed: true });
+        }
+        return res;
+      } catch (error) {
+        clearTimeout(timer);
+        if (attempt === 0 && !error?.timeout && !error?.feed) continue;
+        throw Object.assign(new Error('feed unavailable'), { feed: true });
+      }
+    }
+    throw Object.assign(new Error('feed unavailable'), { feed: true });
+  };
+}
+
+const leagueMeta = (slug) =>
+  PORTUGAL_LEAGUES.find((l) => l.slug === slug) ??
+  CUP_LEAGUES.find((l) => l.slug === slug) ??
+  { slug, name: slug, abbr: '' };
+
+/** Fresh match state for the given legs, read from each provider on this request. */
+async function freshLegMatches(legs, now, fetchImpl) {
+  const guarded = guardedFetch(fetchImpl);
+  const groups = new Map();
+  for (const leg of legs) {
+    const slug = cashoutSlug(leg);
+    if (!slug) throw Object.assign(new Error('feed unavailable'), { feed: true });
+    const kickoff = Date.parse(leg.kickoff);
+    const day = Number.isFinite(kickoff) ? feedDayKey(kickoff) : feedDayKey(now);
+    const provider = PORTUGAL_LEAGUES.some((l) => l.slug === slug)
+      ? 'pt'
+      : CUP_LEAGUES.some((l) => l.slug === slug)
+        ? 'cup'
+        : 'espn';
+    groups.set(`${provider}|${slug}|${day}`, { provider, slug, day });
+  }
+  const byMatch = new Map();
+  for (const group of groups.values()) {
+    let events = [];
+    try {
+      if (group.provider === 'espn') {
+        const res = await guarded(`${ESPN_BASE}/${group.slug}/scoreboard?dates=${group.day}`);
+        events = trimScoreboard(await res.json());
+      } else if (group.provider === 'pt') {
+        events = await fetchPortugalEvents(guarded, leagueMeta(group.slug), group.day, now);
+      } else {
+        const all = await fetchCupEvents(guarded, group.day, now);
+        events = all?.[group.slug] ?? [];
+      }
+    } catch {
+      throw Object.assign(new Error('feed unavailable'), { feed: true });
+    }
+    const league = leagueMeta(group.slug);
+    for (const event of events) {
+      const match = parseEvent(event, league);
+      if (match) byMatch.set(match.id, match);
+    }
+  }
+  return byMatch;
+}
+
+/** State that must not change between the quote and the confirmation. */
+function cashoutStateKey(matches) {
+  return [...matches.values()]
+    .map((m) =>
+      [
+        m.id,
+        m.state,
+        m.postponed ? 1 : 0,
+        m.home?.score ?? '-',
+        m.away?.score ?? '-',
+        m.raw?.home ?? '-',
+        m.raw?.draw ?? '-',
+        m.raw?.away ?? '-',
+        m.raw?.over ?? '-',
+        m.raw?.under ?? '-',
+        m.raw?.totalLine ?? '-',
+      ].join('|'),
+    )
+    .sort()
+    .join('~');
+}
+
+/** Prices a pending ticket from a fresh scoreboard; returns { value, stateKey, stake } or { error }. */
+async function priceCashout(store, accountId, bet, betId, now, fetchImpl) {
+  const closed = { status: 409, code: 'closed', message: 'Este bilhete já não pode fechar' };
+  if (!bet || bet.status !== 'pending') return { error: closed };
+  const legs = (Array.isArray(bet.legs) ? bet.legs : []).filter(
+    (leg) => leg && typeof leg.matchId === 'string' && typeof leg.market === 'string',
+  );
+  if (legs.length === 0) return { error: closed };
+  const stake = Number(bet.stake);
+  if (!Number.isFinite(stake) || stake <= 0) return { error: closed };
+  const placedAt = Number(bet.placedAt) || 0;
+  const ledger = new Map((await store.legsOfBet(accountId, betId)).map((row) => [row.matchId, row]));
+  const openLegs = [];
+  let potential = stake;
+  for (const leg of legs) {
+    const kickoff = Date.parse(leg.kickoff);
+    if (placedAt > 0 && Number.isFinite(kickoff) && placedAt > kickoff + LATE_BET_GRACE_MS) {
+      return { error: closed };
+    }
+    const row = ledger.get(leg.matchId);
+    if (row?.status === 'lost') {
+      return { error: { status: 409, code: 'lost', message: 'Uma seleção já perdeu' } };
+    }
+    if (row?.status === 'void') continue;
+    const odds = Number(leg.odds);
+    if (!Number.isFinite(odds) || odds <= 0) return { error: closed };
+    potential *= odds;
+    if (!row || row.status === 'pending') openLegs.push(leg);
+  }
+  if (!Number.isFinite(potential) || potential <= 0) return { error: closed };
+  let probability = 1;
+  let stateKey = '';
+  if (openLegs.length > 0) {
+    let matches;
+    try {
+      matches = await freshLegMatches(openLegs, now, fetchImpl);
+    } catch {
+      return { error: { status: 503, code: 'feed', message: 'Fecho indisponível agora. Tenta outra vez.' } };
+    }
+    const used = new Map();
+    for (const leg of openLegs) {
+      const match = matches.get(leg.matchId);
+      if (!match) {
+        return { error: { status: 503, code: 'feed', message: 'Fecho indisponível agora. Tenta outra vez.' } };
+      }
+      used.set(match.id, match);
+      if (match.state === 'post') {
+        const gh = match.home?.score;
+        const ga = match.away?.score;
+        if (match.postponed || gh === null || gh === undefined || ga === null || ga === undefined) {
+          return { error: { status: 409, code: 'closed', message: 'Este bilhete já não pode fechar' } };
+        }
+        if (!wins(leg.market, gh, ga)) {
+          return { error: { status: 409, code: 'lost', message: 'Uma seleção já perdeu' } };
+        }
+        continue;
+      }
+      const price = buildMarkets(match, now)?.[leg.market];
+      if (price === null || price === undefined || price <= 1) {
+        return { error: { status: 409, code: 'closed', message: 'Sem preço para este jogo agora' } };
+      }
+      probability *= 1 / price;
+    }
+    stateKey = cashoutStateKey(used);
+  }
+  const value = cashOutValue(potential, probability);
+  if (value === null) {
+    return { error: { status: 409, code: 'closed', message: 'Fecho indisponível' } };
+  }
+  return { value, stateKey, stake };
+}
+
+/** Error reply with a code the phone can act on. */
+function cashoutRefusal(error, origin) {
+  return respond(error.status, { error: error.message, code: error.code }, origin);
+}
+
+/** POST /cashout/quote: server prices the ticket from a fresh scoreboard. */
+async function cashoutQuote(request, store, origin, options) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  const body = await readJson(request);
+  const betId = typeof body.value?.betId === 'string' ? body.value.betId.trim() : '';
+  if (!betId) return respond(400, { error: 'Falta o bilhete' }, origin);
+  const now = Date.now();
+  const payload = (await store.accountById(account.id))?.payload;
+  const bet = ticketOf(payload, betId);
+  const priced = await priceCashout(store, account.id, bet, betId, now, options.fetch ?? fetch);
+  if (priced.error) return cashoutRefusal(priced.error, origin);
+  const offerId = crypto.randomUUID();
+  const quote = {
+    offerId,
+    value: priced.value,
+    stake: priced.stake,
+    stateKey: priced.stateKey,
+    at: now,
+    expiresAt: now + CASHOUT_QUOTE_MS,
+  };
+  await store.setQuote(account.id, betId, quote);
+  return respond(200, { ok: true, betId, offerId, value: priced.value, expiresAt: quote.expiresAt }, origin);
+}
+
+/** POST /cashout/confirm: pays the quoted value if the match state is unchanged. */
+async function cashoutConfirm(request, store, origin, options) {
+  const account = await auth(request, store);
+  if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  const body = await readJson(request);
+  const betId = typeof body.value?.betId === 'string' ? body.value.betId.trim() : '';
+  const offerId = typeof body.value?.offerId === 'string' ? body.value.offerId.trim() : '';
+  if (!betId || !offerId) return respond(400, { error: 'Pedido inválido' }, origin);
+  const now = Date.now();
+  const previous = await store.cashoutRecord(account.id, betId);
+  if (previous) {
+    return respond(200, { ok: true, betId, value: previous.value, xp: previous.xp, already: true }, origin);
+  }
+  const quote = await store.getQuote(account.id, betId);
+  if (!quote || quote.offerId !== offerId) {
+    return respond(409, { error: 'Pede um valor novo', code: 'quote' }, origin);
+  }
+  if (now > quote.expiresAt) {
+    await store.deleteQuote(account.id, betId);
+    return respond(409, { error: 'O valor expirou. Pede um valor novo.', code: 'expired' }, origin);
+  }
+  const payload = (await store.accountById(account.id))?.payload;
+  const bet = ticketOf(payload, betId);
+  const priced = await priceCashout(store, account.id, bet, betId, now, options.fetch ?? fetch);
+  if (priced.error) {
+    await store.deleteQuote(account.id, betId);
+    return cashoutRefusal(priced.error, origin);
+  }
+  if (priced.stateKey !== quote.stateKey || priced.stake !== quote.stake) {
+    await store.deleteQuote(account.id, betId);
+    return respond(409, { error: 'O jogo mudou. Pede um valor novo.', code: 'changed' }, origin);
+  }
+  const xpRaw = usesProfitRule(now) ? (quote.value - quote.stake) / 10 : 0;
+  const xp = Math.round(xpRaw * 100) / 100 || 0;
+  const record = await store.recordCashout(account.id, betId, { value: quote.value, stake: quote.stake, xp }, now);
+  if (!record) {
+    await store.deleteQuote(account.id, betId);
+    return respond(409, { error: 'Este bilhete já não pode fechar', code: 'closed' }, origin);
+  }
+  if (record.at === now) {
+    await store.addScore(account.id, { xp: record.xp, wins: 0, settled: 1 });
+    await store.recordLeagueXp(account.id, record.xp, now, 1);
+  }
+  await store.deleteQuote(account.id, betId);
+  return respond(200, { ok: true, betId, value: record.value, xp: record.xp, at: record.at }, origin);
+}
+
 /**
  * Closes a ticket once its last leg is decided, paying XP only when every leg
  * was seen by the scoreboard and first reached the server while its real match
@@ -4404,6 +4788,10 @@ export async function openVoidNotice(store, { accountId, betId }) {
  */
 async function closeTicket(store, { accountId, betId }, now) {
   if (!(await store.claimTicket(accountId, betId, now))) return null;
+  // A ticket the phone closed early without asking the server for a price (an
+  // older build) counts nothing: the final result is not what the player took.
+  const phoneBet = ticketOf((await store.accountById(accountId))?.payload, betId);
+  const oldLocalCashout = phoneBet?.status === 'cashed' && !(await store.cashoutRecord(accountId, betId));
   const legs = await store.legsOfBet(accountId, betId);
   const statuses = legs.map((leg) => leg.status);
   // Only the legs the referee decided must prove they reached the server before
@@ -4427,7 +4815,7 @@ async function closeTicket(store, { accountId, betId }, now) {
       return start > 0 && start + LATE_LEG_GRACE_MS >= arrivalAt(leg);
     });
   let earnedXp = 0;
-  if (countable) {
+  if (countable && !oldLocalCashout) {
     // Stake and effective odds come from the synced bank (verified by the referee).
     // Before the profit week a won ticket paid (stake × odd) / 10; from it the
     // ticket pays its profit / 10, and a loss costs the stake / 10.
@@ -4443,6 +4831,10 @@ async function closeTicket(store, { accountId, betId }, now) {
     // League counters: weekly (raw) and monthly (weighted by division).
     await store.recordLeagueXp(accountId, score.xp, now, 1);
     earnedXp = score.xp;
+  } else if (oldLocalCashout) {
+    // The claim exists so the sweep cannot score the ticket later; its zero is
+    // written explicitly because a missing score is not the same as zero.
+    await store.setClaimScore(accountId, betId, 0);
   }
   // The verdict is the whole message of the notification: won, lost or refunded.
   const status =

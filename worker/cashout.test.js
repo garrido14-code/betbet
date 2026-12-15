@@ -1,0 +1,296 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { handleApi, memoryStore, sweep } from './api.js';
+
+// The profit rule is live: a cash-out pays (value - stake) / 10.
+const NOW = Date.parse('2026-12-23T10:00:00Z');
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(NOW);
+
+const KICKOFF = new Date(NOW - 30 * 60 * 1000).toISOString();
+
+const leg = (overrides = {}) => ({
+  matchId: '401',
+  market: 'home',
+  label: 'Casa',
+  odds: 2,
+  homeName: 'A',
+  awayName: 'B',
+  league: 'POR',
+  leagueSlug: 'por.1',
+  kickoff: KICKOFF,
+  status: 'pending',
+  ...overrides,
+});
+
+const bet = (overrides = {}) => ({
+  id: 'b-1',
+  type: 'single',
+  legs: [leg()],
+  odds: 2,
+  stake: 10,
+  potential: 20,
+  placedAt: NOW - 60 * 60 * 1000,
+  status: 'pending',
+  payout: 0,
+  settledAt: null,
+  finalScore: null,
+  ...overrides,
+});
+
+const bank = (bets = [bet()]) =>
+  JSON.stringify({
+    app: 'betbet',
+    version: 1,
+    at: new Date(NOW).toISOString(),
+    wallet: { balance: 90, bets, createdAt: 1, peak: 100 },
+    progress: {},
+  });
+
+function send(store, method, path, { body, token } = {}) {
+  const headers = { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.9' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  return handleApi(
+    new Request(`https://betbet.test/api${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    store,
+    {},
+  );
+}
+
+let playerNumber = 0;
+async function openAccount(store, payload = bank()) {
+  playerNumber += 1;
+  const response = await send(store, 'POST', '/register', {
+    body: { name: 'Teste', nickname: `cash${playerNumber}`, pin: '1234', payload },
+  });
+  return response.json();
+}
+
+/** A live ESPN board: 0-0 at 30 minutes, with a real 1X2 quote. */
+function board(home = 0, away = 0, minute = 30) {
+  return {
+    events: [
+      {
+        id: '401',
+        date: KICKOFF,
+        status: {
+          clock: minute * 60,
+          displayClock: `${minute}'`,
+          period: minute > 45 ? 2 : 1,
+          type: { state: 'in', completed: false, detail: '1H' },
+        },
+        competitions: [
+          {
+            competitors: [
+              { homeAway: 'home', score: String(home), team: { displayName: 'A', abbreviation: 'A' } },
+              { homeAway: 'away', score: String(away), team: { displayName: 'B', abbreviation: 'B' } },
+            ],
+            odds: [
+              {
+                moneyline: {
+                  home: { close: { odds: '+100' } },
+                  draw: { close: { odds: '+220' } },
+                  away: { close: { odds: '+260' } },
+                },
+                total: {
+                  over: { close: { odds: '-110', line: '2.5' } },
+                  under: { close: { odds: '-110', line: '2.5' } },
+                },
+                provider: { name: 'ESPN' },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const feed = (body) => vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }));
+
+describe('cash-out priced by the server', () => {
+  let store;
+  let account;
+
+  beforeEach(async () => {
+    store = memoryStore();
+    account = await openAccount(store);
+    await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
+  });
+
+  it('quotes from a fresh board, pays the quoted value and scores its profit', async () => {
+    const options = { fetch: feed(board()) };
+    const quoteRes = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      store,
+      options,
+    );
+    const quote = await quoteRes.json();
+    expect(quoteRes.status).toBe(200);
+    expect(quote.value).toBeGreaterThan(0);
+    expect(quote.offerId).toBeTruthy();
+
+    const confirmRes = await handleApi(
+      new Request('https://betbet.test/api/cashout/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1', offerId: quote.offerId }),
+      }),
+      store,
+      options,
+    );
+    const paid = await confirmRes.json();
+    expect(confirmRes.status).toBe(200);
+    expect(paid.value).toBe(quote.value);
+    expect(paid.xp).toBe(Math.round(((quote.value - 10) / 10) * 100) / 100);
+    expect((await store.claimScores(account.accountId)).get('b-1')).toBe(paid.xp);
+    expect((await store.cashoutsOf(account.accountId)).get('b-1')).toBe(quote.value);
+    expect((await store.accountById(account.accountId)).xp).toBe(paid.xp);
+
+    // The same confirmation again returns the same payment, never a second one.
+    const again = await handleApi(
+      new Request('https://betbet.test/api/cashout/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1', offerId: quote.offerId }),
+      }),
+      store,
+      options,
+    );
+    expect((await again.json()).already).toBe(true);
+    expect((await store.accountById(account.accountId)).xp).toBe(paid.xp);
+
+    // The later result cannot pay the ticket a second time.
+    const result = await sweep(store, {
+      now: NOW + 3 * 60 * 60 * 1000,
+      fetch: feed({
+        events: [
+          {
+            id: '401',
+            date: KICKOFF,
+            competitions: [
+              {
+                status: { type: { completed: true, state: 'post' } },
+                competitors: [
+                  { homeAway: 'home', score: '2' },
+                  { homeAway: 'away', score: '0' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(result.scored).toBe(0);
+    expect((await store.accountById(account.accountId)).xp).toBe(paid.xp);
+  });
+
+  it('refuses the confirmation when the score changed after the quote', async () => {
+    const quoted = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      store,
+      { fetch: feed(board(0, 0)) },
+    );
+    const quote = await quoted.json();
+
+    const changed = await handleApi(
+      new Request('https://betbet.test/api/cashout/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1', offerId: quote.offerId }),
+      }),
+      store,
+      { fetch: feed(board(1, 0)) },
+    );
+    expect(changed.status).toBe(409);
+    expect((await changed.json()).code).toBe('changed');
+    expect((await store.claimScores(account.accountId)).has('b-1')).toBe(false);
+  });
+
+  it('gives no quote when the feed does not answer', async () => {
+    const down = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const response = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      store,
+      { fetch: down },
+    );
+    expect(response.status).toBe(503);
+    expect((await response.json()).code).toBe('feed');
+    expect((await store.claimScores(account.accountId)).has('b-1')).toBe(false);
+  });
+
+  it('gives no quote once a selection has lost', async () => {
+    await store.settleLeg({
+      accountId: account.accountId,
+      betId: 'b-1',
+      matchId: '401',
+      status: 'lost',
+      score: '0-1',
+      now: NOW,
+      realKickoff: null,
+      reason: null,
+    });
+    const response = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      store,
+      { fetch: feed(board(0, 1)) },
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('lost');
+  });
+
+  it('pays nothing for a cash-out an older phone made without the server', async () => {
+    const old = await openAccount(
+      store,
+      bank([bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 })]),
+    );
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 })]), baseRevision: 1 },
+      token: old.token,
+    });
+    const result = await sweep(store, {
+      now: NOW + 3 * 60 * 60 * 1000,
+      fetch: feed({
+        events: [
+          {
+            id: '401',
+            date: KICKOFF,
+            competitions: [
+              {
+                status: { type: { completed: true, state: 'post' } },
+                competitors: [
+                  { homeAway: 'home', score: '2' },
+                  { homeAway: 'away', score: '0' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(result.closed.some((ticket) => ticket.accountId === old.accountId)).toBe(true);
+    expect((await store.claimScores(old.accountId)).get('b-1')).toBe(0);
+    expect((await store.accountById(old.accountId)).xp).toBe(0);
+  });
+});

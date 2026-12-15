@@ -691,6 +691,27 @@ export function cashOut(id: string, byId: Map<string, Match>): { ok: boolean; va
 }
 
 /** Adds points to the balance (daily bonus, missions, achievements). */
+/**
+ * Closes a ticket with the value the server paid for it. The app never
+ * computes that value: it only stores the payout the server confirmed, adds it
+ * to the balance and marks the ticket closed.
+ */
+export function applyCashout(id: string, value: number, at = Date.now()): boolean {
+  const bet = state.bets.find((b) => b.id === id);
+  if (!bet || bet.status !== 'pending') return false;
+  const payout = Math.round(Number(value) || 0);
+  if (!isFinite(payout) || payout <= 0) return false;
+  commit({
+    ...state,
+    balance: state.balance + payout,
+    bets: state.bets.map((b) =>
+      b.id === id ? { ...b, status: 'cashed', payout, settledAt: at } : b,
+    ),
+    peak: Math.max(state.peak, state.balance + payout),
+  });
+  return true;
+}
+
 export function credit(amount: number, reason?: string) {
   const value = Math.round(amount);
   if (!isFinite(value) || value <= 0) return;

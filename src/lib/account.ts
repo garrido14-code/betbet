@@ -68,6 +68,8 @@ export interface AccountState {
   synced: string | null;
   /** XP the server gave each closed ticket, by bet id. */
   claims: Record<string, number>;
+  /** Cash-out value the server paid each bet it closed early, by bet id. */
+  cashouts: Record<string, number>;
 }
 
 export interface RemoteSnapshot {
@@ -76,18 +78,22 @@ export interface RemoteSnapshot {
   payload: string | null;
   player?: Player;
   claims?: Record<string, number>;
+  cashouts?: Record<string, number>;
 }
 
 export class ApiError extends Error {
   status: number;
+  /** Machine code some refusals carry, e.g. a cash-out whose match changed. */
+  code?: string;
   /** Server copy, present on a 409 so the UI can offer it. */
   remote?: RemoteSnapshot;
 
-  constructor(message: string, status: number, remote?: RemoteSnapshot) {
+  constructor(message: string, status: number, remote?: RemoteSnapshot, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.remote = remote;
+    this.code = code;
   }
 }
 
@@ -133,6 +139,7 @@ function load(): AccountState | null {
       revision: Number(parsed.revision) || 0,
       synced: typeof parsed.synced === 'string' ? parsed.synced : null,
       claims: claimsOf(parsed.claims),
+      cashouts: claimsOf(parsed.cashouts),
     };
   } catch {
     return null;
@@ -226,6 +233,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
       typeof body?.error === 'string' ? body.error : 'O servidor recusou o pedido',
       response.status,
       remote,
+      typeof body?.code === 'string' ? body.code : undefined,
     );
   }
   return body as T;
@@ -257,6 +265,7 @@ interface SessionBody {
   revision: number;
   player: Player;
   claims?: Record<string, number>;
+  cashouts?: Record<string, number>;
   payload?: string | null;
 }
 
@@ -268,6 +277,7 @@ function adopt(body: SessionBody, payload: string | null): AccountState {
     revision: Number(body.revision) || 0,
     synced: payload === null ? null : fingerprint(payload),
     claims: claimsOf(body.claims),
+    cashouts: claimsOf(body.cashouts),
   };
   commit(next);
   return next;
@@ -409,12 +419,32 @@ export function pull(): Promise<RemoteSnapshot> {
   return call<RemoteSnapshot>('/sync', { headers: { authorization: `Bearer ${token()}` } });
 }
 
+/** The server prices a pending ticket from a fresh scoreboard. */
+export function cashoutQuote(betId: string): Promise<{
+  ok: boolean;
+  betId: string;
+  offerId: string;
+  value: number;
+  expiresAt: number;
+}> {
+  return apiPost('/cashout/quote', { betId });
+}
+
+/** Confirms the quoted cash-out; the server pays only if the match state held. */
+export function cashoutConfirm(
+  betId: string,
+  offerId: string,
+): Promise<{ ok: boolean; betId: string; value: number; xp: number; already?: boolean; at?: number }> {
+  return apiPost('/cashout/confirm', { betId, offerId });
+}
+
 export async function push(payload: string, baseRevision: number): Promise<RemoteSnapshot> {
   const body = await call<{
     revision: number;
     updatedAt: number;
     player?: Player;
     claims?: Record<string, number>;
+    cashouts?: Record<string, number>;
   }>('/sync', {
     method: 'PUT',
     headers: { authorization: `Bearer ${token()}` },
@@ -430,6 +460,7 @@ export async function push(payload: string, baseRevision: number): Promise<Remot
       synced: fingerprint(payload),
       player: body.player ? playerOf(body.player) : current.player,
       claims: body.claims ? claimsOf(body.claims) : current.claims,
+      cashouts: body.cashouts ? claimsOf(body.cashouts) : current.cashouts,
     });
   }
   return { revision: body.revision, updatedAt: body.updatedAt, payload };
@@ -455,5 +486,6 @@ export function adoptRemote(remote: RemoteSnapshot) {
     synced: remote.payload === null ? null : fingerprint(remote.payload),
     player: remote.player ? playerOf(remote.player) : current.player,
     claims: remote.claims ? claimsOf(remote.claims) : current.claims,
+    cashouts: remote.cashouts ? claimsOf(remote.cashouts) : current.cashouts,
   });
 }

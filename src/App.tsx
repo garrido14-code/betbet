@@ -11,7 +11,7 @@ import { NoticesSheet } from './components/NoticesSheet';
 import { Ranking } from './components/Ranking';
 import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
-import { account, heartbeat, type SweepHeartbeat } from './lib/account';
+import { account, heartbeat, useAccount, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
 import { LEAGUES, bettingOpen, buildMarkets, feedConfirmedAt, feedStale, forcedWasHeldBack, marketLabel } from './lib/espn';
 import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
@@ -56,8 +56,7 @@ import { flushPush, keepRemote, pushSoon, syncNow } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
 import { reconcilePush } from './lib/webpush';
 import {
-  cashOut,
-  cashOutOffer,
+  applyCashout,
   placeBets,
   resetWallet,
   settleMatches,
@@ -115,6 +114,7 @@ function groupByLeague(list: Match[]) {
 
 export default function App() {
   const wallet = useWallet();
+  const session = useAccount();
   const progress = useProgress();
   const noticeLog = useNotices();
   const unreadNotices = noticeLog.items.filter((notice) => !notice.read).length;
@@ -691,17 +691,18 @@ export default function App() {
     );
   }, [multiStake, slipItems, slipMode, stakes]);
 
-  const byId = useMemo(() => new Map(all.map((m) => [m.id, m])), [all]);
-
-  const offers = useMemo(() => {
-    const out: Record<string, number> = {};
+  // A cash-out the server already paid but this phone did not save (it closed
+  // or lost the reply): the next sync carries the value, so the ticket closes
+  // with the same payout instead of staying open forever.
+  useEffect(() => {
+    const cashouts = session?.cashouts;
+    if (!cashouts) return;
     for (const bet of wallet.bets) {
       if (bet.status !== 'pending') continue;
-      const value = cashOutOffer(bet, byId);
-      if (value !== null) out[bet.id] = value;
+      const value = cashouts[bet.id];
+      if (typeof value === 'number') applyCashout(bet.id, value);
     }
-    return out;
-  }, [wallet.bets, byId]);
+  }, [session?.cashouts, wallet.bets]);
 
   // A competition removed from the approved list retires its pending bets on
   // this load: the stake comes back on a single, and a multiple is re-priced
@@ -991,16 +992,15 @@ export default function App() {
   }, [announce, checking, matches, notify, store, wallet.bets]);
 
   const closeBet = useCallback(
-    (id: string) => {
-      const result = cashOut(id, byId);
-      if (!result.ok) {
-        notify(result.error ?? 'Fecho indisponível', 'err');
+    (id: string, value: number, at?: number) => {
+      if (!applyCashout(id, value, at)) {
+        notify('Fecho indisponível', 'err');
         return;
       }
       buzz(18);
-      notify(`Aposta fechada · +${result.value} pts`, 'win');
+      notify(`Aposta fechada · +${value} pts`, 'win');
     },
-    [byId, notify],
+    [notify],
   );
 
   const exportData = useCallback(() => {
@@ -1461,7 +1461,6 @@ export default function App() {
           <Account
             wallet={wallet}
             stats={st}
-            offers={offers}
             today={today}
             checking={checking}
             resultsLabel={resultsLabel}
