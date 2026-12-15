@@ -1245,6 +1245,34 @@ img {
   color: #ff8a70;
 }
 
+.xp-preview {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 2px;
+}
+
+.xp-preview > div {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(18, 26, 36, 0.5);
+  font-family: var(--mono);
+}
+
+.xp-preview b {
+  color: var(--lime);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.xp-preview b.neg {
+  color: #ff8a70;
+}
+
 .cta {
   width: 100%;
   margin-top: 14px;

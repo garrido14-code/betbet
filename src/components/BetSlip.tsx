@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { serverNow } from '../lib/clock';
 import { bettingOpen } from '../lib/espn';
-import { oddText, pts } from '../lib/format';
+import { oddText, pts, xpFmt } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
 import { UNCONFIRMED_ODDS_WARNING } from '../lib/freshness';
+import { closeEstimate, ticketXp } from '../lib/xp';
 import { IconClose, IconTicket } from './Icons';
 
 export interface SlipItem {
@@ -91,6 +92,26 @@ export function BetSlip({
   const duplicates = new Set(valid.map((i) => i.match.id)).size !== valid.length;
   const totalStake = multi ? stake : singleStake;
   const overBalance = totalStake > balance;
+  // XP the ticket will give or take from the ranking, by the rule of the week
+  // it should close in (a match ends about three hours after kick-off).
+  let xpWin = 0;
+  let xpLose = 0;
+  if (totalStake > 0 && valid.length > 0) {
+    if (multi) {
+      const at = closeEstimate(valid.map((i) => i.match.kickoff));
+      xpWin = ticketXp('won', stake, combined, at);
+      xpLose = ticketXp('lost', stake, combined, at);
+    } else {
+      for (const item of valid) {
+        const value = num(stakes[item.key] ?? '');
+        if (value <= 0 || item.odds === null) continue;
+        const at = closeEstimate([item.match.kickoff]);
+        xpWin += ticketXp('won', value, item.odds, at);
+        xpLose += ticketXp('lost', value, item.odds, at);
+      }
+    }
+  }
+  const showXp = totalStake > 0 && valid.length > 0;
   // Nothing is confirmed while a selection has already kicked off: placing it
   // would only earn a refund a few minutes later.
   const one = started.length === 1;
@@ -245,6 +266,18 @@ export function BetSlip({
           <span>{overBalance ? 'Saldo insuficiente' : 'Retorno potencial'}</span>
           <b>{overBalance ? `${pts(balance)} pts` : `${pts(multi ? potential : singlesPotential)} pts`}</b>
         </div>
+        {showXp && (
+          <div className="xp-preview" aria-label="XP para o ranking">
+            <div>
+              <span className="kicker">Se ganhar</span>
+              <b>{xpWin > 0 ? '+' : ''}{xpFmt(xpWin)} XP</b>
+            </div>
+            <div>
+              <span className="kicker">Se perder</span>
+              <b className={xpLose < 0 ? 'neg' : undefined}>{xpFmt(xpLose)} XP</b>
+            </div>
+          </div>
+        )}
         <button type="button" className="cta" onClick={onPlace} disabled={!canPlace}>
           {multi ? 'Confirmar múltipla' : 'Confirmar apostas'}
         </button>
