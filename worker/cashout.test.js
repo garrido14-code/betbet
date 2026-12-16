@@ -112,6 +112,25 @@ function board(home = 0, away = 0, minute = 30) {
 
 const feed = (body) => vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }));
 
+/** A finished match, so the sweep can close a ticket as won or lost. */
+const finished = (home, away, date = KICKOFF) => ({
+  events: [
+    {
+      id: '401',
+      date,
+      competitions: [
+        {
+          status: { type: { completed: true, state: 'post' } },
+          competitors: [
+            { homeAway: 'home', score: String(home) },
+            { homeAway: 'away', score: String(away) },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
 describe('cash-out priced by the server', () => {
   let store;
   let account;
@@ -587,5 +606,95 @@ describe('cash-out priced by the server', () => {
     expect(result.closed.some((ticket) => ticket.accountId === old.accountId)).toBe(true);
     expect((await store.claimScores(old.accountId)).get('b-1')).toBe(0);
     expect((await store.accountById(old.accountId)).xp).toBe(0);
+  });
+
+  it('pays no XP for a locally cashed ticket that won', async () => {
+    const fresh = memoryStore();
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
+    const cashed = bet({
+      status: 'cashed',
+      payout: 14,
+      settledAt: NOW - 60 * 1000,
+      legs: [leg({ kickoff: later })],
+    });
+    const old = await openAccount(fresh, bank([cashed]));
+    await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([cashed]), baseRevision: 1 },
+      token: old.token,
+    });
+    expect(await fresh.localCashout(old.accountId, 'b-1')).toBe(true);
+
+    const result = await sweep(fresh, {
+      now: NOW + 3 * 60 * 60 * 1000,
+      fetch: feed(finished(2, 0, later)),
+    });
+    expect(result.closed).toEqual([
+      expect.objectContaining({ accountId: old.accountId, betId: 'b-1', status: 'won', xp: 0 }),
+    ]);
+    expect((await fresh.claimScores(old.accountId)).get('b-1')).toBe(0);
+    expect(await fresh.accountById(old.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
+  });
+
+  it('charges the loss XP for a locally cashed ticket', async () => {
+    const fresh = memoryStore();
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
+    const cashed = bet({
+      status: 'cashed',
+      payout: 14,
+      settledAt: NOW - 60 * 1000,
+      legs: [leg({ kickoff: later })],
+    });
+    const old = await openAccount(fresh, bank([cashed]));
+    await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([cashed]), baseRevision: 1 },
+      token: old.token,
+    });
+    expect(await fresh.localCashout(old.accountId, 'b-1')).toBe(true);
+
+    const result = await sweep(fresh, {
+      now: NOW + 3 * 60 * 60 * 1000,
+      fetch: feed(finished(0, 1, later)),
+    });
+    expect(result.closed).toEqual([
+      expect.objectContaining({ accountId: old.accountId, betId: 'b-1', status: 'lost', xp: -1 }),
+    ]);
+    expect((await fresh.claimScores(old.accountId)).get('b-1')).toBe(-1);
+    expect(await fresh.accountById(old.accountId)).toMatchObject({ xp: -1, wins: 0, settled: 1 });
+  });
+
+  it('charges the loss XP when a phone marks a pending ticket cashed before the close', async () => {
+    const fresh = memoryStore();
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
+    const open = bet({ legs: [leg({ kickoff: later })] });
+    const account = await openAccount(fresh, bank([open]));
+    await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([open]), baseRevision: 1 },
+      token: account.token,
+    });
+    await send(fresh, 'PUT', '/sync', {
+      body: {
+        payload: bank([
+          bet({
+            legs: [leg({ kickoff: later })],
+            status: 'cashed',
+            payout: 14,
+            settledAt: NOW - 60 * 1000,
+          }),
+        ]),
+        baseRevision: 2,
+      },
+      token: account.token,
+    });
+    expect(await fresh.localCashout(account.accountId, 'b-1')).toBe(true);
+
+    const result = await sweep(fresh, {
+      now: NOW + 3 * 60 * 60 * 1000,
+      fetch: feed(finished(0, 1, later)),
+    });
+    expect(result.closed).toEqual([
+      expect.objectContaining({ accountId: account.accountId, betId: 'b-1', status: 'lost', xp: -1 }),
+    ]);
+    expect((await fresh.claimScores(account.accountId)).get('b-1')).toBe(-1);
+    expect(await fresh.accountById(account.accountId)).toMatchObject({ xp: -1, wins: 0, settled: 1 });
   });
 });

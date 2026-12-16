@@ -5321,7 +5321,7 @@ async function closeTicket(store, { accountId, betId }, now) {
       return start > 0 && start + LATE_LEG_GRACE_MS >= arrivalAt(leg);
     });
   let earnedXp = 0;
-  if (countable && !oldLocalCashout) {
+  if (countable) {
     // Stake and effective odds come from the terms saved at the ticket's first
     // sync, never from the editable backup. Before the profit week a won ticket
     // paid (stake × odd) / 10; from it the ticket pays its profit / 10, and a
@@ -5329,16 +5329,23 @@ async function closeTicket(store, { accountId, betId }, now) {
     const stake = stakeOfTerms(terms) ?? 0;
     const odds = termsOdds(terms, legs) ?? 0;
     const score = ticketScore(statuses, stake, odds, now);
-    // The claim is written first: the hourly repair reads it to rebuild the
-    // counters, so it must never lag behind them.
-    await store.setClaimScore(accountId, betId, score.xp);
-    await store.addScore(accountId, score);
-    // League counters: weekly (raw) and monthly (weighted by division).
-    await store.recordLeagueXp(accountId, score.xp, now, 1);
-    earnedXp = score.xp;
+    if (!oldLocalCashout || score.xp < 0) {
+      // The claim is written first: the hourly repair reads it to rebuild the
+      // counters, so it must never lag behind them.
+      await store.setClaimScore(accountId, betId, score.xp);
+      await store.addScore(accountId, score);
+      // League counters: weekly (raw) and monthly (weighted by division).
+      await store.recordLeagueXp(accountId, score.xp, now, 1);
+      earnedXp = score.xp;
+    } else {
+      // A local cash-out pays no positive XP: the final result is not what the
+      // player took. A loss still costs XP, so it cannot avoid a negative score.
+      // The claim exists so the sweep cannot score the ticket later; its zero is
+      // written explicitly because a missing score is not the same as zero.
+      await store.setClaimScore(accountId, betId, 0);
+    }
   } else if (oldLocalCashout) {
-    // The claim exists so the sweep cannot score the ticket later; its zero is
-    // written explicitly because a missing score is not the same as zero.
+    // Proven untrusted arrival: the ticket still claims its zero.
     await store.setClaimScore(accountId, betId, 0);
   }
   // The verdict is the whole message of the notification: won, lost or refunded.
