@@ -71,7 +71,7 @@ function syncApi(): Plugin {
           });
           const response = url.startsWith('/api/feed')
             ? await handleFeed(request, undefined, { store: feedStore })
-            : await handleApi(request, store);
+            : await handleApi(request, store, { fetch });
           res.statusCode = response.status;
           response.headers.forEach((value, key) => res.setHeader(key, value));
           res.end(await response.text());

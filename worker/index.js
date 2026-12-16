@@ -327,6 +327,7 @@ export default {
       }
 
       return handleApi(request, store, {
+        fetch,
         adminToken: env.ADMIN_TOKEN,
         tickToken: env.TICK_TOKEN,
         cronToken: env.CRON_TOKEN,

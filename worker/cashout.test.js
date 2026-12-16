@@ -46,7 +46,7 @@ const bank = (bets = [bet()]) =>
     progress: {},
   });
 
-function send(store, method, path, { body, token } = {}) {
+function send(store, method, path, { body, token, options } = {}) {
   const headers = { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.9' };
   if (token) headers.authorization = `Bearer ${token}`;
   return handleApi(
@@ -56,15 +56,16 @@ function send(store, method, path, { body, token } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
     store,
-    {},
+    options ?? {},
   );
 }
 
 let playerNumber = 0;
-async function openAccount(store, payload = bank()) {
+async function openAccount(store, payload = bank(), options = {}) {
   playerNumber += 1;
   const response = await send(store, 'POST', '/register', {
     body: { name: 'Teste', nickname: `cash${playerNumber}`, pin: '1234', payload },
+    options,
   });
   return response.json();
 }
@@ -242,6 +243,39 @@ describe('cash-out priced by the server', () => {
     expect(paid.value).toBe(original.value);
     expect(paid.xp).toBe(Math.round(((original.value - 10) / 10) * 100) / 100);
     expect(paid.value).toBeLessThan(20);
+  });
+
+  it('does not store terms when the first sync inflates the odds', async () => {
+    const fresh = memoryStore();
+    const inflated = bet({
+      odds: 50,
+      stake: 10,
+      potential: 500,
+      legs: [leg({ odds: 50 })],
+    });
+    const account = await openAccount(fresh, bank([inflated]), { fetch: feed(board()) });
+
+    // The feed prices the home win at 2,00; 50 is not a price it ever showed.
+    expect(await fresh.betTerms(account.accountId, 'b-1')).toBeNull();
+
+    const quoteRes = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      fresh,
+      { fetch: feed(board()) },
+    );
+    expect(quoteRes.status).toBe(409);
+    expect((await quoteRes.json()).code).toBe('closed');
+  });
+
+  it('stores terms when the first sync matches the feed', async () => {
+    const fresh = memoryStore();
+    const account = await openAccount(fresh, bank(), { fetch: feed(board()) });
+    const terms = await fresh.betTerms(account.accountId, 'b-1');
+    expect(terms).toMatchObject({ stake: 10, odds: 2 });
   });
 
   it('refuses the confirmation when the score changed after the quote', async () => {

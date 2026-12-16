@@ -493,7 +493,7 @@ export function ticketScore(statuses, stake = 0, odds = 0, at = Date.now()) {
   return { xp, wins: won ? 1 : 0, settled: 1 };
 }
 
-async function register(request, store, origin) {
+async function register(request, store, origin, options) {
   const limited = await throttled(request, store, origin, 'register');
   if (limited) return limited;
 
@@ -543,7 +543,7 @@ async function register(request, store, origin) {
     createdAt: now,
   });
   if (!created) return respond(409, { error: 'Esse nickname já está a ser usado' }, origin);
-  await rememberBetTerms(store, player.id, payload, now);
+  await rememberBetTerms(store, player.id, payload, now, options?.fetch);
 
   return respond(
     201,
@@ -911,7 +911,7 @@ async function push(request, store, origin, options) {
       origin,
     );
   }
-  await rememberBetTerms(store, account.id, payload, now);
+  await rememberBetTerms(store, account.id, payload, now, options.fetch);
   // Refereeing must never fail the sync itself: if the index cannot be written
   // the client keeps settling on its own and the next push tries again.
   if (changed) {
@@ -2178,7 +2178,7 @@ export async function handleApi(request, store, options = {}) {
     });
   }
 
-  if (method === 'POST' && path === '/register') return register(request, store, origin);
+  if (method === 'POST' && path === '/register') return register(request, store, origin, options);
   if (method === 'POST' && path === '/login') return login(request, store, origin);
   if (method === 'GET' && path === '/leaderboard') return leaderboard(request, store, origin);
   if (method === 'GET' && path.startsWith('/players/')) return playerCard(request, store, origin);
@@ -3033,6 +3033,12 @@ export function memoryStore() {
     async betTerms(accountId, betId) {
       const row = betTerms.get(betKey(accountId, betId));
       return row ? { ...row, legs: row.legs.map((leg) => ({ ...leg })) } : null;
+    },
+    async betTermIds(accountId) {
+      const prefix = `${accountId}|`;
+      return [...betTerms.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length));
     },
     async recordCashout(accountId, betId, { value, stake, xp }, now) {
       const key = betKey(accountId, betId);
@@ -4198,6 +4204,14 @@ export function d1Store(db) {
         ),
       );
     },
+    async betTermIds(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT bet_id AS betId FROM bet_terms WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      return (rows?.results ?? []).map((row) => row.betId);
+    },
     async betTerms(accountId, betId) {
       await ensure();
       const row = await db
@@ -4520,14 +4534,16 @@ function ticketOf(payload, betId) {
  * cannot change its stake or odds later to raise the close value.
  */
 function betTermsFromPayload(payload) {
-  if (typeof payload !== 'string' || payload.length === 0) return [];
+  if (typeof payload !== 'string' || payload.length === 0) return { terms: [], balance: 0, peak: 0 };
+  let wallet;
   let bets;
   try {
-    bets = JSON.parse(payload)?.wallet?.bets;
+    wallet = JSON.parse(payload)?.wallet;
+    bets = wallet?.bets;
   } catch {
-    return [];
+    return { terms: [], balance: 0, peak: 0 };
   }
-  if (!Array.isArray(bets)) return [];
+  if (!Array.isArray(bets)) return { terms: [], balance: 0, peak: 0 };
   const out = [];
   for (const bet of bets) {
     if (!bet || typeof bet !== 'object' || typeof bet.id !== 'string' || bet.id.length === 0) continue;
@@ -4567,18 +4583,84 @@ function betTermsFromPayload(payload) {
       stake,
       odds: Number.isFinite(odds) && odds > 0 ? odds : Math.round(legs.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100,
       placedAt: Number(bet.placedAt) || 0,
+      status: typeof bet.status === 'string' ? bet.status : '',
+      settledAt: Number(bet.settledAt) || 0,
       legs,
     });
   }
-  return out;
+  return {
+    terms: out,
+    balance: Number(wallet?.balance) || 0,
+    peak: Number(wallet?.peak) || 0,
+  };
+}
+
+/** How far the submitted odd may sit above the feed price at the first sync. */
+const TERMS_ODDS_TOLERANCE = 1.5;
+
+/**
+ * Keeps only the new tickets whose stake fits the bank and whose odds match the
+ * feed. The feed is read only when a fetch implementation is given; production
+ * always gives one. A ticket that fails is not stored, so its cash-out and XP
+ * stay at zero instead of trusting the phone.
+ */
+async function validateBetTerms(terms, wallet, now, fetchImpl) {
+  const limit = Math.max(Number(wallet?.balance) || 0, Number(wallet?.peak) || 0);
+  const affordable = terms.filter((term) => term.stake <= limit);
+  if (affordable.length === 0) return [];
+  if (typeof fetchImpl !== 'function') return affordable;
+
+  let matches;
+  try {
+    matches = await freshLegMatches(
+      affordable.flatMap((term) => term.legs),
+      now,
+      fetchImpl,
+    );
+  } catch {
+    return [];
+  }
+
+  return affordable.filter((term) => {
+    const product = Math.round(term.legs.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
+    if (Math.abs(product - term.odds) > 0.02) return false;
+    return term.legs.every((leg) => {
+      const match = matches.get(leg.matchId);
+      if (!match) return false;
+      // The feed's pre-match price is the price the app showed when the ticket
+      // was placed, whatever state the match is in now.
+      const price = buildMarkets({ ...match, state: 'pre', minute: 0, postponed: false }, now)?.[leg.market];
+      if (price === null || price === undefined || price <= 1) return false;
+      return leg.odds <= price * TERMS_ODDS_TOLERANCE + 0.01;
+    });
+  });
 }
 
 /** Saves the terms of any ticket this account has not stored yet. */
-async function rememberBetTerms(store, accountId, payload, now) {
-  const terms = betTermsFromPayload(payload);
+async function rememberBetTerms(store, accountId, payload, now, fetchImpl) {
+  const { terms, balance, peak } = betTermsFromPayload(payload);
   if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') return;
+
+  let fresh = terms;
+  if (typeof store.betTermIds === 'function') {
+    try {
+      const known = new Set(await store.betTermIds(accountId));
+      fresh = terms.filter((term) => !known.has(term.betId));
+    } catch {
+      return;
+    }
+  }
+  // Only a ticket that can still be closed needs terms: an open one, or one the
+  // phone closed so recently that the referee may still score it.
+  fresh = fresh.filter(
+    (term) => term.status === 'pending' || (term.settledAt > 0 && term.settledAt >= now - SETTLED_INDEX_MS),
+  );
+  if (fresh.length === 0) return;
+
+  const valid = await validateBetTerms(fresh, { balance, peak }, now, fetchImpl);
+  if (valid.length === 0) return;
   try {
-    await store.rememberBetTerms(accountId, terms, now);
+    await store.rememberBetTerms(accountId, valid, now);
   } catch {
     /* the next sync tries again; a cash-out without terms is refused */
   }
