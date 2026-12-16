@@ -1146,4 +1146,81 @@ describe('cash-out priced by the server', () => {
       resetPortugalCache();
     }
   });
+
+  it('caps real HTTP feed calls in one cash-out confirmation', async () => {
+    resetPortugalCache();
+    try {
+      const fresh = memoryStore();
+      const day = 24 * 60 * 60 * 1000;
+      const ptKickoff = new Date(NOW + 2 * day).toISOString();
+      const fixture = {
+        fixtureCode: '99001',
+        matchweekNumber: 10,
+        fixtureNumber: 1,
+        matchDate: ptKickoff,
+        fixtureStateTypeId: 0,
+        fixtureSubStateTypeId: 0,
+        homeTeam: { id: 1, external_id: '10', name: 'Casa', fullName: 'Casa FC', abbreviation: 'CAS' },
+        awayTeam: { id: 2, external_id: '20', name: 'Fora', fullName: 'Fora FC', abbreviation: 'FOR' },
+        homeTeamGoals: 0,
+        awayTeamGoals: 0,
+      };
+      const ok = (body) => new Response(JSON.stringify(body), { status: 200 });
+      const boardEvents = Array.from({ length: 18 }, (_, index) => ({
+        ...board().events[0],
+        id: `4${String(index + 10).padStart(2, '0')}`,
+      }));
+      const feedImpl = vi.fn(async (url) => {
+        const href = String(url);
+        if (href.includes('ligaportugal.pt')) {
+          if (href.includes('/v1/calendar/matches/month/')) {
+            return ok([{ date: '2026-12-25', fixtures: [fixture] }]);
+          }
+          if (href.includes('/v2/competition/standings')) return ok({ standingsTable: [] });
+          return ok({ EventsGroupDate: {} });
+        }
+        return ok({ events: boardEvents });
+      });
+      const legs = [
+        leg({
+          matchId: 'pt-99001',
+          league: 'PTL',
+          leagueSlug: 'por.taca.liga',
+          odds: 1.01,
+          kickoff: ptKickoff,
+        }),
+        ...Array.from({ length: 18 }, (_, index) =>
+          leg({
+            matchId: `4${String(index + 10).padStart(2, '0')}`,
+            kickoff: new Date(NOW + (index + 3) * day).toISOString(),
+            odds: 1.01,
+          }),
+        ),
+      ];
+      const odds = Math.round(1.01 ** legs.length * 100) / 100;
+      const ticket = bet({ id: 'b-1', odds, potential: 10 * odds, legs });
+      const account = await openAccount(fresh, bank([ticket]));
+      expect(await fresh.betTerms(account.accountId, 'b-1')).not.toBeNull();
+      await fresh.setQuote(account.accountId, 'b-1', {
+        offerId: 'offer-1',
+        value: 5,
+        stake: 10,
+        stateKey: '',
+        at: NOW,
+        expiresAt: NOW + 30 * 1000,
+      });
+
+      const response = await send(fresh, 'POST', '/cashout/confirm', {
+        body: { betId: 'b-1', offerId: 'offer-1' },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+      expect(response.status).toBe(503);
+      expect((await response.json()).code).toBe('feed');
+      expect(feedImpl).toHaveBeenCalledTimes(24);
+      expect((await fresh.claimScores(account.accountId)).has('b-1')).toBe(false);
+    } finally {
+      resetPortugalCache();
+    }
+  });
 });
