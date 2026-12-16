@@ -192,6 +192,58 @@ describe('cash-out priced by the server', () => {
     expect((await store.accountById(account.accountId)).xp).toBe(paid.xp);
   });
 
+  it('ignores stake and odds inflated after the first sync', async () => {
+    const options = { fetch: feed(board()) };
+    const ask = async () => {
+      const response = await handleApi(
+        new Request('https://betbet.test/api/cashout/quote', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+          body: JSON.stringify({ betId: 'b-1' }),
+        }),
+        store,
+        options,
+      );
+      return response.json();
+    };
+
+    const original = await ask();
+    expect(original.value).toBeGreaterThan(0);
+    expect(original.value).toBeLessThanOrEqual(20);
+
+    // The phone edits the same ticket to a huge stake and odd, then syncs it.
+    const tampered = bet({
+      odds: 50,
+      stake: 1000,
+      potential: 50000,
+      legs: [leg({ odds: 50 })],
+    });
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: { payload: bank([tampered]), baseRevision: 2 },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
+
+    // The quote still uses the first synced stake (10) and odd (2).
+    const quoted = await ask();
+    expect(quoted.value).toBe(original.value);
+
+    const confirmRes = await handleApi(
+      new Request('https://betbet.test/api/cashout/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1', offerId: quoted.offerId }),
+      }),
+      store,
+      options,
+    );
+    const paid = await confirmRes.json();
+    expect(confirmRes.status).toBe(200);
+    expect(paid.value).toBe(original.value);
+    expect(paid.xp).toBe(Math.round(((original.value - 10) / 10) * 100) / 100);
+    expect(paid.value).toBeLessThan(20);
+  });
+
   it('refuses the confirmation when the score changed after the quote', async () => {
     const quoted = await handleApi(
       new Request('https://betbet.test/api/cashout/quote', {

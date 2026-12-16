@@ -186,6 +186,27 @@ export interface PushConfig {
   privateJwk: { x: string; y: string; d: string };
 }
 
+export interface BetTermsLeg {
+  matchId: string;
+  market: string;
+  odds: number;
+  kickoff: string;
+  league: string;
+  leagueSlug: string;
+}
+
+export interface BetTermsInput {
+  betId: string;
+  stake: number;
+  odds: number;
+  placedAt: number;
+  legs: BetTermsLeg[];
+}
+
+export interface BetTerms extends BetTermsInput {
+  at: number;
+}
+
 export interface SyncStore {
   ready(): Promise<void>;
   createPlayer(
@@ -293,6 +314,10 @@ export interface SyncStore {
       reason: string | null;
     }[]
   >;
+  /** Stores the stake and odds of a ticket the first time the server sees it. */
+  rememberBetTerms?(accountId: string, terms: BetTermsInput[], now: number): Promise<void>;
+  /** The stake and odds stored at the ticket's first sync, or null. */
+  betTerms?(accountId: string, betId: string): Promise<BetTerms | null>;
   /** True only for the caller that claims the ticket: no open leg and not claimed before. */
   claimTicket(accountId: string, betId: string, now: number): Promise<boolean>;
   /** Records what a claimed ticket actually paid, so the card can show it. */
