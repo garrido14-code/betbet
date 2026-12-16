@@ -1057,7 +1057,8 @@ export default function App() {
     void syncNow().then((outcome) => {
       if (outcome.step === 'pull') {
         bankReplaced();
-        notify(outcome.message, 'win');
+        // A refused ticket is already shown as a red warning by the sync status.
+        if (!outcome.warning) notify(outcome.message, 'win');
         return;
       }
       if (outcome.step === 'conflict') {
