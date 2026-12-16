@@ -4620,6 +4620,26 @@ export function destinationOdds(bet, legs) {
  * the notification then simply leaves the amount out. Exported so a test can
  * compare it with payment() itself across stakes, odds and annulled legs.
  */
+/**
+ * The combined odd of the stored terms for the legs that still count: a leg
+ * the referee annulled is worth odds 1, as in destinationOdds(). Null when no
+ * valid terms were stored at the first sync.
+ */
+export function termsOdds(terms, legs) {
+  const done = new Map(legs.map((leg) => [leg.matchId, leg.status]));
+  const list = Array.isArray(terms?.legs) ? terms.legs : [];
+  if (list.length === 0) return null;
+  const live = list.filter((leg) => done.get(leg.matchId) !== 'void');
+  let product = 1;
+  for (const leg of live) {
+    const odds = Number(leg?.odds);
+    if (!Number.isFinite(odds) || odds <= 0) return null;
+    product *= odds;
+  }
+  const rounded = Math.round(product * 100) / 100;
+  return Number.isFinite(rounded) && rounded > 0 ? rounded : null;
+}
+
 export function payoutOfBet(bet, legs) {
   const stake = Number(bet?.stake);
   if (!Number.isFinite(stake) || stake <= 0) return null;
@@ -4963,14 +4983,15 @@ async function closeTicket(store, { accountId, betId }, now) {
     });
   let earnedXp = 0;
   if (countable && !oldLocalCashout) {
-    // Stake and effective odds come from the synced bank (verified by the referee).
-    // Before the profit week a won ticket paid (stake × odd) / 10; from it the
-    // ticket pays its profit / 10, and a loss costs the stake / 10.
-    const payload = (await store.accountById(accountId))?.payload;
-    const bet = ticketOf(payload, betId);
-    const stake = stakeOfBet(payload, betId);
-    const odds = destinationOdds(bet, legs);
-    const score = ticketScore(statuses, stake ?? 0, odds ?? 0, now);
+    // Stake and effective odds come from the terms saved at the ticket's first
+    // sync, never from the editable backup. Before the profit week a won ticket
+    // paid (stake × odd) / 10; from it the ticket pays its profit / 10, and a
+    // loss costs the stake / 10.
+    const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
+    const rawStake = Number(terms?.stake);
+    const stake = Number.isFinite(rawStake) && rawStake > 0 ? rawStake : 0;
+    const odds = termsOdds(terms, legs) ?? 0;
+    const score = ticketScore(statuses, stake, odds, now);
     // The claim is written first: the hourly repair reads it to rebuild the
     // counters, so it must never lag behind them.
     await store.setClaimScore(accountId, betId, score.xp);

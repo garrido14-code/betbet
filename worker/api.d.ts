@@ -503,6 +503,7 @@ export function resetLeagueMigration(store: SyncStore): Promise<{ skipped?: bool
 export function weekKeyOf(ms: number): string;
 export function monthKeyOf(ms: number): string;
 /** The odds a ticket pays with now: an annulled leg is worth odds 1. */
+export function termsOdds(terms: BetTerms | null, legs: { matchId: string; status: string }[]): number | null;
 export function destinationOdds(
   bet: { odds?: unknown; legs?: Array<{ matchId?: string; odds?: unknown }> } | null,
   legs: Array<{ matchId: string; status: string }>,

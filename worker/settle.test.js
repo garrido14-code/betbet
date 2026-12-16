@@ -1261,6 +1261,30 @@ describe('heartbeat freshness', () => {
     expect(body.lastSweepStuck).toBe(true);
   });
 
+  it('closes a won ticket with the stake and odds of the first sync, not later edits', async () => {
+    await send(store, 'PUT', '/sync', { body: { payload: bank(), baseRevision: 1 }, token: account.token });
+
+    // The phone edits the same ticket to a huge stake and odd, then syncs it.
+    const inflated = {
+      ...pendingBet(),
+      odds: 50,
+      stake: 1000,
+      potential: 50000,
+      legs: [leg({ odds: 50 })],
+    };
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: { payload: bank([inflated]), baseRevision: 2 },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
+
+    const result = await sweep(store, { now: NOW, fetch: fakeEspn(scoreboard('401', 2, 0, true, KICKOFF)) });
+    expect(result).toMatchObject({ settled: 1, voided: 0, scored: 1 });
+    // Before the profit week: (10 × 1,8) / 10 = 1,8, not (1000 × 50) / 10.
+    expect(await store.accountById(account.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
+    expect((await store.claimScores(account.accountId)).get('b-1')).toBe(1.8);
+  });
+
   it('gives the heartbeat the feed clock and the sweep counts separately', async () => {
     const twoBets = [
       pendingBet([leg({ matchId: '401' })]),
