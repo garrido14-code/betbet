@@ -4848,10 +4848,18 @@ function termsMatchFeed(term, matches, now) {
   });
 }
 
+/** Most new tickets one request validates, and most uncached feed groups it reads. */
+const SYNC_TERMS_LIMIT = 10;
+const SYNC_FEED_GROUPS_LIMIT = 12;
+
 /**
  * Splits the new tickets into the ones whose stake fits the bank the server
  * knows and whose odds match the feed, and the ones it refuses. The feed is read
  * only when a fetch implementation is given; production always gives one.
+ *
+ * One sync reads at most a few tickets and feed groups. Tickets over that cap
+ * are left unregistered for the next sync, so a large payload cannot spend the
+ * feed quota in one request.
  *
  * `retry` says the feed did not answer or the feed budget is spent: nothing is
  * decided then, so the ticket is not stored as refused and the next sync asks
@@ -4873,23 +4881,34 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
     if (!allowed) return { valid: [], refused: [], retry: true };
   }
 
-  let matches;
-  try {
-    matches = await freshLegMatches(
-      affordable.flatMap((term) => term.legs),
-      now,
-      fetchImpl,
-    );
-  } catch {
-    return { valid: [], refused: [], retry: true };
-  }
-
   const valid = [];
+  let retry = false;
+  let groupsLeft = SYNC_FEED_GROUPS_LIMIT;
+  let checked = 0;
   for (const term of affordable) {
+    if (checked >= SYNC_TERMS_LIMIT) break;
+    let needed;
+    try {
+      needed = uncachedFeedGroups(term.legs, now, fetchImpl);
+    } catch {
+      retry = true;
+      break;
+    }
+    // Leave this ticket for a later sync when its feed days do not fit now.
+    if (needed > groupsLeft) continue;
+    let matches;
+    try {
+      matches = await freshLegMatches(term.legs, now, fetchImpl);
+    } catch {
+      retry = true;
+      break;
+    }
+    groupsLeft -= needed;
+    checked += 1;
     if (termsMatchFeed(term, matches, now)) valid.push(term);
     else refused.push(term.betId);
   }
-  return { valid, refused, retry: false };
+  return { valid, refused, retry };
 }
 
 /**
@@ -5129,10 +5148,7 @@ function cachedEvents(cache, key, now) {
   return entry && now >= entry.at && now - entry.at < FEED_CACHE_MS ? entry.value : undefined;
 }
 
-/** Fresh match state for the given legs, read from each provider on this request. */
-async function freshLegMatches(legs, now, fetchImpl) {
-  const guarded = guardedFetch(fetchImpl);
-  const cache = feedCacheFor(fetchImpl);
+function legFeedGroups(legs, now) {
   const groups = new Map();
   for (const leg of legs) {
     const slug = cashoutSlug(leg);
@@ -5146,12 +5162,33 @@ async function freshLegMatches(legs, now, fetchImpl) {
         : 'espn';
     groups.set(`${provider}|${slug}|${day}`, { provider, slug, day });
   }
+  return groups;
+}
+
+function feedCacheKey(group) {
+  return group.provider === 'cup' ? `cup|${group.day}` : `${group.provider}|${group.slug}|${group.day}`;
+}
+
+function uncachedFeedGroups(legs, now, fetchImpl) {
+  const cache = feedCacheFor(fetchImpl);
+  const keys = new Set();
+  for (const group of legFeedGroups(legs, now).values()) keys.add(feedCacheKey(group));
+  let count = 0;
+  for (const key of keys) if (cachedEvents(cache, key, now) === undefined) count += 1;
+  return count;
+}
+
+/** Fresh match state for the given legs, read from each provider on this request. */
+async function freshLegMatches(legs, now, fetchImpl) {
+  const guarded = guardedFetch(fetchImpl);
+  const cache = feedCacheFor(fetchImpl);
+  const groups = legFeedGroups(legs, now);
   const byMatch = new Map();
   for (const group of groups.values()) {
     let events = [];
+    const cacheKey = feedCacheKey(group);
     try {
       if (group.provider === 'espn') {
-        const cacheKey = `espn|${group.slug}|${group.day}`;
         events = cachedEvents(cache, cacheKey, now);
         if (events === undefined) {
           const res = await guarded(`${ESPN_BASE}/${group.slug}/scoreboard?dates=${group.day}`);
@@ -5159,14 +5196,12 @@ async function freshLegMatches(legs, now, fetchImpl) {
           cache.set(cacheKey, { at: now, value: events });
         }
       } else if (group.provider === 'pt') {
-        const cacheKey = `pt|${group.slug}|${group.day}`;
         events = cachedEvents(cache, cacheKey, now);
         if (events === undefined) {
           events = await fetchPortugalEvents(guarded, leagueMeta(group.slug), group.day, now);
           cache.set(cacheKey, { at: now, value: events });
         }
       } else {
-        const cacheKey = `cup|${group.day}`;
         let all = cachedEvents(cache, cacheKey, now);
         if (all === undefined) {
           all = await fetchCupEvents(guarded, group.day, now);

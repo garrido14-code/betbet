@@ -798,4 +798,43 @@ describe('cash-out priced by the server', () => {
     expect(feedImpl).toHaveBeenCalledTimes(1);
     expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
   });
+
+  it('caps new-ticket feed reads in one sync and finishes them on the next sync', async () => {
+    const fresh = memoryStore();
+    const feedImpl = feed(board());
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+    const day = 24 * 60 * 60 * 1000;
+    const tickets = Array.from({ length: 15 }, (_, index) =>
+      bet({
+        id: `b-${index + 1}`,
+        legs: [leg({ kickoff: new Date(NOW + (index + 1) * day).toISOString() })],
+      }),
+    );
+    const payload = bank(tickets);
+
+    const first = await send(fresh, 'PUT', '/sync', {
+      body: { payload, baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(first.status).toBe(200);
+    expect((await first.json()).unregistered).toEqual([]);
+    expect(feedImpl).toHaveBeenCalledTimes(10);
+    for (let i = 1; i <= 10; i += 1) {
+      expect(await fresh.betTerms(account.accountId, `b-${i}`)).not.toBeNull();
+    }
+    expect(await fresh.betTerms(account.accountId, 'b-11')).toBeNull();
+    expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
+
+    const second = await send(fresh, 'PUT', '/sync', {
+      body: { payload, baseRevision: 2 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(second.status).toBe(200);
+    expect(feedImpl).toHaveBeenCalledTimes(15);
+    for (let i = 11; i <= 15; i += 1) {
+      expect(await fresh.betTerms(account.accountId, `b-${i}`)).not.toBeNull();
+    }
+  });
 });
