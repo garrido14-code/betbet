@@ -4848,11 +4848,11 @@ function termsMatchFeed(term, matches, now) {
   });
 }
 
-/** Most new tickets one request validates, and most uncached feed groups it reads. */
+/** Most new tickets one request validates, and most HTTP feed requests it makes. */
 const SYNC_TERMS_LIMIT = 10;
-const SYNC_FEED_GROUPS_LIMIT = 12;
-/** A single ticket may use more groups than the batch budget, but never above this cap. */
-const SYNC_FEED_GROUPS_MAX = 24;
+const SYNC_FEED_CALLS_LIMIT = 12;
+/** A single ticket may make more calls than the batch budget, but never above this cap. */
+const SYNC_FEED_CALLS_MAX = 24;
 
 /**
  * Splits the new tickets into the ones whose stake fits the bank the server
@@ -4885,8 +4885,14 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
 
   const valid = [];
   let retry = false;
-  let groupsLeft = SYNC_FEED_GROUPS_LIMIT;
+  let callsUsed = 0;
+  let callsLeft = SYNC_FEED_CALLS_LIMIT;
   let checked = 0;
+  const noteCalls = (budget, limit) => {
+    const spent = limit - Math.max(0, budget.left);
+    callsUsed += spent;
+    callsLeft = Math.max(0, SYNC_FEED_CALLS_LIMIT - callsUsed);
+  };
   for (const term of affordable) {
     if (checked >= SYNC_TERMS_LIMIT) break;
     let needed;
@@ -4896,25 +4902,38 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
       retry = true;
       break;
     }
-    // A ticket that needs more feed groups than the hard cap is refused without
-    // asking the feed, so one ticket cannot spend the whole quota.
-    if (needed > SYNC_FEED_GROUPS_MAX) {
+    // Each uncached group needs at least one HTTP request, so a ticket with more
+    // groups than the hard call cap is refused without asking the feed.
+    if (needed > SYNC_FEED_CALLS_MAX) {
       refused.push(term.betId);
       continue;
     }
     // A single ticket must not wait forever because it spans more groups than
     // one sync budget. The first ticket of the sync may use up to the hard cap;
     // later tickets wait for the next sync when the budget is short.
-    const firstTicket = checked === 0 && groupsLeft === SYNC_FEED_GROUPS_LIMIT;
-    if (needed > groupsLeft && !firstTicket) continue;
+    const firstTicket = checked === 0 && callsUsed === 0;
+    if (needed > callsLeft && !firstTicket) continue;
+    const limit = firstTicket
+      ? SYNC_FEED_CALLS_MAX - callsUsed
+      : Math.min(callsLeft, SYNC_FEED_CALLS_MAX - callsUsed);
+    const budget = { left: limit, exhausted: false };
     let matches;
     try {
-      matches = await freshLegMatches(term.legs, now, fetchImpl);
-    } catch {
+      matches = await freshLegMatches(term.legs, now, fetchImpl, budget);
+    } catch (error) {
+      noteCalls(budget, limit);
+      if (error?.budget) {
+        if (firstTicket) refused.push(term.betId);
+        break;
+      }
       retry = true;
       break;
     }
-    groupsLeft = needed > groupsLeft ? 0 : groupsLeft - needed;
+    noteCalls(budget, limit);
+    if (budget.exhausted) {
+      if (firstTicket) refused.push(term.betId);
+      break;
+    }
     checked += 1;
     if (termsMatchFeed(term, matches, now)) valid.push(term);
     else refused.push(term.betId);
@@ -5125,6 +5144,7 @@ function guardedFetch(fetchImpl, timeoutMs = CASHOUT_TIMEOUT_MS) {
         return res;
       } catch (error) {
         clearTimeout(timer);
+        if (error?.budget) throw error;
         if (attempt === 0 && !error?.timeout && !error?.feed) continue;
         throw Object.assign(new Error('feed unavailable'), { feed: true });
       }
@@ -5190,8 +5210,18 @@ function uncachedFeedGroups(legs, now, fetchImpl) {
 }
 
 /** Fresh match state for the given legs, read from each provider on this request. */
-async function freshLegMatches(legs, now, fetchImpl) {
-  const guarded = guardedFetch(fetchImpl);
+async function freshLegMatches(legs, now, fetchImpl, budget) {
+  const limitedFetch = budget
+    ? async (url, init) => {
+        if (budget.left <= 0) {
+          budget.exhausted = true;
+          throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
+        }
+        budget.left -= 1;
+        return fetchImpl(url, init);
+      }
+    : fetchImpl;
+  const guarded = guardedFetch(limitedFetch);
   const cache = feedCacheFor(fetchImpl);
   const groups = legFeedGroups(legs, now);
   const byMatch = new Map();
@@ -5220,7 +5250,8 @@ async function freshLegMatches(legs, now, fetchImpl) {
         }
         events = all?.[group.slug] ?? [];
       }
-    } catch {
+    } catch (error) {
+      if (error?.budget) throw error;
       throw Object.assign(new Error('feed unavailable'), { feed: true });
     }
     const league = leagueMeta(group.slug);

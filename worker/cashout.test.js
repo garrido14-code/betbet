@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bonusAllowance, handleApi, memoryStore, sweep } from './api.js';
+import { resetPortugalCache } from './portugal.js';
 
 // The profit rule is live: a cash-out pays (value - stake) / 10.
 const NOW = Date.parse('2026-12-23T10:00:00Z');
@@ -990,5 +991,90 @@ describe('cash-out priced by the server', () => {
     expect(feedImpl).not.toHaveBeenCalled();
     expect(await fresh.betTerms(account.accountId, 'b-too-many')).toBeNull();
     expect(await fresh.refusedBetIds(account.accountId)).toEqual(['b-too-many']);
+  });
+
+  it('counts every HTTP request from a Portuguese group in the sync budget', async () => {
+    resetPortugalCache();
+    try {
+      const fresh = memoryStore();
+      const day = 24 * 60 * 60 * 1000;
+      const ptKickoff = new Date(NOW + 2 * day).toISOString();
+      const fixture = {
+        fixtureCode: '99001',
+        matchweekNumber: 10,
+        fixtureNumber: 1,
+        matchDate: ptKickoff,
+        fixtureStateTypeId: 0,
+        fixtureSubStateTypeId: 0,
+        homeTeam: { id: 1, external_id: '10', name: 'Casa', fullName: 'Casa FC', abbreviation: 'CAS' },
+        awayTeam: { id: 2, external_id: '20', name: 'Fora', fullName: 'Fora FC', abbreviation: 'FOR' },
+        homeTeamGoals: 0,
+        awayTeamGoals: 0,
+      };
+      const ok = (body) => new Response(JSON.stringify(body), { status: 200 });
+      const boardEvents = Array.from({ length: 6 }, (_, index) => ({
+        ...board().events[0],
+        id: `9${String(index + 1).padStart(2, '0')}`,
+      }));
+      const feedImpl = vi.fn(async (url) => {
+        const href = String(url);
+        if (href.includes('ligaportugal.pt')) {
+          if (href.includes('/v1/calendar/matches/month/')) {
+            return ok([{ date: '2026-12-25', fixtures: [fixture] }]);
+          }
+          if (href.includes('/v2/competition/standings')) return ok({ standingsTable: [] });
+          return ok({ EventsGroupDate: {} });
+        }
+        return ok({ events: boardEvents });
+      });
+      const ptTicket = bet({
+        id: 'b-pt',
+        odds: 1.01,
+        potential: 10.1,
+        legs: [
+          leg({
+            matchId: 'pt-99001',
+            league: 'PTL',
+            leagueSlug: 'por.taca.liga',
+            odds: 1.01,
+            kickoff: ptKickoff,
+          }),
+        ],
+      });
+      const manyLegs = Array.from({ length: 6 }, (_, index) =>
+        leg({
+          matchId: `9${String(index + 1).padStart(2, '0')}`,
+          kickoff: new Date(NOW + (index + 3) * day).toISOString(),
+          odds: 1.01,
+        }),
+      );
+      const many = bet({ id: 'b-many', odds: 1.06, potential: 10.6, legs: manyLegs });
+      const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+      const payload = bank([ptTicket, many]);
+
+      const first = await send(fresh, 'PUT', '/sync', {
+        body: { payload, baseRevision: 1 },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+      expect(first.status).toBe(200);
+      expect((await first.json()).unregistered).toEqual([]);
+      // One Portuguese group made 7 HTTP calls, so the 6-group ticket waits.
+      expect(feedImpl).toHaveBeenCalledTimes(7);
+      expect(await fresh.betTerms(account.accountId, 'b-pt')).not.toBeNull();
+      expect(await fresh.betTerms(account.accountId, 'b-many')).toBeNull();
+      expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
+
+      const second = await send(fresh, 'PUT', '/sync', {
+        body: { payload, baseRevision: 2 },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+      expect(second.status).toBe(200);
+      expect(feedImpl).toHaveBeenCalledTimes(13);
+      expect(await fresh.betTerms(account.accountId, 'b-many')).not.toBeNull();
+    } finally {
+      resetPortugalCache();
+    }
   });
 });
