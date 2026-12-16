@@ -5132,6 +5132,9 @@ async function priceCashout(store, accountId, betId, now, fetchImpl) {
   // the server's own records.
   const record = typeof store.cashoutRecord === 'function' ? await store.cashoutRecord(accountId, betId) : null;
   if (record) return { error: closed };
+  // A ticket the phone closed locally has no server cash-out, so it cannot be quoted.
+  const localCashout = typeof store.localCashout === 'function' ? await store.localCashout(accountId, betId) : false;
+  if (localCashout) return { error: closed };
   const claims = typeof store.claimScores === 'function' ? await store.claimScores(accountId) : null;
   if (claims?.has(betId)) return { error: closed };
   const legs = (Array.isArray(terms.legs) ? terms.legs : []).filter(

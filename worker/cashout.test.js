@@ -531,6 +531,27 @@ describe('cash-out priced by the server', () => {
     expect((await response.json()).code).toBe('closed');
   });
 
+  it('refuses a quote for a ticket the phone cashed out locally', async () => {
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: {
+        payload: bank([bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 })]),
+        baseRevision: 2,
+      },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
+    expect(await store.localCashout(account.accountId, 'b-1')).toBe(true);
+
+    const response = await send(store, 'POST', '/cashout/quote', {
+      body: { betId: 'b-1' },
+      token: account.token,
+      options: { fetch: feed(board()) },
+    });
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('closed');
+    expect((await store.claimScores(account.accountId)).has('b-1')).toBe(false);
+  });
+
   it('pays nothing for a cash-out an older phone made without the server', async () => {
     const cashed = bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 });
     const old = await openAccount(store, bank([cashed]));
