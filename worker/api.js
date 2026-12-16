@@ -5108,6 +5108,8 @@ export async function openVoidNotice(store, { accountId, betId }) {
 /** Cash-out: the server prices the close from a fresh scoreboard, never from the phone. */
 const CASHOUT_TIMEOUT_MS = 4000;
 const CASHOUT_QUOTE_MS = 30 * 1000;
+/** Most real HTTP feed requests one cash-out quote or confirmation may make. */
+const CASHOUT_FEED_CALLS_MAX = 24;
 
 /** The slug of a leg for the cash-out feed, Portugal and cups included. */
 function cashoutSlug(leg) {
@@ -5334,9 +5336,13 @@ async function priceCashout(store, accountId, betId, now, fetchImpl) {
   let stateKey = '';
   if (openLegs.length > 0) {
     let matches;
+    const budget = { left: CASHOUT_FEED_CALLS_MAX, exhausted: false };
     try {
-      matches = await freshLegMatches(openLegs, now, fetchImpl);
+      matches = await freshLegMatches(openLegs, now, fetchImpl, budget);
     } catch {
+      return { error: { status: 503, code: 'feed', message: 'Fecho indisponível agora. Tenta outra vez.' } };
+    }
+    if (budget.exhausted) {
       return { error: { status: 503, code: 'feed', message: 'Fecho indisponível agora. Tenta outra vez.' } };
     }
     const used = new Map();
