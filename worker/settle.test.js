@@ -1324,6 +1324,26 @@ describe('heartbeat freshness', () => {
     expect(refunded).toMatchObject({ status: 'void', refund: 10 });
   });
 
+  it('counts a close by the server arrival, not the placedAt of the backup', async () => {
+    const fresh = memoryStore();
+    // The match really started at 10:00. The phone says the bet was placed at
+    // 10:20, but the server first received it at 10:00, inside the grace.
+    const realStart = AT;
+    const bet = { ...pendingBet([leg()]), placedAt: Date.parse(KICKOFF) - 10 * 60 * 1000 };
+    const player = await openAccount(fresh, bank([bet]));
+    await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([bet]), baseRevision: 1 },
+      token: player.token,
+    });
+
+    const result = await sweep(fresh, {
+      now: NOW,
+      fetch: fakeEspn(scoreboard('401', 2, 0, true, realStart)),
+    });
+    expect(result.closed).toEqual([expect.objectContaining({ betId: 'b-1', status: 'won', payout: 18 })]);
+    expect(await fresh.accountById(player.accountId)).toMatchObject({ xp: 1.8, wins: 1, settled: 1 });
+  });
+
   it('gives the heartbeat the feed clock and the sweep counts separately', async () => {
     const twoBets = [
       pendingBet([leg({ matchId: '401' })]),
@@ -1382,6 +1402,46 @@ describe('open multiple re-priced by an annulled leg', () => {
     await sync([
       multiple([leg({ matchId: '401', odds: 2 }), leg({ matchId: '402', odds: 1.5, market: 'over25' })]),
     ]);
+    await store.settleLeg({
+      accountId: account.accountId,
+      betId: 'b-multi',
+      matchId: '402',
+      status: 'void',
+      score: null,
+      now: Date.now(),
+      realKickoff: null,
+      reason: 'postponed',
+    });
+
+    expect(await openVoidNotice(store, { accountId: account.accountId, betId: 'b-multi' })).toEqual({
+      accountId: account.accountId,
+      betId: 'b-multi',
+      odds: 2,
+      cause: 'postponed',
+    });
+  });
+
+  it('reads the new odds from the first sync, not from a later backup', async () => {
+    await sync([
+      multiple([leg({ matchId: '401', odds: 2 }), leg({ matchId: '402', odds: 1.5, market: 'over25' })]),
+    ]);
+    // The phone inflates the multiple and both legs, then syncs it again.
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: {
+        payload: bank([
+          {
+            ...multiple([
+              leg({ matchId: '401', odds: 50 }),
+              leg({ matchId: '402', odds: 50, market: 'over25' }),
+            ]),
+            odds: 2500,
+          },
+        ]),
+        baseRevision: 2,
+      },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
     await store.settleLeg({
       accountId: account.accountId,
       betId: 'b-multi',

@@ -4938,11 +4938,14 @@ export function payoutOfBet(bet, legs) {
  * explains it.
  */
 export async function openVoidNotice(store, { accountId, betId }) {
-  const rows = await store.legsOfBet(accountId, betId);
+  const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
+  const termLegs = Array.isArray(terms?.legs) ? terms.legs : [];
+  if (termLegs.length < 2) return null;
+  const termIds = new Set(termLegs.map((leg) => leg.matchId));
+  const rows = (await store.legsOfBet(accountId, betId)).filter((row) => termIds.has(row.matchId));
   if (rows.length < 2) return null;
   if (!rows.some((row) => row.status === 'pending')) return null;
-  const payload = (await store.accountById(accountId))?.payload;
-  const odds = destinationOdds(ticketOf(payload, betId), rows);
+  const odds = termsOdds(terms, rows);
   if (odds === null) return null;
   return {
     accountId,
@@ -5071,11 +5074,16 @@ function cashoutStateKey(matches) {
  * Prices a pending ticket from a fresh scoreboard and from the stake and odds
  * stored at its first sync; returns { value, stateKey, stake } or { error }.
  */
-async function priceCashout(store, accountId, bet, betId, now, fetchImpl) {
+async function priceCashout(store, accountId, betId, now, fetchImpl) {
   const closed = { status: 409, code: 'closed', message: 'Este bilhete já não pode fechar' };
-  if (!bet || bet.status !== 'pending') return { error: closed };
   const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
   if (!terms) return { error: closed };
+  // The phone backup is not asked: a cash-out or a closed ticket is already in
+  // the server's own records.
+  const record = typeof store.cashoutRecord === 'function' ? await store.cashoutRecord(accountId, betId) : null;
+  if (record) return { error: closed };
+  const claims = typeof store.claimScores === 'function' ? await store.claimScores(accountId) : null;
+  if (claims?.has(betId)) return { error: closed };
   const legs = (Array.isArray(terms.legs) ? terms.legs : []).filter(
     (leg) => leg && typeof leg.matchId === 'string' && typeof leg.market === 'string',
   );
@@ -5162,9 +5170,7 @@ async function cashoutQuote(request, store, origin, options) {
   const betId = typeof body.value?.betId === 'string' ? body.value.betId.trim() : '';
   if (!betId) return respond(400, { error: 'Falta o bilhete' }, origin);
   const now = Date.now();
-  const payload = (await store.accountById(account.id))?.payload;
-  const bet = ticketOf(payload, betId);
-  const priced = await priceCashout(store, account.id, bet, betId, now, options.fetch ?? fetch);
+  const priced = await priceCashout(store, account.id, betId, now, options.fetch ?? fetch);
   if (priced.error) return cashoutRefusal(priced.error, origin);
   const offerId = crypto.randomUUID();
   const quote = {
@@ -5200,9 +5206,7 @@ async function cashoutConfirm(request, store, origin, options) {
     await store.deleteQuote(account.id, betId);
     return respond(409, { error: 'O valor expirou. Pede um valor novo.', code: 'expired' }, origin);
   }
-  const payload = (await store.accountById(account.id))?.payload;
-  const bet = ticketOf(payload, betId);
-  const priced = await priceCashout(store, account.id, bet, betId, now, options.fetch ?? fetch);
+  const priced = await priceCashout(store, account.id, betId, now, options.fetch ?? fetch);
   if (priced.error) {
     await store.deleteQuote(account.id, betId);
     return cashoutRefusal(priced.error, origin);
@@ -5238,21 +5242,19 @@ async function closeTicket(store, { accountId, betId }, now) {
   // older build) counts nothing: the final result is not what the player took.
   const phoneBet = ticketOf((await store.accountById(accountId))?.payload, betId);
   const oldLocalCashout = phoneBet?.status === 'cashed' && !(await store.cashoutRecord(accountId, betId));
+  // Stake and odds of every close message come from the first sync, never from
+  // the editable backup. The leg statuses come from the server's own leg index.
+  const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
   const legs = await store.legsOfBet(accountId, betId);
   const statuses = legs.map((leg) => leg.status);
-  // Stake and odds of every close message come from the first sync, never from
-  // the editable backup.
-  const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
   // Only the legs the referee decided must prove they reached the server before
   // their own match: an annulled leg was never played, so a combined ticket must
   // not lose its ranking credit because one selection was postponed or its
   // scoreboard never answered.
   const decided = legs.filter((leg) => leg.status !== 'void');
-  // A bet placed before the kick-off but synced later must not lose its XP:
-  // `placedAt` is the moment the player actually made the bet (the app records
-  // it); `indexedAt` is only when the server first heard about it. Fall back to
-  // `indexedAt` for rows written by older builds that never recorded `placedAt`.
-  const arrivalAt = (leg) => (Number(leg.placedAt) > 0 ? Number(leg.placedAt) : Number(leg.indexedAt) || 0);
+  // The arrival is the server's clock when the leg first reached the index.
+  // The backup's `placedAt` is phone data and cannot move it.
+  const arrivalAt = (leg) => Number(leg.indexedAt) || 0;
   const countable =
     decided.length > 0 &&
     decided.every((leg) => {

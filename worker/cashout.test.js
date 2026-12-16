@@ -245,6 +245,30 @@ describe('cash-out priced by the server', () => {
     expect(paid.value).toBeLessThan(20);
   });
 
+  it('quotes from the server records even when the phone drops the ticket', async () => {
+    // The phone uploads a bank without the ticket. Its terms and its leg stay
+    // on the server, so the cash-out still prices from them.
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: { payload: bank([]), baseRevision: 2 },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
+
+    const quoteRes = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      store,
+      { fetch: feed(board()) },
+    );
+    const quote = await quoteRes.json();
+    expect(quoteRes.status).toBe(200);
+    expect(quote.value).toBeGreaterThan(0);
+    expect(quote.offerId).toBeTruthy();
+  });
+
   it('does not store terms when the first sync inflates the odds', async () => {
     const fresh = memoryStore();
     // A kick-off still ahead, so no late settlement asks the feed on the sync.
