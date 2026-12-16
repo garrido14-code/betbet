@@ -504,6 +504,13 @@ export function weekKeyOf(ms: number): string;
 export function monthKeyOf(ms: number): string;
 /** The odds a ticket pays with now: an annulled leg is worth odds 1. */
 export function termsOdds(terms: BetTerms | null, legs: { matchId: string; status: string }[]): number | null;
+/** The stake stored at the ticket's first sync, or null when there is none. */
+export function stakeOfTerms(terms: BetTerms | null): number | null;
+/** What a won ticket paid from the stored terms, or null when there is none. */
+export function payoutOfTerms(
+  terms: BetTerms | null,
+  legs: { matchId: string; status: string }[],
+): number | null;
 export function destinationOdds(
   bet: { odds?: unknown; legs?: Array<{ matchId?: string; odds?: unknown }> } | null,
   legs: Array<{ matchId: string; status: string }>,

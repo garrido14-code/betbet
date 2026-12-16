@@ -1285,6 +1285,45 @@ describe('heartbeat freshness', () => {
     expect((await store.claimScores(account.accountId)).get('b-1')).toBe(1.8);
   });
 
+  it('names the payout and refund of a close from the first sync, not later edits', async () => {
+    const voidBet = { ...pendingBet([leg({ matchId: '402', market: 'over25' })]), id: 'b-void' };
+    // First sync with the honest values: stake 10, odd 1,8 on both tickets.
+    await send(store, 'PUT', '/sync', {
+      body: { payload: bank([pendingBet(), voidBet]), baseRevision: 1 },
+      token: account.token,
+    });
+
+    // The phone edits both tickets to a huge stake and odd, then syncs them.
+    const edit = (bet, matchId, market) => ({
+      ...bet,
+      odds: 50,
+      stake: 1000,
+      potential: 50000,
+      legs: [leg({ matchId, market, odds: 50 })],
+    });
+    const pushed = await send(store, 'PUT', '/sync', {
+      body: {
+        payload: bank([edit(pendingBet(), '401', 'home'), edit(voidBet, '402', 'over25')]),
+        baseRevision: 2,
+      },
+      token: account.token,
+    });
+    expect(pushed.status).toBe(200);
+
+    const board = {
+      events: [
+        scoreboard('401', 2, 0, true, KICKOFF).events[0],
+        annulledBoard('402').events[0],
+      ],
+    };
+    const result = await sweep(store, { now: NOW, fetch: fakeEspn(board) });
+    const won = result.closed.find((ticket) => ticket.betId === 'b-1');
+    const refunded = result.closed.find((ticket) => ticket.betId === 'b-void');
+    // Payout: 10 × 1,8 = 18, not 1000 × 50. Refund: the stake 10, not 1000.
+    expect(won).toMatchObject({ status: 'won', payout: 18 });
+    expect(refunded).toMatchObject({ status: 'void', refund: 10 });
+  });
+
   it('gives the heartbeat the feed clock and the sweep counts separately', async () => {
     const twoBets = [
       pendingBet([leg({ matchId: '401' })]),
