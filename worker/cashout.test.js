@@ -271,6 +271,71 @@ describe('cash-out priced by the server', () => {
     expect((await quoteRes.json()).code).toBe('closed');
   });
 
+  it('does not store terms when the first sync inflates the stake', async () => {
+    const fresh = memoryStore();
+    // The phone says it has 5000 points and a peak of 5000. The server knows the
+    // account started with 100 and has no ticket yet, so 5000 is not affordable.
+    const inflated = bet({ stake: 5000, potential: 10000 });
+    const payload = JSON.stringify({
+      app: 'betbet',
+      version: 1,
+      at: new Date(NOW).toISOString(),
+      wallet: { balance: 5000, bets: [inflated], createdAt: 1, peak: 5000 },
+      progress: {},
+    });
+    const account = await openAccount(fresh, payload, { fetch: feed(board()) });
+
+    expect(await fresh.betTerms(account.accountId, 'b-1')).toBeNull();
+
+    const quoteRes = await handleApi(
+      new Request('https://betbet.test/api/cashout/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${account.token}` },
+        body: JSON.stringify({ betId: 'b-1' }),
+      }),
+      fresh,
+      { fetch: feed(board()) },
+    );
+    expect(quoteRes.status).toBe(409);
+    expect((await quoteRes.json()).code).toBe('closed');
+  });
+
+  it('raises the stake limit with the money the server paid, not with the phone peak', async () => {
+    const fresh = memoryStore();
+    // The ticket is placed before its kick-off, so the server can close it.
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
+    const ahead = bet({ legs: [leg({ kickoff: later })] });
+    const account = await openAccount(fresh, bank([ahead]));
+    await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([ahead]), baseRevision: 1 },
+      token: account.token,
+    });
+
+    // The server closes the ticket as a win: 10 at 2,00 pays 20, so its bank is 110.
+    const result = await sweep(fresh, {
+      now: NOW + 3 * 60 * 60 * 1000,
+      fetch: feed({
+        events: [
+          {
+            id: '401',
+            date: later,
+            competitions: [
+              {
+                status: { type: { completed: true, state: 'post' } },
+                competitors: [
+                  { homeAway: 'home', score: '2' },
+                  { homeAway: 'away', score: '0' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(result.closed.some((ticket) => ticket.betId === 'b-1' && ticket.status === 'won')).toBe(true);
+    expect(await fresh.bankOf(account.accountId)).toBe(110);
+  });
+
   it('stores terms when the first sync matches the feed', async () => {
     const fresh = memoryStore();
     const account = await openAccount(fresh, bank(), { fetch: feed(board()) });

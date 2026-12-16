@@ -1078,6 +1078,30 @@ describe('/admin/repair-league over D1', () => {
   });
 });
 
+describe('D1 bank ledger', () => {
+  it('reads the bank from the stored terms and the legs, not from the phone', async () => {
+    await store.syncLegs(
+      ACCOUNT,
+      [indexed('b-open', '401'), indexed('b-won', '402'), indexed('b-lost', '403')],
+      NOW,
+    );
+    await store.rememberBetTerms(
+      ACCOUNT,
+      [
+        { betId: 'b-open', stake: 10, odds: 2, placedAt: NOW, legs: [indexed('b-open', '401')] },
+        { betId: 'b-won', stake: 10, odds: 2, placedAt: NOW, legs: [indexed('b-won', '402')] },
+        { betId: 'b-lost', stake: 20, odds: 3, placedAt: NOW, legs: [indexed('b-lost', '403')] },
+      ],
+      NOW,
+    );
+    await decide('402', 'b-won', 'won');
+    await decide('403', 'b-lost', 'lost');
+
+    // 100 − 10 (open) − 10 (won stake) + 20 (won payout) − 20 (lost) = 80.
+    expect(await store.bankOf(ACCOUNT)).toBe(80);
+  });
+});
+
 describe('the feed writes a day', () => {
   it('counts the live board only since the day opened, in one read', async () => {
     // Before the feed has ever written, there is nothing to count.

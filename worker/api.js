@@ -3040,6 +3040,18 @@ export function memoryStore() {
         .filter((key) => key.startsWith(prefix))
         .map((key) => key.slice(prefix.length));
     },
+    async bankOf(accountId) {
+      const prefix = `${accountId}|`;
+      const terms = [];
+      for (const [key, term] of betTerms) if (key.startsWith(prefix)) terms.push(term);
+      const cashed = [];
+      for (const [key, row] of cashouts) if (key.startsWith(prefix)) cashed.push(row);
+      return bankFromLedger(terms, cashed, (term) =>
+        [...legs.values()]
+          .filter((leg) => leg.accountId === accountId && leg.betId === term.betId)
+          .map((leg) => leg.status),
+      );
+    },
     async recordCashout(accountId, betId, { value, stake, xp }, now) {
       const key = betKey(accountId, betId);
       const existing = cashouts.get(key);
@@ -4212,6 +4224,36 @@ export function d1Store(db) {
         .all();
       return (rows?.results ?? []).map((row) => row.betId);
     },
+    async bankOf(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          `SELECT t.bet_id AS betId, t.stake, t.odds,
+             (SELECT COUNT(*) FROM bet_legs l WHERE l.account_id = t.account_id AND l.bet_id = t.bet_id AND l.status = 'pending') AS pending,
+             (SELECT COUNT(*) FROM bet_legs l WHERE l.account_id = t.account_id AND l.bet_id = t.bet_id AND l.status = 'lost') AS lost,
+             (SELECT COUNT(*) FROM bet_legs l WHERE l.account_id = t.account_id AND l.bet_id = t.bet_id AND l.status = 'won') AS won,
+             (SELECT COUNT(*) FROM bet_legs l WHERE l.account_id = t.account_id AND l.bet_id = t.bet_id AND l.status = 'void') AS voided
+           FROM bet_terms t WHERE t.account_id = ?`,
+        )
+        .bind(accountId)
+        .all();
+      const paid = await db
+        .prepare('SELECT bet_id AS betId, value, stake FROM cashouts WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      const terms = (rows?.results ?? []).map((row) => ({
+        betId: row.betId,
+        stake: Number(row.stake) || 0,
+        odds: Number(row.odds) || 0,
+        statuses: [
+          ...Array(Number(row.pending) || 0).fill('pending'),
+          ...Array(Number(row.lost) || 0).fill('lost'),
+          ...Array(Number(row.won) || 0).fill('won'),
+          ...Array(Number(row.voided) || 0).fill('void'),
+        ],
+      }));
+      return bankFromLedger(terms, paid?.results ?? [], (term) => term.statuses);
+    },
     async betTerms(accountId, betId) {
       await ensure();
       const row = await db
@@ -4534,16 +4576,14 @@ function ticketOf(payload, betId) {
  * cannot change its stake or odds later to raise the close value.
  */
 function betTermsFromPayload(payload) {
-  if (typeof payload !== 'string' || payload.length === 0) return { terms: [], balance: 0, peak: 0 };
-  let wallet;
+  if (typeof payload !== 'string' || payload.length === 0) return [];
   let bets;
   try {
-    wallet = JSON.parse(payload)?.wallet;
-    bets = wallet?.bets;
+    bets = JSON.parse(payload)?.wallet?.bets;
   } catch {
-    return { terms: [], balance: 0, peak: 0 };
+    return [];
   }
-  if (!Array.isArray(bets)) return { terms: [], balance: 0, peak: 0 };
+  if (!Array.isArray(bets)) return [];
   const out = [];
   for (const bet of bets) {
     if (!bet || typeof bet !== 'object' || typeof bet.id !== 'string' || bet.id.length === 0) continue;
@@ -4588,24 +4628,57 @@ function betTermsFromPayload(payload) {
       legs,
     });
   }
-  return {
-    terms: out,
-    balance: Number(wallet?.balance) || 0,
-    peak: Number(wallet?.peak) || 0,
-  };
+  return out;
 }
 
 /** How far the submitted odd may sit above the feed price at the first sync. */
 const TERMS_ODDS_TOLERANCE = 1.5;
 
+/** The bank every account starts with, as in src/lib/wallet.ts. */
+const START_BALANCE = 100;
+
 /**
- * Keeps only the new tickets whose stake fits the bank and whose odds match the
- * feed. The feed is read only when a fetch implementation is given; production
- * always gives one. A ticket that fails is not stored, so its cash-out and XP
- * stay at zero instead of trusting the phone.
+ * Points the app can grant outside a ticket: the daily bonus, the missions and
+ * the achievements. The server cannot see them, so the stake limit allows for
+ * them; without this a player who only claimed bonuses could not bet.
  */
-async function validateBetTerms(terms, wallet, now, fetchImpl) {
-  const limit = Math.max(Number(wallet?.balance) || 0, Number(wallet?.peak) || 0);
+const BANK_BONUS_ALLOWANCE = 500;
+
+/**
+ * The bank the server can vouch for: the start, minus every stake it accepted,
+ * plus every payout, cash-out and refund it paid. It never reads the balance or
+ * the peak of the phone, so a changed phone cannot raise the stake limit.
+ */
+function bankFromLedger(terms, cashouts, legsOf) {
+  let bank = START_BALANCE;
+  const cashed = new Set(cashouts.map((row) => row.betId));
+  for (const term of terms) {
+    const stake = Number(term.stake) || 0;
+    if (stake <= 0) continue;
+    // A cashed ticket is paid by its own row below, not by its result.
+    if (cashed.has(term.betId)) continue;
+    const statuses = legsOf(term);
+    const live = statuses.filter((status) => status !== 'void').length;
+    // An open ticket holds its stake, and a lost one keeps it.
+    if (statuses.length === 0 || statuses.some((status) => status === 'pending' || status === 'lost')) {
+      bank -= stake;
+      continue;
+    }
+    // Every leg won: the ticket paid stake × odds, and the stake was already out.
+    if (live > 0) bank += Math.round(stake * (Number(term.odds) || 0)) - stake;
+  }
+  for (const row of cashouts) bank += (Number(row.value) || 0) - (Number(row.stake) || 0);
+  return Math.round(bank * 100) / 100;
+}
+
+/**
+ * Keeps only the new tickets whose stake fits the bank the server knows and
+ * whose odds match the feed. The feed is read only when a fetch implementation
+ * is given; production always gives one. A ticket that fails is not stored, so
+ * its cash-out and XP stay at zero instead of trusting the phone.
+ */
+async function validateBetTerms(terms, bank, now, fetchImpl) {
+  const limit = Math.max(0, Number(bank) || 0) + BANK_BONUS_ALLOWANCE;
   const affordable = terms.filter((term) => term.stake <= limit);
   if (affordable.length === 0) return [];
   if (typeof fetchImpl !== 'function') return affordable;
@@ -4638,7 +4711,7 @@ async function validateBetTerms(terms, wallet, now, fetchImpl) {
 
 /** Saves the terms of any ticket this account has not stored yet. */
 async function rememberBetTerms(store, accountId, payload, now, fetchImpl) {
-  const { terms, balance, peak } = betTermsFromPayload(payload);
+  const terms = betTermsFromPayload(payload);
   if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') return;
 
   let fresh = terms;
@@ -4657,7 +4730,15 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl) {
   );
   if (fresh.length === 0) return;
 
-  const valid = await validateBetTerms(fresh, { balance, peak }, now, fetchImpl);
+  // The limit comes from the server's own ledger. Without it no terms are
+  // stored, so the cash-out and the XP of the ticket stay at zero.
+  let bank;
+  try {
+    bank = typeof store.bankOf === 'function' ? await store.bankOf(accountId) : START_BALANCE;
+  } catch {
+    return;
+  }
+  const valid = await validateBetTerms(fresh, bank, now, fetchImpl);
   if (valid.length === 0) return;
   try {
     await store.rememberBetTerms(accountId, valid, now);

@@ -318,6 +318,11 @@ export interface SyncStore {
   rememberBetTerms?(accountId: string, terms: BetTermsInput[], now: number): Promise<void>;
   /** The tickets whose terms are already stored, so a sync validates only new ones. */
   betTermIds?(accountId: string): Promise<string[]>;
+  /**
+   * The bank the server can vouch for: the start, minus the stakes it accepted,
+   * plus the payouts, cash-outs and refunds it paid. Never the phone's numbers.
+   */
+  bankOf?(accountId: string): Promise<number>;
   /** The stake and odds stored at the ticket's first sync, or null. */
   betTerms?(accountId: string, betId: string): Promise<BetTerms | null>;
   /** True only for the caller that claims the ticket: no open leg and not claimed before. */
