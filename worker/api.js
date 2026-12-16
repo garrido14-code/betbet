@@ -798,6 +798,10 @@ async function deleteChat(request, store, origin, options) {
 async function pull(request, store, origin) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  // Tickets the server refused for this account: the phone warns the player
+  // even when this sync only reads the bank and sends nothing.
+  const unregistered =
+    typeof store.refusedBetIds === 'function' ? await store.refusedBetIds(account.id) : [];
   return respond(
     200,
     {
@@ -808,6 +812,7 @@ async function pull(request, store, origin) {
       // What the referee paid each closed ticket, so the owner's history can
       // show the same XP line as the public card.
       claims: Object.fromEntries(await store.claimScores(account.id)),
+      unregistered,
     },
     origin,
   );

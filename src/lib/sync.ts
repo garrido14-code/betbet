@@ -195,13 +195,17 @@ async function syncNowRun(): Promise<SyncOutcome> {
 
   if (step === 'in-sync') {
     adoptRemote(remote);
+    const refused = remote.unregistered ?? [];
+    if (refused.length > 0) {
+      return { step, message: unregisteredMessage(refused.length), warning: true };
+    }
     return { step, message: 'Tudo sincronizado' };
   }
 
   if (step === 'push') {
     try {
       const sent = await push(local, remote.revision);
-      const refused = sent.unregistered ?? [];
+      const refused = sent.unregistered?.length ? sent.unregistered : (remote.unregistered ?? []);
       if (refused.length > 0) {
         return { step, message: unregisteredMessage(refused.length), warning: true };
       }
@@ -222,6 +226,10 @@ async function syncNowRun(): Promise<SyncOutcome> {
     const restored = restoreBackup(remote.payload as string);
     if (!restored.ok) return { step: 'error', message: restored.error ?? 'Backup da conta inválido' };
     adoptRemote(remote);
+    const refused = remote.unregistered ?? [];
+    if (refused.length > 0) {
+      return { step, message: unregisteredMessage(refused.length), warning: true };
+    }
     return { step, message: `Banca atualizada · ${restored.bets ?? 0} apostas` };
   }
 
@@ -233,7 +241,7 @@ async function keepLocalRun(): Promise<SyncOutcome> {
   try {
     const remote = await pull();
     const sent = await push(createBackup(), remote.revision);
-    const refused = sent.unregistered ?? [];
+    const refused = sent.unregistered?.length ? sent.unregistered : (remote.unregistered ?? []);
     if (refused.length > 0) {
       return { step: 'push', message: unregisteredMessage(refused.length), warning: true };
     }
@@ -254,6 +262,10 @@ async function keepRemoteRun(): Promise<SyncOutcome> {
     const restored = restoreBackup(remote.payload);
     if (!restored.ok) return { step: 'error', message: restored.error ?? 'Backup da conta inválido' };
     adoptRemote(remote);
+    const refused = remote.unregistered ?? [];
+    if (refused.length > 0) {
+      return { step: 'pull', message: unregisteredMessage(refused.length), warning: true };
+    }
     return { step: 'pull', message: `Banca da conta aplicada · ${restored.bets ?? 0} apostas` };
   } catch (error) {
     return { step: 'error', message: messageOf(error) };

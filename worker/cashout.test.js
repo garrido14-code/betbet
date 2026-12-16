@@ -274,6 +274,14 @@ describe('cash-out priced by the server', () => {
     expect((await pushed.json()).unregistered).toEqual([]);
     expect(feedImpl.mock.calls.length).toBe(asked);
 
+    // A read-only sync also names the refused ticket, so the phone can warn
+    // the player even when it sends no bank.
+    const pulled = await (
+      await send(fresh, 'GET', '/sync', { token: account.token, options: { fetch: feedImpl } })
+    ).json();
+    expect(pulled.unregistered).toEqual(['b-1']);
+    expect(feedImpl.mock.calls.length).toBe(asked);
+
     const quoteRes = await handleApi(
       new Request('https://betbet.test/api/cashout/quote', {
         method: 'POST',
@@ -396,6 +404,8 @@ describe('cash-out priced by the server', () => {
     });
     expect((await pushed.json()).unregistered).toEqual([]);
     expect(await fresh.betTerms(account.accountId, 'b-1')).toMatchObject({ stake: 10, odds: 2 });
+    const pulled = await (await send(fresh, 'GET', '/sync', { token: account.token })).json();
+    expect(pulled.unregistered).toEqual([]);
   });
 
   it('stores terms when the first sync matches the feed', async () => {

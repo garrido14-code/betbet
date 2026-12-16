@@ -417,8 +417,14 @@ export function pushTest(step: 'queue' | 'flush'): Promise<{
   });
 }
 
-export function pull(): Promise<RemoteSnapshot> {
-  return call<RemoteSnapshot>('/sync', { headers: { authorization: `Bearer ${token()}` } });
+export async function pull(): Promise<RemoteSnapshot> {
+  const body = await call<RemoteSnapshot>('/sync', { headers: { authorization: `Bearer ${token()}` } });
+  return {
+    ...body,
+    unregistered: Array.isArray(body.unregistered)
+      ? body.unregistered.filter((betId) => typeof betId === 'string')
+      : [],
+  };
 }
 
 /** The server prices a pending ticket from a fresh scoreboard. */
