@@ -4851,6 +4851,8 @@ function termsMatchFeed(term, matches, now) {
 /** Most new tickets one request validates, and most uncached feed groups it reads. */
 const SYNC_TERMS_LIMIT = 10;
 const SYNC_FEED_GROUPS_LIMIT = 12;
+/** A single ticket may use more groups than the batch budget, but never above this cap. */
+const SYNC_FEED_GROUPS_MAX = 24;
 
 /**
  * Splits the new tickets into the ones whose stake fits the bank the server
@@ -4894,8 +4896,17 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
       retry = true;
       break;
     }
-    // Leave this ticket for a later sync when its feed days do not fit now.
-    if (needed > groupsLeft) continue;
+    // A ticket that needs more feed groups than the hard cap is refused without
+    // asking the feed, so one ticket cannot spend the whole quota.
+    if (needed > SYNC_FEED_GROUPS_MAX) {
+      refused.push(term.betId);
+      continue;
+    }
+    // A single ticket must not wait forever because it spans more groups than
+    // one sync budget. The first ticket of the sync may use up to the hard cap;
+    // later tickets wait for the next sync when the budget is short.
+    const firstTicket = checked === 0 && groupsLeft === SYNC_FEED_GROUPS_LIMIT;
+    if (needed > groupsLeft && !firstTicket) continue;
     let matches;
     try {
       matches = await freshLegMatches(term.legs, now, fetchImpl);
@@ -4903,7 +4914,7 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
       retry = true;
       break;
     }
-    groupsLeft -= needed;
+    groupsLeft = needed > groupsLeft ? 0 : groupsLeft - needed;
     checked += 1;
     if (termsMatchFeed(term, matches, now)) valid.push(term);
     else refused.push(term.betId);

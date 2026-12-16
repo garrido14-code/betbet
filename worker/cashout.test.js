@@ -837,4 +837,125 @@ describe('cash-out priced by the server', () => {
       expect(await fresh.betTerms(account.accountId, `b-${i}`)).not.toBeNull();
     }
   });
+
+  it('leaves a ticket with 12 legs in different days for the next sync when the groups run out', async () => {
+    const fresh = memoryStore();
+    const day = 24 * 60 * 60 * 1000;
+    const base = board().events[0];
+    const simple = bet({
+      id: 'b-one',
+      legs: [leg({ kickoff: new Date(NOW + day).toISOString() })],
+    });
+    const manyLegs = Array.from({ length: 12 }, (_, index) =>
+      leg({
+        matchId: `5${String(index + 1).padStart(2, '0')}`,
+        kickoff: new Date(NOW + (index + 2) * day).toISOString(),
+      }),
+    );
+    const many = bet({
+      id: 'b-many',
+      odds: 2 ** 12,
+      potential: 10 * 2 ** 12,
+      legs: manyLegs,
+    });
+    const feedImpl = feed({
+      events: [base, ...manyLegs.map((legItem) => ({ ...base, id: legItem.matchId }))],
+    });
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+    const payload = bank([simple, many]);
+
+    const first = await send(fresh, 'PUT', '/sync', {
+      body: { payload, baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(first.status).toBe(200);
+    expect(feedImpl.mock.calls.length).toBeGreaterThan(0);
+    expect(feedImpl.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(await fresh.betTerms(account.accountId, 'b-one')).not.toBeNull();
+    expect(await fresh.betTerms(account.accountId, 'b-many')).toBeNull();
+    expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
+
+    const asked = feedImpl.mock.calls.length;
+    try {
+      vi.setSystemTime(NOW + 20 * 1000);
+      const second = await send(fresh, 'PUT', '/sync', {
+        body: { payload, baseRevision: 2 },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+      expect(second.status).toBe(200);
+      expect(feedImpl.mock.calls.length - asked).toBeLessThanOrEqual(12);
+      expect(feedImpl.mock.calls.length - asked).toBe(12);
+      expect(await fresh.betTerms(account.accountId, 'b-many')).not.toBeNull();
+    } finally {
+      vi.setSystemTime(NOW);
+    }
+  });
+
+  it('validates a single ticket with more than 12 feed groups', async () => {
+    const fresh = memoryStore();
+    const day = 24 * 60 * 60 * 1000;
+    const base = board().events[0];
+    const manyLegs = Array.from({ length: 14 }, (_, index) =>
+      leg({
+        matchId: `6${String(index + 1).padStart(2, '0')}`,
+        kickoff: new Date(NOW + (index + 1) * day).toISOString(),
+      }),
+    );
+    const many = bet({
+      id: 'b-alone',
+      odds: 2 ** 14,
+      potential: 10 * 2 ** 14,
+      legs: manyLegs,
+    });
+    const feedImpl = feed({
+      events: manyLegs.map((legItem) => ({ ...base, id: legItem.matchId })),
+    });
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+
+    const response = await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([many]), baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).unregistered).toEqual([]);
+    expect(feedImpl).toHaveBeenCalledTimes(14);
+    expect(await fresh.betTerms(account.accountId, 'b-alone')).not.toBeNull();
+    expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
+  });
+
+  it('refuses a single ticket above the maximum feed groups without asking the feed', async () => {
+    const fresh = memoryStore();
+    const day = 24 * 60 * 60 * 1000;
+    const base = board().events[0];
+    const tooManyLegs = Array.from({ length: 25 }, (_, index) =>
+      leg({
+        matchId: `7${String(index + 1).padStart(2, '0')}`,
+        kickoff: new Date(NOW + (index + 1) * day).toISOString(),
+      }),
+    );
+    const tooMany = bet({
+      id: 'b-too-many',
+      odds: 2 ** 25,
+      potential: 10 * 2 ** 25,
+      legs: tooManyLegs,
+    });
+    const feedImpl = feed({
+      events: tooManyLegs.map((legItem) => ({ ...base, id: legItem.matchId })),
+    });
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+
+    const response = await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([tooMany]), baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).unregistered).toEqual(['b-too-many']);
+    expect(feedImpl).not.toHaveBeenCalled();
+    expect(await fresh.betTerms(account.accountId, 'b-too-many')).toBeNull();
+    expect(await fresh.refusedBetIds(account.accountId)).toEqual(['b-too-many']);
+  });
 });
