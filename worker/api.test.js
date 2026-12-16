@@ -125,6 +125,69 @@ describe('a player card', () => {
     ]);
   });
 
+  it('keeps an old account visible before its first sync and freezes its tickets after it', async () => {
+    const store = memoryStore();
+    const saveSnapshots = store.saveCardSnapshots;
+    // Simulate an account created before snapshots existed.
+    store.saveCardSnapshots = undefined;
+    const legacy = { ...settledBet('won', 20, 40), id: 'b-legacy' };
+    let registered;
+    try {
+      registered = await register(store, { nickname: 'ana', payload: bank(228, [openBet, legacy]) });
+    } finally {
+      store.saveCardSnapshots = saveSnapshots;
+    }
+    const account = await registered.json();
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+
+    expect(await store.cardSnapshotsSaved(account.accountId)).toBe(false);
+    const before = await (await send(store, 'GET', '/players/ana', { token: bia.token })).json();
+    expect(before.settled).toEqual([
+      expect.objectContaining({ id: 'b-legacy', status: 'won', stake: 20, payout: 40 }),
+    ]);
+
+    // The first sync saves the snapshot.
+    const firstSync = await send(store, 'GET', '/sync', { token: account.token });
+    expect(firstSync.status).toBe(200);
+    expect(await store.cardSnapshotsSaved(account.accountId)).toBe(true);
+
+    // After the first sync, a changed backup cannot alter the frozen ticket.
+    const tampered = { ...legacy, stake: 999, odds: 50, status: 'lost', payout: 0 };
+    const pushed = await send(store, 'PUT', '/sync', {
+      token: account.token,
+      body: { payload: bank(0, [openBet, tampered]), baseRevision: account.revision },
+    });
+    expect(pushed.status).toBe(200);
+    const after = await (await send(store, 'GET', '/players/ana', { token: bia.token })).json();
+    expect(after.settled).toEqual([
+      expect.objectContaining({ id: 'b-legacy', status: 'won', stake: 20, odds: 2, payout: 40 }),
+    ]);
+  });
+
+  it('freezes legacy tickets on the first sync so a changed backup cannot alter them', async () => {
+    const store = memoryStore();
+    const legacy = { ...settledBet('won', 20, 40), id: 'b-legacy' };
+    const registered = await register(store, { nickname: 'ana', payload: bank(228, [openBet, legacy]) });
+    const account = await registered.json();
+    // The first sync already saved the snapshot; later edits must be ignored.
+    const tampered = { ...legacy, stake: 999, odds: 50, status: 'lost', payout: 0 };
+    const pushed = await send(store, 'PUT', '/sync', {
+      token: account.token,
+      body: { payload: bank(0, [openBet, tampered]), baseRevision: account.revision },
+    });
+    expect(pushed.status).toBe(200);
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+
+    const body = await (await send(store, 'GET', '/players/ana', { token: bia.token })).json();
+
+    expect(body.settled).toEqual([
+      expect.objectContaining({ id: 'b-legacy', status: 'won', stake: 20, odds: 2, payout: 40 }),
+    ]);
+    expect(body.open).toEqual([
+      expect.objectContaining({ id: 'b-open', stake: 10, odds: 2, status: 'pending' }),
+    ]);
+  });
+
   it('shows the open and the closed tickets, and never the bank behind them', async () => {
     const store = memoryStore();
     await register(store, { nickname: 'ana', payload: bank(228, [openBet]) });

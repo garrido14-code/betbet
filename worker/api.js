@@ -652,6 +652,7 @@ async function register(request, store, origin, options) {
   await rememberLocalCashouts(store, player.id, payload, now);
   const allowFetch = async () => !(await spendFeedBudget(request, store, 'terms', player.id));
   const validation = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now, allowFetch);
+  await rememberCardSnapshots(store, player.id, payload, now);
 
   return respond(
     201,
@@ -767,14 +768,38 @@ async function leaderboard(request, store, origin) {
  * is a table of results, not a bank statement, and the response is trimmed
  * before it leaves the server.
  */
+/** One public card row in the old shape, used for snapshots and pre-sync accounts. */
+function legacyCardRow(bet) {
+  return {
+    id: String(bet?.id ?? ''),
+    type: bet?.type === 'multiple' ? 'multiple' : 'single',
+    stake: Number(bet?.stake) || 0,
+    odds: Number(bet?.odds) || 0,
+    status: ['pending', 'won', 'lost', 'void'].includes(bet?.status) ? bet.status : 'pending',
+    payout: Number(bet?.payout) || 0,
+    placedAt: Number(bet?.placedAt) || null,
+    finalScore: typeof bet?.finalScore === 'string' ? bet.finalScore : null,
+    settledAt: Number(bet?.settledAt) || null,
+    legs: (Array.isArray(bet?.legs) ? bet.legs : [])
+      .filter((leg) => leg && typeof leg === 'object')
+      .slice(0, 12)
+      .map((leg) => ({
+        market: String(leg.market ?? ''),
+        label: String(leg.label ?? ''),
+        odds: Number(leg.odds) || 0,
+        homeName: String(leg.homeName ?? ''),
+        awayName: String(leg.awayName ?? ''),
+        league: String(leg.league ?? ''),
+        kickoff: String(leg.kickoff ?? ''),
+        status: ['pending', 'won', 'lost', 'void'].includes(leg.status) ? leg.status : 'pending',
+      })),
+  };
+}
+
 /**
- * A player's public card: server records first, plus legacy tickets with no
- * server record yet.
- *
- * Stake, odds, status and payout of a tracked ticket come from bet_terms,
- * bet_legs, cashouts and scored_bets. The backup only fills tickets that have
- * no server record at all, so old tickets do not disappear from the card while
- * a changed phone cannot alter a tracked ticket or one the server refused.
+ * A player's public card: server records first, then the immutable snapshot of
+ * legacy tickets. The backup is only a migration fallback for an account that
+ * has not synced since snapshots existed.
  */
 function publicBets(
   terms,
@@ -784,6 +809,8 @@ function publicBets(
   claims = new Map(),
   legacyPayload = null,
   refusedIds = [],
+  snapshots = [],
+  migrated = false,
 ) {
   const legRows = new Map();
   for (const leg of legs ?? []) {
@@ -871,38 +898,18 @@ function publicBets(
       }),
     });
   }
-  // Legacy tickets: old backups have closed tickets that predate bet_terms.
-  for (const bet of betsOf(legacyPayload)) {
-    if (!bet || typeof bet !== 'object') continue;
-    const betId = String(bet.id ?? '');
-    if (!betId || seen.has(betId) || refused.has(betId)) continue;
-    seen.add(betId);
-    rows.push({
-      id: betId,
-      type: bet.type === 'multiple' ? 'multiple' : 'single',
-      stake: Number(bet.stake) || 0,
-      odds: Number(bet.odds) || 0,
-      status: ['pending', 'won', 'lost', 'void'].includes(bet.status) ? bet.status : 'pending',
-      payout: Number(bet.payout) || 0,
-      xp: claims.has(betId) ? Number(claims.get(betId)) || 0 : null,
-      placedAt: Number(bet.placedAt) || null,
-      finalScore: typeof bet.finalScore === 'string' ? bet.finalScore : null,
-      settledAt: Number(bet.settledAt) || null,
-      legs: (Array.isArray(bet.legs) ? bet.legs : [])
-        .filter((leg) => leg && typeof leg === 'object')
-        .slice(0, 12)
-        .map((leg) => ({
-          market: String(leg.market ?? ''),
-          label: String(leg.label ?? ''),
-          odds: Number(leg.odds) || 0,
-          homeName: String(leg.homeName ?? ''),
-          awayName: String(leg.awayName ?? ''),
-          league: String(leg.league ?? ''),
-          kickoff: String(leg.kickoff ?? ''),
-          status: ['pending', 'won', 'lost', 'void'].includes(leg.status) ? leg.status : 'pending',
-        })),
-    });
-  }
+  // Legacy tickets: the server snapshot wins; the backup only covers an account
+  // that has not reached its first sync with snapshots yet.
+  const addLegacy = (bet) => {
+    if (!bet || typeof bet !== 'object') return;
+    const row = legacyCardRow(bet);
+    if (!row.id || seen.has(row.id) || refused.has(row.id)) return;
+    seen.add(row.id);
+    row.xp = claims.has(row.id) ? Number(claims.get(row.id)) || 0 : null;
+    rows.push(row);
+  };
+  for (const snapshot of snapshots ?? []) addLegacy(snapshot);
+  if (!migrated) for (const bet of betsOf(legacyPayload)) addLegacy(bet);
   const latest = (a, b) => (Number(b?.settledAt) || 0) - (Number(a?.settledAt) || 0);
   const earliest = (a, b) => (Number(a?.placedAt) || 0) - (Number(b?.placedAt) || 0);
   return {
@@ -932,19 +939,32 @@ async function playerCard(request, store, origin) {
 
   const player = await store.playerByNickname(key);
   if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
-  const [terms, legs, cashouts, localIds, claims, refusedIds] = await Promise.all([
-    typeof store.betTermsList === 'function' ? store.betTermsList(player.id) : [],
-    typeof store.legsOfAccount === 'function' ? store.legsOfAccount(player.id) : [],
-    typeof store.cashoutRecords === 'function' ? store.cashoutRecords(player.id) : [],
-    typeof store.localCashoutIds === 'function' ? store.localCashoutIds(player.id) : [],
-    store.claimScores(player.id),
-    typeof store.refusedBetIds === 'function' ? store.refusedBetIds(player.id) : [],
-  ]);
+  const [terms, legs, cashouts, localIds, claims, refusedIds, snapshots, migrated] =
+    await Promise.all([
+      typeof store.betTermsList === 'function' ? store.betTermsList(player.id) : [],
+      typeof store.legsOfAccount === 'function' ? store.legsOfAccount(player.id) : [],
+      typeof store.cashoutRecords === 'function' ? store.cashoutRecords(player.id) : [],
+      typeof store.localCashoutIds === 'function' ? store.localCashoutIds(player.id) : [],
+      store.claimScores(player.id),
+      typeof store.refusedBetIds === 'function' ? store.refusedBetIds(player.id) : [],
+      typeof store.cardSnapshots === 'function' ? store.cardSnapshots(player.id) : [],
+      typeof store.cardSnapshotsSaved === 'function' ? store.cardSnapshotsSaved(player.id) : false,
+    ]);
   return respond(
     200,
     {
       player: playerOf(player),
-      ...publicBets(terms, legs, cashouts, localIds, claims, player.payload, refusedIds),
+      ...publicBets(
+        terms,
+        legs,
+        cashouts,
+        localIds,
+        claims,
+        player.payload,
+        refusedIds,
+        snapshots,
+        migrated,
+      ),
     },
     origin,
   );
@@ -1030,6 +1050,7 @@ async function pull(request, store, origin) {
   // even when this sync only reads the bank and sends nothing.
   const unregistered =
     typeof store.refusedBetIds === 'function' ? await store.refusedBetIds(account.id) : [];
+  await rememberCardSnapshots(store, account.id, account.payload, Date.now());
   const deferred = await pendingValidationIds(store, account.id, account.payload);
   return respond(
     200,
@@ -1167,6 +1188,7 @@ async function push(request, store, origin, options) {
     account.createdAt,
     allowFetch,
   );
+  await rememberCardSnapshots(store, account.id, payload, now);
   // Refereeing must never fail the sync itself: if the index cannot be written
   // the client keeps settling on its own and the next push tries again.
   if (changed) {
@@ -2653,6 +2675,8 @@ export function memoryStore() {
     const leagueState = new Map();
     const adminActions = [];
     const feedTrafficByDay = new Map();
+    const cardSnapshots = new Map();
+    const cardSnapshotSync = new Map();
     const orderedAdminActions = () =>
       adminActions
         .map((row, index) => ({ row, index }))
@@ -2672,6 +2696,8 @@ export function memoryStore() {
     for (const key of localCashouts.keys()) if (key.startsWith(`${id}|`)) localCashouts.delete(key);
     for (const key of betTerms.keys()) if (key.startsWith(`${id}|`)) betTerms.delete(key);
     for (const key of refusals.keys()) if (key.startsWith(`${id}|`)) refusals.delete(key);
+    for (const key of cardSnapshots.keys()) if (key.startsWith(`${id}|`)) cardSnapshots.delete(key);
+    cardSnapshotSync.delete(id);
     for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
     for (const [seq, row] of pushQueue) if (row.accountId === id) pushQueue.delete(seq);
     for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
@@ -3140,6 +3166,29 @@ export function memoryStore() {
       const row = feedTrafficByDay.get(day);
       return row ? { ...row } : null;
     },
+    async cardSnapshotsSaved(accountId) {
+      return cardSnapshotSync.has(accountId);
+    },
+    async saveCardSnapshots(accountId, snapshots, now) {
+      for (const snapshot of (Array.isArray(snapshots) ? snapshots : []).slice(0, MAX_BETS)) {
+        const key = betKey(accountId, snapshot.id);
+        if (cardSnapshots.has(key)) continue;
+        cardSnapshots.set(key, {
+          ...snapshot,
+          legs: (Array.isArray(snapshot.legs) ? snapshot.legs : []).map((leg) => ({ ...leg })),
+        });
+      }
+      cardSnapshotSync.set(accountId, now);
+    },
+    async cardSnapshots(accountId) {
+      const prefix = `${accountId}|`;
+      const out = [];
+      for (const [key, snapshot] of cardSnapshots) {
+        if (!key.startsWith(prefix)) continue;
+        out.push({ ...snapshot, legs: snapshot.legs.map((leg) => ({ ...leg })) });
+      }
+      return out;
+    },
     // Legs are only ever added: the row keeps the moment it first arrived, which
     // is what the ranking later compares with the real kick-off.
     async syncLegs(accountId, indexed, now) {
@@ -3568,6 +3617,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS admin_actions (id TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, target_id TEXT, target_nickname TEXT, detail TEXT, ok INTEGER NOT NULL DEFAULT 1)',
   'CREATE INDEX IF NOT EXISTS admin_actions_at ON admin_actions (at)',
   'CREATE TABLE IF NOT EXISTS feed_traffic (day TEXT PRIMARY KEY, http_calls INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0, cache_misses INTEGER NOT NULL DEFAULT 0, coalesced INTEGER NOT NULL DEFAULT 0, rate_limited INTEGER NOT NULL DEFAULT 0, unavailable INTEGER NOT NULL DEFAULT 0, budget_stops INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS card_snapshots (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS card_snapshot_sync (account_id TEXT PRIMARY KEY, at INTEGER NOT NULL)',
 ];
 
 /** Columns added after accounts existed, so a deployed database keeps its rows. */
@@ -4131,6 +4182,8 @@ export function d1Store(db) {
         db.prepare('DELETE FROM local_cashouts WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM bet_terms WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM refused_bets WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM card_snapshots WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM card_snapshot_sync WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_queue WHERE account_id = ?').bind(id),
@@ -4156,6 +4209,8 @@ export function d1Store(db) {
         db.prepare('DELETE FROM local_cashouts WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM bet_terms WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM refused_bets WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM card_snapshots WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM card_snapshot_sync WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_queue WHERE account_id = ?').bind(id),
@@ -5011,6 +5066,49 @@ export function d1Store(db) {
         updatedAt: Number(row.updatedAt) || 0,
       };
     },
+    async cardSnapshotsSaved(accountId) {
+      await ensure();
+      const row = await db
+        .prepare('SELECT 1 AS ok FROM card_snapshot_sync WHERE account_id = ?')
+        .bind(accountId)
+        .first();
+      return Boolean(row);
+    },
+    async saveCardSnapshots(accountId, snapshots, now) {
+      await ensure();
+      const statements = (Array.isArray(snapshots) ? snapshots : [])
+        .slice(0, MAX_BETS)
+        .map((snapshot) =>
+          db
+            .prepare(
+              'INSERT OR IGNORE INTO card_snapshots (account_id, bet_id, data, at) VALUES (?, ?, ?, ?)',
+            )
+            .bind(accountId, snapshot.id, JSON.stringify(snapshot), now),
+        );
+      statements.push(
+        db
+          .prepare('INSERT OR IGNORE INTO card_snapshot_sync (account_id, at) VALUES (?, ?)')
+          .bind(accountId, now),
+      );
+      await db.batch(statements);
+    },
+    async cardSnapshots(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT data FROM card_snapshots WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      const out = [];
+      for (const row of rows?.results ?? []) {
+        try {
+          const snapshot = JSON.parse(row.data);
+          if (snapshot && typeof snapshot === 'object') out.push(snapshot);
+        } catch {
+          /* skip an unreadable snapshot */
+        }
+      }
+      return out;
+    },
     /**
      * What the feed has written for one day, in the same count the write guard
      * reads. One read, no write; `null` before the feed tables exist.
@@ -5166,6 +5264,46 @@ async function rememberLocalCashouts(store, accountId, payload, now, previousPay
     await store.rememberLocalCashouts(accountId, firstState, now);
   } catch {
     /* the next sync tries again; closeTicket never reads the backup */
+  }
+}
+
+/**
+ * Saves the immutable public snapshot of every ticket the server does not track
+ * in bet_terms or refused_bets, once per account at its first sync. The marker
+ * makes later pushes stop reading the editable backup for the public card.
+ */
+async function rememberCardSnapshots(store, accountId, payload, now) {
+  if (typeof store.saveCardSnapshots !== 'function' || typeof store.cardSnapshotsSaved !== 'function') return;
+  try {
+    if (await store.cardSnapshotsSaved(accountId)) return;
+  } catch {
+    return;
+  }
+  const known = new Set();
+  try {
+    if (typeof store.betTermIds === 'function') {
+      for (const betId of await store.betTermIds(accountId)) known.add(betId);
+    }
+    if (typeof store.refusedBetIds === 'function') {
+      for (const betId of await store.refusedBetIds(accountId)) known.add(betId);
+    }
+  } catch {
+    return;
+  }
+  const snapshots = [];
+  const seen = new Set();
+  for (const bet of betsOf(payload)) {
+    if (!bet || typeof bet.id !== 'string' || bet.id.length === 0) continue;
+    if (known.has(bet.id) || seen.has(bet.id)) continue;
+    const row = legacyCardRow(bet);
+    if (!row.id) continue;
+    seen.add(bet.id);
+    snapshots.push(row);
+  }
+  try {
+    await store.saveCardSnapshots(accountId, snapshots, now);
+  } catch {
+    /* the next sync tries again */
   }
 }
 

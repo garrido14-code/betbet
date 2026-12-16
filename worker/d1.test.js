@@ -1163,6 +1163,26 @@ describe('D1 public card reads', () => {
   });
 });
 
+describe('D1 legacy card snapshots', () => {
+  it('saves legacy tickets once and ignores a later rewrite', async () => {
+    expect(await store.cardSnapshotsSaved(ACCOUNT)).toBe(false);
+    await store.saveCardSnapshots(
+      ACCOUNT,
+      [{ id: 'b-old', stake: 10, odds: 2, status: 'won', payout: 20, legs: [] }],
+      NOW,
+    );
+    await store.saveCardSnapshots(
+      ACCOUNT,
+      [{ id: 'b-old', stake: 999, odds: 50, status: 'lost', payout: 0, legs: [] }],
+      NOW + 1000,
+    );
+    expect(await store.cardSnapshotsSaved(ACCOUNT)).toBe(true);
+    expect(await store.cardSnapshots(ACCOUNT)).toEqual([
+      expect.objectContaining({ id: 'b-old', stake: 10, status: 'won', payout: 20 }),
+    ]);
+  });
+});
+
 describe('D1 feed traffic counters', () => {
   it('adds deltas from separate requests into one shared daily row', async () => {
     expect(await store.feedTraffic(DAY)).toBeNull();
