@@ -926,6 +926,39 @@ describe('cash-out priced by the server', () => {
     expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
   });
 
+  it('validates a single ticket with exactly 24 feed groups', async () => {
+    const fresh = memoryStore();
+    const day = 24 * 60 * 60 * 1000;
+    const base = board().events[0];
+    const manyLegs = Array.from({ length: 24 }, (_, index) =>
+      leg({
+        matchId: `8${String(index + 1).padStart(2, '0')}`,
+        kickoff: new Date(NOW + (index + 1) * day).toISOString(),
+      }),
+    );
+    const many = bet({
+      id: 'b-limit',
+      odds: 2 ** 24,
+      potential: 10 * 2 ** 24,
+      legs: manyLegs,
+    });
+    const feedImpl = feed({
+      events: manyLegs.map((legItem) => ({ ...base, id: legItem.matchId })),
+    });
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+
+    const response = await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([many]), baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).unregistered).toEqual([]);
+    expect(feedImpl).toHaveBeenCalledTimes(24);
+    expect(await fresh.betTerms(account.accountId, 'b-limit')).not.toBeNull();
+    expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
+  });
+
   it('refuses a single ticket above the maximum feed groups without asking the feed', async () => {
     const fresh = memoryStore();
     const day = 24 * 60 * 60 * 1000;
