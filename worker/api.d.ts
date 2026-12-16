@@ -329,6 +329,10 @@ export interface SyncStore {
   bankOf?(accountId: string): Promise<number>;
   /** The stake and odds stored at the ticket's first sync, or null. */
   betTerms?(accountId: string, betId: string): Promise<BetTerms | null>;
+  /** Keeps the tickets a phone marked cashed without a server record. */
+  rememberLocalCashouts?(accountId: string, betIds: string[], now: number): Promise<void>;
+  /** True when the server saw this ticket cashed without a server record. */
+  localCashout?(accountId: string, betId: string): Promise<boolean>;
   /** True only for the caller that claims the ticket: no open leg and not claimed before. */
   claimTicket(accountId: string, betId: string, now: number): Promise<boolean>;
   /** Records what a claimed ticket actually paid, so the card can show it. */

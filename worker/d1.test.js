@@ -759,6 +759,8 @@ describe('D1 deleteAccount', () => {
 
     await store.syncLegs(ACCOUNT, [indexed('b-1', '401'), indexed('b-2', '402')], NOW);
     await store.syncLegs('acc-2', [indexed('b-1', '401')], NOW);
+    await store.rememberLocalCashouts(ACCOUNT, ['b-1'], NOW);
+    await store.rememberLocalCashouts('acc-2', ['b-1'], NOW);
     expect(await decide('401')).toBe(true);
     expect(await decide('402', 'b-2')).toBe(true);
     expect(await store.claimTicket(ACCOUNT, 'b-1', NOW)).toBe(true);
@@ -770,6 +772,7 @@ describe('D1 deleteAccount', () => {
     expect(count('SELECT COUNT(*) AS n FROM tokens WHERE account_id = ?', ACCOUNT)).toBe(0);
     expect(count('SELECT COUNT(*) AS n FROM bet_legs WHERE account_id = ?', ACCOUNT)).toBe(0);
     expect(count('SELECT COUNT(*) AS n FROM scored_bets WHERE account_id = ?', ACCOUNT)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM local_cashouts WHERE account_id = ?', ACCOUNT)).toBe(0);
 
     // The other player keeps every row, including the very same match.
     expect(count('SELECT COUNT(*) AS n FROM accounts WHERE id = ?', 'acc-2')).toBe(1);
@@ -1083,6 +1086,19 @@ describe('D1 refused tickets', () => {
     await store.refuseBetTerms(ACCOUNT, ['b-1', 'b-2'], NOW);
     await store.refuseBetTerms(ACCOUNT, ['b-1'], NOW + 1000);
     expect((await store.refusedBetIds(ACCOUNT)).sort()).toEqual(['b-1', 'b-2']);
+  });
+});
+
+describe('D1 local cash-outs', () => {
+  it('keeps a phone cash-out once and ignores a ticket with a server cash-out', async () => {
+    await store.rememberLocalCashouts(ACCOUNT, ['b-1', 'b-2'], NOW);
+    await store.rememberLocalCashouts(ACCOUNT, ['b-1'], NOW + 1000);
+    expect(await store.localCashout(ACCOUNT, 'b-1')).toBe(true);
+    expect(await store.localCashout(ACCOUNT, 'b-3')).toBe(false);
+
+    await store.recordCashout(ACCOUNT, 'b-3', { value: 12, stake: 10, xp: 0 }, NOW);
+    await store.rememberLocalCashouts(ACCOUNT, ['b-3'], NOW);
+    expect(await store.localCashout(ACCOUNT, 'b-3')).toBe(false);
   });
 });
 

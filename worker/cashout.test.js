@@ -532,14 +532,17 @@ describe('cash-out priced by the server', () => {
   });
 
   it('pays nothing for a cash-out an older phone made without the server', async () => {
-    const old = await openAccount(
-      store,
-      bank([bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 })]),
-    );
+    const cashed = bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 });
+    const old = await openAccount(store, bank([cashed]));
+    expect(await store.localCashout(old.accountId, 'b-1')).toBe(true);
+
+    // The phone changes its backup back to a pending ticket. The server record
+    // stays, so the close still counts nothing.
     await send(store, 'PUT', '/sync', {
-      body: { payload: bank([bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 })]), baseRevision: 1 },
+      body: { payload: bank([bet({ status: 'pending', payout: 0, settledAt: null })]), baseRevision: 1 },
       token: old.token,
     });
+    expect(await store.localCashout(old.accountId, 'b-1')).toBe(true);
     const result = await sweep(store, {
       now: NOW + 3 * 60 * 60 * 1000,
       fetch: feed({

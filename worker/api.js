@@ -543,6 +543,7 @@ async function register(request, store, origin, options) {
     createdAt: now,
   });
   if (!created) return respond(409, { error: 'Esse nickname já está a ser usado' }, origin);
+  await rememberLocalCashouts(store, player.id, payload, now);
   const unregistered = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now);
 
   return respond(
@@ -923,6 +924,7 @@ async function push(request, store, origin, options) {
       origin,
     );
   }
+  await rememberLocalCashouts(store, account.id, payload, now);
   const unregistered = await rememberBetTerms(store, account.id, payload, now, options.fetch, account.createdAt);
   // Refereeing must never fail the sync itself: if the index cannot be written
   // the client keeps settling on its own and the next push tries again.
@@ -2376,6 +2378,7 @@ export function memoryStore() {
     const scored = new Map();
     const quotes = new Map();
     const cashouts = new Map();
+    const localCashouts = new Map();
     const betTerms = new Map();
     const refusals = new Map();
     const pushSubs = new Map();
@@ -2400,6 +2403,7 @@ export function memoryStore() {
     for (const key of scored.keys()) if (key.startsWith(`${id}|`)) scored.delete(key);
     for (const key of quotes.keys()) if (key.startsWith(`${id}|`)) quotes.delete(key);
     for (const key of cashouts.keys()) if (key.startsWith(`${id}|`)) cashouts.delete(key);
+    for (const key of localCashouts.keys()) if (key.startsWith(`${id}|`)) localCashouts.delete(key);
     for (const key of betTerms.keys()) if (key.startsWith(`${id}|`)) betTerms.delete(key);
     for (const key of refusals.keys()) if (key.startsWith(`${id}|`)) refusals.delete(key);
     for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
@@ -3040,6 +3044,16 @@ export function memoryStore() {
       const row = cashouts.get(betKey(accountId, betId));
       return row ? { ...row } : null;
     },
+    async rememberLocalCashouts(accountId, betIds, now) {
+      for (const betId of betIds.slice(0, MAX_BETS)) {
+        const key = betKey(accountId, betId);
+        if (cashouts.has(key) || localCashouts.has(key)) continue;
+        localCashouts.set(key, { betId, at: now });
+      }
+    },
+    async localCashout(accountId, betId) {
+      return localCashouts.has(betKey(accountId, betId));
+    },
     async rememberBetTerms(accountId, terms, now) {
       for (const term of terms) {
         const key = betKey(accountId, term.betId);
@@ -3222,6 +3236,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS scored_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, xp REAL NOT NULL DEFAULT 0, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS cashout_quotes (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, offer_id TEXT NOT NULL, value INTEGER NOT NULL, stake REAL NOT NULL DEFAULT 0, state_key TEXT NOT NULL, at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS cashouts (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, value INTEGER NOT NULL, stake REAL NOT NULL DEFAULT 0, xp REAL NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS local_cashouts (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS bet_terms (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, stake REAL NOT NULL, odds REAL NOT NULL, placed_at INTEGER NOT NULL DEFAULT 0, legs TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS refused_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
@@ -3793,6 +3808,7 @@ export function d1Store(db) {
         db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM cashout_quotes WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM cashouts WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM local_cashouts WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM bet_terms WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM refused_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
@@ -3817,6 +3833,7 @@ export function d1Store(db) {
         db.prepare('DELETE FROM scored_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM cashout_quotes WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM cashouts WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM local_cashouts WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM bet_terms WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM refused_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
@@ -4229,6 +4246,29 @@ export function d1Store(db) {
         ? { betId: row.betId, value: Number(row.value) || 0, stake: Number(row.stake) || 0, xp: Number(row.xp) || 0, at: Number(row.at) || 0 }
         : null;
     },
+    async rememberLocalCashouts(accountId, betIds, now) {
+      await ensure();
+      if (!Array.isArray(betIds) || betIds.length === 0) return;
+      await db.batch(
+        betIds.slice(0, MAX_BETS).map((betId) =>
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO local_cashouts (account_id, bet_id, at)
+               SELECT ?, ?, ?
+               WHERE NOT EXISTS (SELECT 1 FROM cashouts WHERE account_id = ? AND bet_id = ?)`,
+            )
+            .bind(accountId, betId, now, accountId, betId),
+        ),
+      );
+    },
+    async localCashout(accountId, betId) {
+      await ensure();
+      const row = await db
+        .prepare('SELECT 1 AS ok FROM local_cashouts WHERE account_id = ? AND bet_id = ?')
+        .bind(accountId, betId)
+        .first();
+      return Boolean(row);
+    },
     async rememberBetTerms(accountId, terms, now) {
       await ensure();
       if (!Array.isArray(terms) || terms.length === 0) return;
@@ -4610,15 +4650,25 @@ export async function fetchFinalScores(fetchImpl, league, day) {
   return { scores, voids, starts, live };
 }
 
-/** One ticket of the account's backup, or null when it is no longer there. */
-function ticketOf(payload, betId) {
-  if (typeof payload !== 'string' || payload.length === 0) return null;
+/** Tickets the phone marked cashed without asking the server for a price. */
+function localCashoutsOf(payload) {
+  const out = [];
+  for (const bet of betsOf(payload)) {
+    if (!bet || typeof bet.id !== 'string' || bet.id.length === 0) continue;
+    if (bet.status === 'cashed') out.push(bet.id);
+  }
+  return out;
+}
+
+/** Keeps those tickets on the server, so closeTicket never reads the backup. */
+async function rememberLocalCashouts(store, accountId, payload, now) {
+  if (typeof store.rememberLocalCashouts !== 'function') return;
+  const betIds = localCashoutsOf(payload);
+  if (betIds.length === 0) return;
   try {
-    const bets = JSON.parse(payload)?.wallet?.bets;
-    const bet = Array.isArray(bets) ? bets.find((row) => row?.id === betId) : null;
-    return bet && typeof bet === 'object' ? bet : null;
+    await store.rememberLocalCashouts(accountId, betIds, now);
   } catch {
-    return null;
+    /* the next sync tries again; closeTicket never reads the backup */
   }
 }
 
@@ -5240,8 +5290,10 @@ async function closeTicket(store, { accountId, betId }, now) {
   if (!(await store.claimTicket(accountId, betId, now))) return null;
   // A ticket the phone closed early without asking the server for a price (an
   // older build) counts nothing: the final result is not what the player took.
-  const phoneBet = ticketOf((await store.accountById(accountId))?.payload, betId);
-  const oldLocalCashout = phoneBet?.status === 'cashed' && !(await store.cashoutRecord(accountId, betId));
+  // The server recorded that state at sync; the editable backup is not read here.
+  const localCashout = typeof store.localCashout === 'function' ? await store.localCashout(accountId, betId) : false;
+  const serverCashout = localCashout ? await store.cashoutRecord(accountId, betId) : null;
+  const oldLocalCashout = localCashout && !serverCashout;
   // Stake and odds of every close message come from the first sync, never from
   // the editable backup. The leg statuses come from the server's own leg index.
   const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
