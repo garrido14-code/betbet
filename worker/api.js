@@ -168,6 +168,16 @@ const RATE = {
   chat: { limit: 30, windowMs: 60 * 1000 },
 };
 
+/**
+ * Budgets for the routes that ask the external feed for a signed-in player.
+ * Both the account and the client address must stay under their own limit, so
+ * one busy phone or one address full of accounts cannot spend the quota of all.
+ */
+const FEED_RATE = {
+  cashout: { account: 20, ip: 40, windowMs: 10 * 60 * 1000 },
+  terms: { account: 20, ip: 40, windowMs: 10 * 60 * 1000 },
+};
+
 /** The room's one control: how long a message may be, and how many poll a page. */
 const CHAT_MAX = 200;
 const CHAT_PAGE = 60;
@@ -273,6 +283,26 @@ async function throttled(request, store, origin, name) {
   if (state.count <= rule.limit) return null;
   const retryAfter = Math.max(1, Math.ceil((state.expiresAt - now) / 1000));
   return respond(429, { error: 'Demasiadas tentativas. Tenta mais tarde.' }, origin, { 'retry-after': String(retryAfter) });
+}
+
+/** Spends one feed budget token for both the account and the client address. */
+async function spendFeedBudget(request, store, name, accountId) {
+  const rule = FEED_RATE[name];
+  const now = Date.now();
+  const accountHash = (await sha256(accountId)).slice(0, 16);
+  const ipState = await store.bumpAttempt(await bucketOf(request, `feed-${name}`), rule.windowMs, now);
+  const accountState = await store.bumpAttempt(`feed-${name}:account:${accountHash}`, rule.windowMs, now);
+  const blocked = [];
+  if (ipState.count > rule.ip) blocked.push(ipState.expiresAt);
+  if (accountState.count > rule.account) blocked.push(accountState.expiresAt);
+  if (blocked.length === 0) return null;
+  return { retryAfter: Math.max(1, Math.ceil((Math.max(...blocked) - now) / 1000)) };
+}
+
+function feedLimited(limit, origin) {
+  return respond(429, { error: 'Demasiadas tentativas. Tenta mais tarde.' }, origin, {
+    'retry-after': String(limit.retryAfter),
+  });
 }
 
 function oversize(value) {
@@ -544,7 +574,8 @@ async function register(request, store, origin, options) {
   });
   if (!created) return respond(409, { error: 'Esse nickname já está a ser usado' }, origin);
   await rememberLocalCashouts(store, player.id, payload, now);
-  const unregistered = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now);
+  const allowFetch = async () => !(await spendFeedBudget(request, store, 'terms', player.id));
+  const unregistered = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now, allowFetch);
 
   return respond(
     201,
@@ -925,7 +956,16 @@ async function push(request, store, origin, options) {
     );
   }
   await rememberLocalCashouts(store, account.id, payload, now);
-  const unregistered = await rememberBetTerms(store, account.id, payload, now, options.fetch, account.createdAt);
+  const allowFetch = async () => !(await spendFeedBudget(request, store, 'terms', account.id));
+  const unregistered = await rememberBetTerms(
+    store,
+    account.id,
+    payload,
+    now,
+    options.fetch,
+    account.createdAt,
+    allowFetch,
+  );
   // Refereeing must never fail the sync itself: if the index cannot be written
   // the client keeps settling on its own and the next push tries again.
   if (changed) {
@@ -4813,15 +4853,25 @@ function termsMatchFeed(term, matches, now) {
  * knows and whose odds match the feed, and the ones it refuses. The feed is read
  * only when a fetch implementation is given; production always gives one.
  *
- * `retry` says the feed did not answer: nothing is decided then, so the ticket
- * is not stored as refused and the next sync asks again.
+ * `retry` says the feed did not answer or the feed budget is spent: nothing is
+ * decided then, so the ticket is not stored as refused and the next sync asks
+ * again.
  */
-async function validateBetTerms(terms, bank, allowance, now, fetchImpl) {
+async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFetch) {
   const limit = Math.max(0, Number(bank) || 0) + (Number(allowance) || 0);
   const affordable = terms.filter((term) => term.stake <= limit);
   const refused = terms.filter((term) => term.stake > limit).map((term) => term.betId);
   if (affordable.length === 0) return { valid: [], refused, retry: false };
   if (typeof fetchImpl !== 'function') return { valid: affordable, refused, retry: false };
+  if (typeof allowFetch === 'function') {
+    let allowed = false;
+    try {
+      allowed = await allowFetch();
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) return { valid: [], refused: [], retry: true };
+  }
 
   let matches;
   try {
@@ -4849,7 +4899,7 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl) {
  * A refused ticket is kept as refused: the next sync does not ask the feed about
  * it again, and the player is warned once.
  */
-async function rememberBetTerms(store, accountId, payload, now, fetchImpl, createdAt) {
+async function rememberBetTerms(store, accountId, payload, now, fetchImpl, createdAt, allowFetch) {
   const terms = betTermsFromPayload(payload);
   if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') return [];
 
@@ -4886,6 +4936,7 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
     bonusAllowance(createdAt, now),
     now,
     fetchImpl,
+    allowFetch,
   );
   if (valid.length > 0) {
     try {
@@ -5057,9 +5108,31 @@ const leagueMeta = (slug) =>
   CUP_LEAGUES.find((l) => l.slug === slug) ??
   { slug, name: slug, abbr: '' };
 
+/** Short shared cache for the feed reads made by cash-out and term checks. */
+const FEED_CACHE_MS = 15 * 1000;
+const feedCaches = new WeakMap();
+
+function feedCacheFor(fetchImpl) {
+  let cache = feedCaches.get(fetchImpl);
+  if (!cache) {
+    cache = new Map();
+    feedCaches.set(fetchImpl, cache);
+  }
+  return cache;
+}
+
+function cachedEvents(cache, key, now) {
+  for (const [entryKey, entry] of cache) {
+    if (now < entry.at || now - entry.at >= FEED_CACHE_MS) cache.delete(entryKey);
+  }
+  const entry = cache.get(key);
+  return entry && now >= entry.at && now - entry.at < FEED_CACHE_MS ? entry.value : undefined;
+}
+
 /** Fresh match state for the given legs, read from each provider on this request. */
 async function freshLegMatches(legs, now, fetchImpl) {
   const guarded = guardedFetch(fetchImpl);
+  const cache = feedCacheFor(fetchImpl);
   const groups = new Map();
   for (const leg of legs) {
     const slug = cashoutSlug(leg);
@@ -5078,12 +5151,27 @@ async function freshLegMatches(legs, now, fetchImpl) {
     let events = [];
     try {
       if (group.provider === 'espn') {
-        const res = await guarded(`${ESPN_BASE}/${group.slug}/scoreboard?dates=${group.day}`);
-        events = trimScoreboard(await res.json());
+        const cacheKey = `espn|${group.slug}|${group.day}`;
+        events = cachedEvents(cache, cacheKey, now);
+        if (events === undefined) {
+          const res = await guarded(`${ESPN_BASE}/${group.slug}/scoreboard?dates=${group.day}`);
+          events = trimScoreboard(await res.json());
+          cache.set(cacheKey, { at: now, value: events });
+        }
       } else if (group.provider === 'pt') {
-        events = await fetchPortugalEvents(guarded, leagueMeta(group.slug), group.day, now);
+        const cacheKey = `pt|${group.slug}|${group.day}`;
+        events = cachedEvents(cache, cacheKey, now);
+        if (events === undefined) {
+          events = await fetchPortugalEvents(guarded, leagueMeta(group.slug), group.day, now);
+          cache.set(cacheKey, { at: now, value: events });
+        }
       } else {
-        const all = await fetchCupEvents(guarded, group.day, now);
+        const cacheKey = `cup|${group.day}`;
+        let all = cachedEvents(cache, cacheKey, now);
+        if (all === undefined) {
+          all = await fetchCupEvents(guarded, group.day, now);
+          cache.set(cacheKey, { at: now, value: all });
+        }
         events = all?.[group.slug] ?? [];
       }
     } catch {
@@ -5219,6 +5307,8 @@ function cashoutRefusal(error, origin) {
 async function cashoutQuote(request, store, origin, options) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  const limited = await spendFeedBudget(request, store, 'cashout', account.id);
+  if (limited) return feedLimited(limited, origin);
   const body = await readJson(request);
   const betId = typeof body.value?.betId === 'string' ? body.value.betId.trim() : '';
   if (!betId) return respond(400, { error: 'Falta o bilhete' }, origin);
@@ -5242,6 +5332,8 @@ async function cashoutQuote(request, store, origin, options) {
 async function cashoutConfirm(request, store, origin, options) {
   const account = await auth(request, store);
   if (!account) return respond(401, { error: 'Sessão inválida' }, origin);
+  const limited = await spendFeedBudget(request, store, 'cashout', account.id);
+  if (limited) return feedLimited(limited, origin);
   const body = await readJson(request);
   const betId = typeof body.value?.betId === 'string' ? body.value.betId.trim() : '';
   const offerId = typeof body.value?.offerId === 'string' ? body.value.offerId.trim() : '';

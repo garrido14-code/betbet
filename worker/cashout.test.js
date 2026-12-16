@@ -46,8 +46,8 @@ const bank = (bets = [bet()]) =>
     progress: {},
   });
 
-function send(store, method, path, { body, token, options } = {}) {
-  const headers = { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.9' };
+function send(store, method, path, { body, token, options, ip = '198.51.100.9' } = {}) {
+  const headers = { 'content-type': 'application/json', 'cf-connecting-ip': ip };
   if (token) headers.authorization = `Bearer ${token}`;
   return handleApi(
     new Request(`https://betbet.test/api${path}`, {
@@ -696,5 +696,106 @@ describe('cash-out priced by the server', () => {
     ]);
     expect((await fresh.claimScores(account.accountId)).get('b-1')).toBe(-1);
     expect(await fresh.accountById(account.accountId)).toMatchObject({ xp: -1, wins: 0, settled: 1 });
+  });
+
+  it('limits cash-out quotes per account even when the client address changes', async () => {
+    const feedImpl = feed(board());
+    let allowed = 0;
+    let blocked = null;
+    for (let i = 0; i < 60; i += 1) {
+      const response = await send(store, 'POST', '/cashout/quote', {
+        body: { betId: 'b-1' },
+        token: account.token,
+        ip: `198.51.100.${10 + i}`,
+        options: { fetch: feedImpl },
+      });
+      if (response.status === 429) {
+        blocked = response;
+        break;
+      }
+      expect(response.status).toBe(200);
+      allowed += 1;
+    }
+    expect(allowed).toBeGreaterThan(0);
+    expect(blocked).not.toBeNull();
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('limits cash-out quotes per address even when the account changes', async () => {
+    const fresh = memoryStore();
+    const feedImpl = feed(board());
+    const accounts = [];
+    for (let i = 0; i < 3; i += 1) accounts.push(await openAccount(fresh));
+    let allowed = 0;
+    let blocked = 0;
+    outer: for (const account of accounts) {
+      for (let i = 0; i < 15; i += 1) {
+        const response = await send(fresh, 'POST', '/cashout/quote', {
+          body: { betId: 'b-1' },
+          token: account.token,
+          ip: '203.0.113.77',
+          options: { fetch: feedImpl },
+        });
+        if (response.status === 429) {
+          blocked += 1;
+          expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+          break outer;
+        }
+        expect(response.status).toBe(200);
+        allowed += 1;
+      }
+    }
+    expect(blocked).toBe(1);
+    expect(allowed).toBeGreaterThan(0);
+    expect(allowed).toBeLessThan(45);
+  });
+
+  it('reuses a recent scoreboard for cash-out quotes and refreshes it after the cache', async () => {
+    const feedImpl = feed(board());
+    const ask = () =>
+      send(store, 'POST', '/cashout/quote', {
+        body: { betId: 'b-1' },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+    expect((await ask()).status).toBe(200);
+    expect((await ask()).status).toBe(200);
+    expect(feedImpl).toHaveBeenCalledTimes(1);
+    try {
+      vi.setSystemTime(NOW + 16 * 1000);
+      expect((await ask()).status).toBe(200);
+      expect(feedImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.setSystemTime(NOW);
+    }
+  });
+
+  it('limits new-bet validation per account and reuses the feed cache on sync', async () => {
+    const fresh = memoryStore();
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
+    const feedImpl = feed(board());
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+    expect(feedImpl).not.toHaveBeenCalled();
+
+    let blockedAt = 0;
+    for (let i = 1; i <= 40; i += 1) {
+      const response = await send(fresh, 'PUT', '/sync', {
+        body: {
+          payload: bank([bet({ id: `b-${i}`, legs: [leg({ kickoff: later })] })]),
+          baseRevision: i,
+        },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+      expect(response.status).toBe(200);
+      if (!(await fresh.betTerms(account.accountId, `b-${i}`))) {
+        blockedAt = i;
+        break;
+      }
+    }
+    expect(blockedAt).toBeGreaterThan(1);
+    expect(blockedAt).toBeLessThanOrEqual(40);
+    expect(feedImpl).toHaveBeenCalledTimes(1);
+    expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
   });
 });
