@@ -247,16 +247,32 @@ describe('cash-out priced by the server', () => {
 
   it('does not store terms when the first sync inflates the odds', async () => {
     const fresh = memoryStore();
+    // A kick-off still ahead, so no late settlement asks the feed on the sync.
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
     const inflated = bet({
       odds: 50,
       stake: 10,
       potential: 500,
-      legs: [leg({ odds: 50 })],
+      legs: [leg({ odds: 50, kickoff: later })],
     });
-    const account = await openAccount(fresh, bank([inflated]), { fetch: feed(board()) });
+    const feedImpl = feed(board());
+    const account = await openAccount(fresh, bank([inflated]), { fetch: feedImpl });
 
     // The feed prices the home win at 2,00; 50 is not a price it ever showed.
     expect(await fresh.betTerms(account.accountId, 'b-1')).toBeNull();
+    expect(account.unregistered).toEqual(['b-1']);
+    const asked = feedImpl.mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+
+    // The refused ticket is kept: the next sync does not ask the feed again and
+    // does not warn the player a second time.
+    const pushed = await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([inflated]), baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect((await pushed.json()).unregistered).toEqual([]);
+    expect(feedImpl.mock.calls.length).toBe(asked);
 
     const quoteRes = await handleApi(
       new Request('https://betbet.test/api/cashout/quote', {
@@ -287,7 +303,8 @@ describe('cash-out priced by the server', () => {
     // The phone says it has 500 points and a peak of 500. The server knows the
     // account started with 100 and has one day of bonuses, so 500 is not
     // affordable.
-    const inflated = bet({ stake: 500, potential: 1000 });
+    const later = new Date(NOW + 30 * 60 * 1000).toISOString();
+    const inflated = bet({ stake: 500, potential: 1000, legs: [leg({ kickoff: later })] });
     const payload = JSON.stringify({
       app: 'betbet',
       version: 1,
@@ -295,17 +312,23 @@ describe('cash-out priced by the server', () => {
       wallet: { balance: 500, bets: [inflated], createdAt: 1, peak: 500 },
       progress: {},
     });
-    const account = await openAccount(fresh, payload, { fetch: feed(board()) });
+    const feedImpl = feed(board());
+    const account = await openAccount(fresh, payload, { fetch: feedImpl });
 
     expect(await fresh.betTerms(account.accountId, 'b-1')).toBeNull();
     // The reply names the ticket, so the phone can warn the player.
     expect(account.unregistered).toEqual(['b-1']);
+    // The stake alone refuses it, so the feed is never asked.
+    expect(feedImpl).not.toHaveBeenCalled();
 
+    // The next sync knows the ticket is refused: no feed call, no new warning.
     const pushed = await send(fresh, 'PUT', '/sync', {
       body: { payload, baseRevision: 1 },
       token: account.token,
+      options: { fetch: feedImpl },
     });
-    expect((await pushed.json()).unregistered).toEqual(['b-1']);
+    expect((await pushed.json()).unregistered).toEqual([]);
+    expect(feedImpl).not.toHaveBeenCalled();
 
     const quoteRes = await handleApi(
       new Request('https://betbet.test/api/cashout/quote', {
@@ -354,6 +377,25 @@ describe('cash-out priced by the server', () => {
     });
     expect(result.closed.some((ticket) => ticket.betId === 'b-1' && ticket.status === 'won')).toBe(true);
     expect(await fresh.bankOf(account.accountId)).toBe(110);
+  });
+
+  it('asks the feed again after a failure instead of refusing the ticket', async () => {
+    const fresh = memoryStore();
+    const down = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const account = await openAccount(fresh, bank(), { fetch: down });
+    // Nothing is decided while the feed is down: no terms and no refusal.
+    expect(account.unregistered).toEqual([]);
+    expect(await fresh.betTerms(account.accountId, 'b-1')).toBeNull();
+
+    const pushed = await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank(), baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feed(board()) },
+    });
+    expect((await pushed.json()).unregistered).toEqual([]);
+    expect(await fresh.betTerms(account.accountId, 'b-1')).toMatchObject({ stake: 10, odds: 2 });
   });
 
   it('stores terms when the first sync matches the feed', async () => {

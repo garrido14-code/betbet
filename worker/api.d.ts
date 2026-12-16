@@ -318,6 +318,10 @@ export interface SyncStore {
   rememberBetTerms?(accountId: string, terms: BetTermsInput[], now: number): Promise<void>;
   /** The tickets whose terms are already stored, so a sync validates only new ones. */
   betTermIds?(accountId: string): Promise<string[]>;
+  /** Keeps the tickets the server refused, so no sync asks the feed about them again. */
+  refuseBetTerms?(accountId: string, betIds: string[], now: number): Promise<void>;
+  /** The tickets already refused, so a sync validates only new ones. */
+  refusedBetIds?(accountId: string): Promise<string[]>;
   /**
    * The bank the server can vouch for: the start, minus the stakes it accepted,
    * plus the payouts, cash-outs and refunds it paid. Never the phone's numbers.

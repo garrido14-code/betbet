@@ -2372,6 +2372,7 @@ export function memoryStore() {
     const quotes = new Map();
     const cashouts = new Map();
     const betTerms = new Map();
+    const refusals = new Map();
     const pushSubs = new Map();
     const pushQueue = new Map();
     let pushSeq = 0;
@@ -2395,6 +2396,7 @@ export function memoryStore() {
     for (const key of quotes.keys()) if (key.startsWith(`${id}|`)) quotes.delete(key);
     for (const key of cashouts.keys()) if (key.startsWith(`${id}|`)) cashouts.delete(key);
     for (const key of betTerms.keys()) if (key.startsWith(`${id}|`)) betTerms.delete(key);
+    for (const key of refusals.keys()) if (key.startsWith(`${id}|`)) refusals.delete(key);
     for (const [endpoint, row] of pushSubs) if (row.accountId === id) pushSubs.delete(endpoint);
     for (const [seq, row] of pushQueue) if (row.accountId === id) pushQueue.delete(seq);
     for (const [key, message] of chat) if (message.accountId === id) chat.delete(key);
@@ -3050,6 +3052,19 @@ export function memoryStore() {
         .filter((key) => key.startsWith(prefix))
         .map((key) => key.slice(prefix.length));
     },
+    async refuseBetTerms(accountId, betIds, now) {
+      for (const betId of betIds) {
+        const key = betKey(accountId, betId);
+        if (refusals.has(key)) continue;
+        refusals.set(key, { betId, at: now });
+      }
+    },
+    async refusedBetIds(accountId) {
+      const prefix = `${accountId}|`;
+      return [...refusals.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length));
+    },
     async bankOf(accountId) {
       const prefix = `${accountId}|`;
       const terms = [];
@@ -3203,6 +3218,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS cashout_quotes (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, offer_id TEXT NOT NULL, value INTEGER NOT NULL, stake REAL NOT NULL DEFAULT 0, state_key TEXT NOT NULL, at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS cashouts (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, value INTEGER NOT NULL, stake REAL NOT NULL DEFAULT 0, xp REAL NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS bet_terms (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, stake REAL NOT NULL, odds REAL NOT NULL, placed_at INTEGER NOT NULL DEFAULT 0, legs TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
+  'CREATE TABLE IF NOT EXISTS refused_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
@@ -3773,6 +3789,7 @@ export function d1Store(db) {
         db.prepare('DELETE FROM cashout_quotes WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM cashouts WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM bet_terms WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM refused_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_queue WHERE account_id = ?').bind(id),
@@ -3796,6 +3813,7 @@ export function d1Store(db) {
         db.prepare('DELETE FROM cashout_quotes WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM cashouts WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM bet_terms WHERE account_id = ?').bind(id),
+        db.prepare('DELETE FROM refused_bets WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM tokens WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_subs WHERE account_id = ?').bind(id),
         db.prepare('DELETE FROM push_queue WHERE account_id = ?').bind(id),
@@ -4230,6 +4248,25 @@ export function d1Store(db) {
       await ensure();
       const rows = await db
         .prepare('SELECT bet_id AS betId FROM bet_terms WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      return (rows?.results ?? []).map((row) => row.betId);
+    },
+    async refuseBetTerms(accountId, betIds, now) {
+      await ensure();
+      if (!Array.isArray(betIds) || betIds.length === 0) return;
+      await db.batch(
+        betIds.map((betId) =>
+          db
+            .prepare('INSERT OR IGNORE INTO refused_bets (account_id, bet_id, at) VALUES (?, ?, ?)')
+            .bind(accountId, betId, now),
+        ),
+      );
+    },
+    async refusedBetIds(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT bet_id AS betId FROM refused_bets WHERE account_id = ?')
         .bind(accountId)
         .all();
       return (rows?.results ?? []).map((row) => row.betId);
@@ -4701,17 +4738,35 @@ function bankFromLedger(terms, cashouts, legsOf) {
   return Math.round(bank * 100) / 100;
 }
 
+/** Whether one ticket's odds are the odds the feed showed before the match. */
+function termsMatchFeed(term, matches, now) {
+  const product = Math.round(term.legs.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
+  if (Math.abs(product - term.odds) > 0.02) return false;
+  return term.legs.every((leg) => {
+    const match = matches.get(leg.matchId);
+    if (!match) return false;
+    // The feed's pre-match price is the price the app showed when the ticket
+    // was placed, whatever state the match is in now.
+    const price = buildMarkets({ ...match, state: 'pre', minute: 0, postponed: false }, now)?.[leg.market];
+    if (price === null || price === undefined || price <= 1) return false;
+    return leg.odds <= price * TERMS_ODDS_TOLERANCE + 0.01;
+  });
+}
+
 /**
- * Keeps only the new tickets whose stake fits the bank the server knows and
- * whose odds match the feed. The feed is read only when a fetch implementation
- * is given; production always gives one. A ticket that fails is not stored, so
- * its cash-out and XP stay at zero instead of trusting the phone.
+ * Splits the new tickets into the ones whose stake fits the bank the server
+ * knows and whose odds match the feed, and the ones it refuses. The feed is read
+ * only when a fetch implementation is given; production always gives one.
+ *
+ * `retry` says the feed did not answer: nothing is decided then, so the ticket
+ * is not stored as refused and the next sync asks again.
  */
 async function validateBetTerms(terms, bank, allowance, now, fetchImpl) {
   const limit = Math.max(0, Number(bank) || 0) + (Number(allowance) || 0);
   const affordable = terms.filter((term) => term.stake <= limit);
-  if (affordable.length === 0) return [];
-  if (typeof fetchImpl !== 'function') return affordable;
+  const refused = terms.filter((term) => term.stake > limit).map((term) => term.betId);
+  if (affordable.length === 0) return { valid: [], refused, retry: false };
+  if (typeof fetchImpl !== 'function') return { valid: affordable, refused, retry: false };
 
   let matches;
   try {
@@ -4721,27 +4776,23 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl) {
       fetchImpl,
     );
   } catch {
-    return [];
+    return { valid: [], refused: [], retry: true };
   }
 
-  return affordable.filter((term) => {
-    const product = Math.round(term.legs.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
-    if (Math.abs(product - term.odds) > 0.02) return false;
-    return term.legs.every((leg) => {
-      const match = matches.get(leg.matchId);
-      if (!match) return false;
-      // The feed's pre-match price is the price the app showed when the ticket
-      // was placed, whatever state the match is in now.
-      const price = buildMarkets({ ...match, state: 'pre', minute: 0, postponed: false }, now)?.[leg.market];
-      if (price === null || price === undefined || price <= 1) return false;
-      return leg.odds <= price * TERMS_ODDS_TOLERANCE + 0.01;
-    });
-  });
+  const valid = [];
+  for (const term of affordable) {
+    if (termsMatchFeed(term, matches, now)) valid.push(term);
+    else refused.push(term.betId);
+  }
+  return { valid, refused, retry: false };
 }
 
 /**
  * Saves the terms of any ticket this account has not stored yet, and returns the
- * bet ids it refused, so the phone can warn the player.
+ * bet ids it refused now, so the phone can warn the player.
+ *
+ * A refused ticket is kept as refused: the next sync does not ask the feed about
+ * it again, and the player is warned once.
  */
 async function rememberBetTerms(store, accountId, payload, now, fetchImpl, createdAt) {
   const terms = betTermsFromPayload(payload);
@@ -4751,9 +4802,12 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
   if (typeof store.betTermIds === 'function') {
     try {
       const known = new Set(await store.betTermIds(accountId));
+      if (typeof store.refusedBetIds === 'function') {
+        for (const betId of await store.refusedBetIds(accountId)) known.add(betId);
+      }
       fresh = terms.filter((term) => !known.has(term.betId));
     } catch {
-      return;
+      return [];
     }
   }
   // Only a ticket that can still be closed needs terms: an open one, or one the
@@ -4771,9 +4825,13 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
   } catch {
     return fresh.map((term) => term.betId);
   }
-  const valid = await validateBetTerms(fresh, bank, bonusAllowance(createdAt, now), now, fetchImpl);
-  const kept = new Set(valid.map((term) => term.betId));
-  const refused = fresh.filter((term) => !kept.has(term.betId)).map((term) => term.betId);
+  const { valid, refused, retry } = await validateBetTerms(
+    fresh,
+    bank,
+    bonusAllowance(createdAt, now),
+    now,
+    fetchImpl,
+  );
   if (valid.length > 0) {
     try {
       await store.rememberBetTerms(accountId, valid, now);
@@ -4781,7 +4839,15 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
       /* the next sync tries again; a cash-out without terms is refused */
     }
   }
-  return refused;
+  if (refused.length > 0 && typeof store.refuseBetTerms === 'function') {
+    try {
+      await store.refuseBetTerms(accountId, refused, now);
+    } catch {
+      /* the next sync asks the feed again; the ticket stays unregistered */
+    }
+  }
+  // A feed that did not answer decides nothing: the ticket is not refused yet.
+  return retry ? [] : refused;
 }
 
 /**

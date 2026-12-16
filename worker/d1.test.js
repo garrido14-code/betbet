@@ -1078,6 +1078,14 @@ describe('/admin/repair-league over D1', () => {
   });
 });
 
+describe('D1 refused tickets', () => {
+  it('keeps a refused ticket once and reads it back', async () => {
+    await store.refuseBetTerms(ACCOUNT, ['b-1', 'b-2'], NOW);
+    await store.refuseBetTerms(ACCOUNT, ['b-1'], NOW + 1000);
+    expect((await store.refusedBetIds(ACCOUNT)).sort()).toEqual(['b-1', 'b-2']);
+  });
+});
+
 describe('D1 bank ledger', () => {
   it('reads the bank from the stored terms and the legs, not from the phone', async () => {
     await store.syncLegs(
