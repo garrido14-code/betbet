@@ -28,15 +28,19 @@ export interface SyncOutcome {
   message: string;
   /** Remote payload when the two sides disagree. */
   remote?: string;
+  /** The note is a warning the player must see, not a status line. */
+  warning?: boolean;
 }
 
 export interface SyncStatus {
   /** The two sides hold different banks and the user has to choose one. */
   conflict: boolean;
   note: string;
+  /** True when the note is a warning the player must see. */
+  warning: boolean;
 }
 
-let status: SyncStatus = { conflict: false, note: '' };
+let status: SyncStatus = { conflict: false, note: '', warning: false };
 const statusListeners = new Set<() => void>();
 
 function subscribeStatus(fn: () => void) {
@@ -93,8 +97,19 @@ export function flushPush() {
 }
 
 function publishSync(outcome: SyncOutcome) {
-  status = { conflict: outcome.step === 'conflict', note: outcome.message };
+  status = {
+    conflict: outcome.step === 'conflict',
+    note: outcome.message,
+    warning: Boolean(outcome.warning),
+  };
   statusListeners.forEach((fn) => fn());
+}
+
+/** What the player reads when the server would not register a ticket. */
+function unregisteredMessage(count: number): string {
+  return count === 1
+    ? 'Bilhete não registado · o servidor não confirmou a stake e as odds'
+    : `${count} bilhetes não registados · o servidor não confirmou a stake e as odds`;
 }
 
 function finish(outcome: SyncOutcome): SyncOutcome {
@@ -185,7 +200,11 @@ async function syncNowRun(): Promise<SyncOutcome> {
 
   if (step === 'push') {
     try {
-      await push(local, remote.revision);
+      const sent = await push(local, remote.revision);
+      const refused = sent.unregistered ?? [];
+      if (refused.length > 0) {
+        return { step, message: unregisteredMessage(refused.length), warning: true };
+      }
       return { step, message: 'Banca enviada para a conta' };
     } catch (error) {
       if (error instanceof ApiError && error.remote) {
@@ -213,7 +232,11 @@ async function syncNowRun(): Promise<SyncOutcome> {
 async function keepLocalRun(): Promise<SyncOutcome> {
   try {
     const remote = await pull();
-    await push(createBackup(), remote.revision);
+    const sent = await push(createBackup(), remote.revision);
+    const refused = sent.unregistered ?? [];
+    if (refused.length > 0) {
+      return { step: 'push', message: unregisteredMessage(refused.length), warning: true };
+    }
     return { step: 'push', message: 'Banca deste dispositivo guardada na conta' };
   } catch (error) {
     if (error instanceof ApiError && error.remote) {

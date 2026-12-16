@@ -515,6 +515,12 @@ export function monthKeyOf(ms: number): string;
 export function termsOdds(terms: BetTerms | null, legs: { matchId: string; status: string }[]): number | null;
 /** The stake stored at the ticket's first sync, or null when there is none. */
 export function stakeOfTerms(terms: BetTerms | null): number | null;
+
+/**
+ * How far above the server's bank a stake may go: it grows with the age of the
+ * account and stops at a fixed maximum.
+ */
+export function bonusAllowance(createdAt: number, now: number): number;
 /** What a won ticket paid from the stored terms, or null when there is none. */
 export function payoutOfTerms(
   terms: BetTerms | null,

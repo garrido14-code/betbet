@@ -79,6 +79,8 @@ export interface RemoteSnapshot {
   player?: Player;
   claims?: Record<string, number>;
   cashouts?: Record<string, number>;
+  /** Tickets the server would not register: their cash-out and XP stay at zero. */
+  unregistered?: string[];
 }
 
 export class ApiError extends Error {
@@ -445,6 +447,7 @@ export async function push(payload: string, baseRevision: number): Promise<Remot
     player?: Player;
     claims?: Record<string, number>;
     cashouts?: Record<string, number>;
+    unregistered?: string[];
   }>('/sync', {
     method: 'PUT',
     headers: { authorization: `Bearer ${token()}` },
@@ -463,7 +466,12 @@ export async function push(payload: string, baseRevision: number): Promise<Remot
       cashouts: body.cashouts ? claimsOf(body.cashouts) : current.cashouts,
     });
   }
-  return { revision: body.revision, updatedAt: body.updatedAt, payload };
+  return {
+    revision: body.revision,
+    updatedAt: body.updatedAt,
+    payload,
+    unregistered: Array.isArray(body.unregistered) ? body.unregistered : [],
+  };
 }
 
 /**

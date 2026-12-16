@@ -543,11 +543,18 @@ async function register(request, store, origin, options) {
     createdAt: now,
   });
   if (!created) return respond(409, { error: 'Esse nickname já está a ser usado' }, origin);
-  await rememberBetTerms(store, player.id, payload, now, options?.fetch);
+  const unregistered = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now);
 
   return respond(
     201,
-    { accountId: player.id, token, revision: player.revision, updatedAt: now, player: playerOf(player) },
+    {
+      accountId: player.id,
+      token,
+      revision: player.revision,
+      updatedAt: now,
+      player: playerOf(player),
+      unregistered,
+    },
     origin,
   );
 }
@@ -911,7 +918,7 @@ async function push(request, store, origin, options) {
       origin,
     );
   }
-  await rememberBetTerms(store, account.id, payload, now, options.fetch);
+  const unregistered = await rememberBetTerms(store, account.id, payload, now, options.fetch, account.createdAt);
   // Refereeing must never fail the sync itself: if the index cannot be written
   // the client keeps settling on its own and the next push tries again.
   if (changed) {
@@ -951,6 +958,9 @@ async function push(request, store, origin, options) {
       player: playerOf(latest ?? account),
       claims: Object.fromEntries(await store.claimScores(account.id)),
       cashouts: Object.fromEntries(await store.cashoutsOf(account.id)),
+      // The tickets the server would not register: the phone warns the player,
+      // because their cash-out and their XP stay at zero.
+      unregistered,
     },
     origin,
   );
@@ -4637,12 +4647,32 @@ const TERMS_ODDS_TOLERANCE = 1.5;
 /** The bank every account starts with, as in src/lib/wallet.ts. */
 const START_BALANCE = 100;
 
+/** One day, for the bonus allowance below. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Points the app can grant outside a ticket: the daily bonus, the missions and
- * the achievements. The server cannot see them, so the stake limit allows for
- * them; without this a player who only claimed bonuses could not bet.
+ * Points the app can grant outside a ticket in one day: the daily bonus, the
+ * missions and the achievements. The server cannot see them, so the stake limit
+ * allows for them.
  */
-const BANK_BONUS_ALLOWANCE = 500;
+const BONUS_PER_DAY = 100;
+
+/** The allowance of a brand-new account: one day of bonuses. */
+const BONUS_START = 100;
+
+/** The allowance stops growing here, so an old account cannot bet without limit. */
+const BONUS_MAX = 2000;
+
+/**
+ * How far above the server's bank a stake may go. It grows with the age of the
+ * account, because the bonuses the server cannot see pile up day after day, and
+ * it stops at BONUS_MAX. An account with no start date gets the smallest one.
+ */
+export function bonusAllowance(createdAt, now) {
+  const start = Number(createdAt) || 0;
+  const days = start > 0 ? Math.max(0, Math.floor((Number(now) - start) / DAY_MS)) : 0;
+  return Math.min(BONUS_MAX, BONUS_START + BONUS_PER_DAY * days);
+}
 
 /**
  * The bank the server can vouch for: the start, minus every stake it accepted,
@@ -4677,8 +4707,8 @@ function bankFromLedger(terms, cashouts, legsOf) {
  * is given; production always gives one. A ticket that fails is not stored, so
  * its cash-out and XP stay at zero instead of trusting the phone.
  */
-async function validateBetTerms(terms, bank, now, fetchImpl) {
-  const limit = Math.max(0, Number(bank) || 0) + BANK_BONUS_ALLOWANCE;
+async function validateBetTerms(terms, bank, allowance, now, fetchImpl) {
+  const limit = Math.max(0, Number(bank) || 0) + (Number(allowance) || 0);
   const affordable = terms.filter((term) => term.stake <= limit);
   if (affordable.length === 0) return [];
   if (typeof fetchImpl !== 'function') return affordable;
@@ -4709,10 +4739,13 @@ async function validateBetTerms(terms, bank, now, fetchImpl) {
   });
 }
 
-/** Saves the terms of any ticket this account has not stored yet. */
-async function rememberBetTerms(store, accountId, payload, now, fetchImpl) {
+/**
+ * Saves the terms of any ticket this account has not stored yet, and returns the
+ * bet ids it refused, so the phone can warn the player.
+ */
+async function rememberBetTerms(store, accountId, payload, now, fetchImpl, createdAt) {
   const terms = betTermsFromPayload(payload);
-  if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') return;
+  if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') return [];
 
   let fresh = terms;
   if (typeof store.betTermIds === 'function') {
@@ -4728,7 +4761,7 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl) {
   fresh = fresh.filter(
     (term) => term.status === 'pending' || (term.settledAt > 0 && term.settledAt >= now - SETTLED_INDEX_MS),
   );
-  if (fresh.length === 0) return;
+  if (fresh.length === 0) return [];
 
   // The limit comes from the server's own ledger. Without it no terms are
   // stored, so the cash-out and the XP of the ticket stay at zero.
@@ -4736,15 +4769,19 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl) {
   try {
     bank = typeof store.bankOf === 'function' ? await store.bankOf(accountId) : START_BALANCE;
   } catch {
-    return;
+    return fresh.map((term) => term.betId);
   }
-  const valid = await validateBetTerms(fresh, bank, now, fetchImpl);
-  if (valid.length === 0) return;
-  try {
-    await store.rememberBetTerms(accountId, valid, now);
-  } catch {
-    /* the next sync tries again; a cash-out without terms is refused */
+  const valid = await validateBetTerms(fresh, bank, bonusAllowance(createdAt, now), now, fetchImpl);
+  const kept = new Set(valid.map((term) => term.betId));
+  const refused = fresh.filter((term) => !kept.has(term.betId)).map((term) => term.betId);
+  if (valid.length > 0) {
+    try {
+      await store.rememberBetTerms(accountId, valid, now);
+    } catch {
+      /* the next sync tries again; a cash-out without terms is refused */
+    }
   }
+  return refused;
 }
 
 /**

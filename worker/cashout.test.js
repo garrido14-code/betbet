@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleApi, memoryStore, sweep } from './api.js';
+import { bonusAllowance, handleApi, memoryStore, sweep } from './api.js';
 
 // The profit rule is live: a cash-out pays (value - stake) / 10.
 const NOW = Date.parse('2026-12-23T10:00:00Z');
@@ -271,21 +271,41 @@ describe('cash-out priced by the server', () => {
     expect((await quoteRes.json()).code).toBe('closed');
   });
 
+  it('grows the stake allowance with the age of the account', () => {
+    const day = 24 * 60 * 60 * 1000;
+    // A new account gets one day of bonuses, not a fixed 500.
+    expect(bonusAllowance(NOW, NOW)).toBe(100);
+    expect(bonusAllowance(NOW - 10 * day, NOW)).toBe(1100);
+    // The allowance stops growing, so an old account cannot bet without limit.
+    expect(bonusAllowance(NOW - 365 * day, NOW)).toBe(2000);
+    // An account with no start date gets the smallest allowance.
+    expect(bonusAllowance(0, NOW)).toBe(100);
+  });
+
   it('does not store terms when the first sync inflates the stake', async () => {
     const fresh = memoryStore();
-    // The phone says it has 5000 points and a peak of 5000. The server knows the
-    // account started with 100 and has no ticket yet, so 5000 is not affordable.
-    const inflated = bet({ stake: 5000, potential: 10000 });
+    // The phone says it has 500 points and a peak of 500. The server knows the
+    // account started with 100 and has one day of bonuses, so 500 is not
+    // affordable.
+    const inflated = bet({ stake: 500, potential: 1000 });
     const payload = JSON.stringify({
       app: 'betbet',
       version: 1,
       at: new Date(NOW).toISOString(),
-      wallet: { balance: 5000, bets: [inflated], createdAt: 1, peak: 5000 },
+      wallet: { balance: 500, bets: [inflated], createdAt: 1, peak: 500 },
       progress: {},
     });
     const account = await openAccount(fresh, payload, { fetch: feed(board()) });
 
     expect(await fresh.betTerms(account.accountId, 'b-1')).toBeNull();
+    // The reply names the ticket, so the phone can warn the player.
+    expect(account.unregistered).toEqual(['b-1']);
+
+    const pushed = await send(fresh, 'PUT', '/sync', {
+      body: { payload, baseRevision: 1 },
+      token: account.token,
+    });
+    expect((await pushed.json()).unregistered).toEqual(['b-1']);
 
     const quoteRes = await handleApi(
       new Request('https://betbet.test/api/cashout/quote', {

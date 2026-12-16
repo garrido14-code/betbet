@@ -52,7 +52,7 @@ import { betsByMatch } from './lib/cardbet';
 import { loadInterest } from './lib/interest';
 import { applyServerSettlements, recheckVerdicts } from './lib/settle';
 import { retireUnlistedBets } from './lib/retire';
-import { flushPush, keepRemote, pushSoon, syncNow } from './lib/sync';
+import { flushPush, keepRemote, pushSoon, syncNow, useSyncStatus } from './lib/sync';
 import type { MarketKey, Match } from './lib/types';
 import { reconcilePush } from './lib/webpush';
 import {
@@ -224,6 +224,13 @@ export default function App() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
+
+  // A ticket the server would not register is a warning the player must see:
+  // its cash-out and its XP stay at zero.
+  const syncStatus = useSyncStatus();
+  useEffect(() => {
+    if (syncStatus.warning && syncStatus.note) notify(syncStatus.note, 'err');
+  }, [syncStatus.note, syncStatus.warning, notify]);
 
   /** Tells the player what a settlement did, a refund included. */
   const announce = useCallback(
