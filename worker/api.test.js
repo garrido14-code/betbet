@@ -55,6 +55,7 @@ describe('a player card', () => {
     type: 'single',
     legs: [
       {
+        matchId: '401',
         market: 'home',
         label: 'Casa',
         odds: 2,
@@ -83,9 +84,103 @@ describe('a player card', () => {
     expect((await send(store, 'GET', '/players/ninguem', { token: ana.token })).status).toBe(404);
   });
 
+  it('ignores a changed backup when showing stakes, odds and results', async () => {
+    const store = memoryStore();
+    const ana = await register(store, { nickname: 'ana', payload: bank(228, [openBet]) });
+    const account = await ana.json();
+    const tampered = {
+      ...openBet,
+      stake: 1000,
+      odds: 50,
+      status: 'won',
+      payout: 50000,
+      legs: [{ ...openBet.legs[0], odds: 50, status: 'won' }],
+    };
+    const pushed = await send(store, 'PUT', '/sync', {
+      token: account.token,
+      body: { payload: bank(0, [tampered]), baseRevision: account.revision },
+    });
+    expect(pushed.status).toBe(200);
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+
+    const body = await (await send(store, 'GET', '/players/ana', { token: bia.token })).json();
+
+    expect(body.open).toEqual([
+      expect.objectContaining({ id: 'b-open', stake: 10, odds: 2, status: 'pending', payout: 0 }),
+    ]);
+    expect(body.settled).toEqual([]);
+  });
+
+  it('keeps legacy tickets with no server terms on the public card', async () => {
+    const store = memoryStore();
+    const legacy = { ...settledBet('won', 20, 40), id: 'b-legacy' };
+    await register(store, { nickname: 'ana', payload: bank(228, [openBet, legacy]) });
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+
+    const body = await (await send(store, 'GET', '/players/ana', { token: bia.token })).json();
+
+    expect(body.open).toHaveLength(1);
+    expect(body.settled).toEqual([
+      expect.objectContaining({ id: 'b-legacy', status: 'won', stake: 20, payout: 40, finalScore: '1-0' }),
+    ]);
+  });
+
   it('shows the open and the closed tickets, and never the bank behind them', async () => {
     const store = memoryStore();
-    await register(store, { nickname: 'ana', payload: bank(228, [openBet, settledBet('won', 20, 40)]) });
+    await register(store, { nickname: 'ana', payload: bank(228, [openBet]) });
+    const ana = await store.playerByNickname('ana');
+    const kickoff = Date.parse('2026-11-25T20:00:00Z');
+    await store.rememberBetTerms(
+      ana.id,
+      [
+        {
+          betId: 'b-settled',
+          stake: 20,
+          odds: 2,
+          placedAt: 6,
+          status: 'pending',
+          legs: [
+            {
+              matchId: '402',
+              market: 'home',
+              label: 'Casa',
+              odds: 2,
+              homeName: 'Arsenal',
+              awayName: 'Chelsea',
+              league: 'ING',
+              kickoff: new Date(kickoff).toISOString(),
+            },
+          ],
+        },
+      ],
+      Date.now(),
+    );
+    await store.syncLegs(
+      ana.id,
+      [
+        {
+          betId: 'b-settled',
+          matchId: '402',
+          league: 'eng.1',
+          market: 'home',
+          kickoff,
+          day: '20261125',
+          placedAt: 6,
+          indexedAt: 6,
+        },
+      ],
+      Date.now(),
+    );
+    await store.settleLeg({
+      accountId: ana.id,
+      betId: 'b-settled',
+      matchId: '402',
+      status: 'won',
+      score: '1-0',
+      now: Date.now(),
+      realKickoff: kickoff,
+      reason: null,
+    });
     const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
 
     const body = await (await send(store, 'GET', '/players/ANA', { token: bia.token })).json();
@@ -95,7 +190,7 @@ describe('a player card', () => {
     expect(body.open[0]).toMatchObject({ id: 'b-open', status: 'pending', stake: 10, odds: 2 });
     expect(body.open[0].legs[0]).toMatchObject({ market: 'home', homeName: 'Arsenal' });
     expect(body.settled).toHaveLength(1);
-    expect(body.settled[0]).toMatchObject({ status: 'won', finalScore: '1-0' });
+    expect(body.settled[0]).toMatchObject({ id: 'b-settled', status: 'won', payout: 40, finalScore: '1-0' });
     // What belongs to the account stays there: no balance, no backup.
     expect(body.balance).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain('balance');

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bonusAllowance, handleApi, memoryStore, sweep } from './api.js';
 import { resetPortugalCache } from './portugal.js';
+import { feedDayKey } from './feed.js';
 
 // The profit rule is live: a cash-out pays (value - stake) / 10.
 const NOW = Date.parse('2026-12-23T10:00:00Z');
@@ -551,25 +552,19 @@ describe('cash-out priced by the server', () => {
     expect((await response.json()).code).toBe('closed');
   });
 
-  it('refuses a quote for a ticket the phone cashed out locally', async () => {
-    const pushed = await send(store, 'PUT', '/sync', {
-      body: {
-        payload: bank([bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 })]),
-        baseRevision: 2,
-      },
-      token: account.token,
-    });
-    expect(pushed.status).toBe(200);
-    expect(await store.localCashout(account.accountId, 'b-1')).toBe(true);
+  it('refuses a quote for a ticket that was already cashed when the server first saw it', async () => {
+    const cashed = bet({ status: 'cashed', payout: 14, settledAt: NOW - 60 * 1000 });
+    const local = await openAccount(store, bank([cashed]));
+    expect(await store.localCashout(local.accountId, 'b-1')).toBe(true);
 
     const response = await send(store, 'POST', '/cashout/quote', {
       body: { betId: 'b-1' },
-      token: account.token,
+      token: local.token,
       options: { fetch: feed(board()) },
     });
     expect(response.status).toBe(409);
     expect((await response.json()).code).toBe('closed');
-    expect((await store.claimScores(account.accountId)).has('b-1')).toBe(false);
+    expect((await store.claimScores(local.accountId)).has('b-1')).toBe(false);
   });
 
   it('pays nothing for a cash-out an older phone made without the server', async () => {
@@ -634,6 +629,8 @@ describe('cash-out priced by the server', () => {
     ]);
     expect((await fresh.claimScores(old.accountId)).get('b-1')).toBe(0);
     expect(await fresh.accountById(old.accountId)).toMatchObject({ xp: 0, wins: 0, settled: 0 });
+    // A local cash-out has no server payout, so its win cannot raise the bank.
+    expect(await fresh.bankOf(old.accountId)).toBe(90);
   });
 
   it('charges the loss XP for a locally cashed ticket', async () => {
@@ -663,7 +660,7 @@ describe('cash-out priced by the server', () => {
     expect(await fresh.accountById(old.accountId)).toMatchObject({ xp: -1, wins: 0, settled: 1 });
   });
 
-  it('charges the loss XP when a phone marks a pending ticket cashed before the close', async () => {
+  it('ignores a later phone cash-out and still charges the loss XP', async () => {
     const fresh = memoryStore();
     const later = new Date(NOW + 30 * 60 * 1000).toISOString();
     const open = bet({ legs: [leg({ kickoff: later })] });
@@ -686,7 +683,8 @@ describe('cash-out priced by the server', () => {
       },
       token: account.token,
     });
-    expect(await fresh.localCashout(account.accountId, 'b-1')).toBe(true);
+    // The ticket was seen pending first, so the later cashed state is ignored.
+    expect(await fresh.localCashout(account.accountId, 'b-1')).toBe(false);
 
     const result = await sweep(fresh, {
       now: NOW + 3 * 60 * 60 * 1000,
@@ -771,6 +769,82 @@ describe('cash-out priced by the server', () => {
     }
   });
 
+  it('joins concurrent feed reads for the same match into one HTTP request', async () => {
+    const day = feedDayKey(NOW);
+    const before = (await store.feedTraffic(day)) ?? { httpCalls: 0, coalesced: 0 };
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const feedImpl = vi.fn(async () => {
+      await gate;
+      return new Response(JSON.stringify(board()), { status: 200 });
+    });
+    const ask = () =>
+      send(store, 'POST', '/cashout/quote', {
+        body: { betId: 'b-1' },
+        token: account.token,
+        options: { fetch: feedImpl },
+      });
+    const firstPromise = ask();
+    const secondPromise = ask();
+    while (feedImpl.mock.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    // Let the second request reach the in-flight map before the first answers.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(feedImpl).toHaveBeenCalledTimes(1);
+    // The counters leave the request in the shared daily row, not only in memory.
+    const after = await store.feedTraffic(day);
+    expect(after.httpCalls - before.httpCalls).toBe(1);
+    expect(after.coalesced - before.coalesced).toBe(1);
+  });
+
+  it('reuses a scoreboard from the shared edge cache across isolates', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalCaches = globalThis.caches;
+    const entries = new Map();
+    const edge = {
+      async match(url) {
+        const body = entries.get(String(url));
+        return body === undefined ? undefined : new Response(body, { status: 200 });
+      },
+      async put(url, response) {
+        entries.set(String(url), await response.text());
+      },
+    };
+    globalThis.caches = { default: edge };
+    const firstFeed = feed(board());
+    const secondFeed = feed(board());
+    const quote = () =>
+      handleApi(
+        new Request('https://betbet.test/api/cashout/quote', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${account.token}`,
+          },
+          body: JSON.stringify({ betId: 'b-1' }),
+        }),
+        store,
+        { fetch: globalThis.fetch },
+      );
+    try {
+      globalThis.fetch = firstFeed;
+      expect((await quote()).status).toBe(200);
+      expect(firstFeed).toHaveBeenCalledTimes(1);
+      globalThis.fetch = secondFeed;
+      expect((await quote()).status).toBe(200);
+      expect(secondFeed).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalCaches === undefined) delete globalThis.caches;
+      else globalThis.caches = originalCaches;
+    }
+  });
+
   it('limits new-bet validation per account and reuses the feed cache on sync', async () => {
     const fresh = memoryStore();
     const later = new Date(NOW + 30 * 60 * 1000).toISOString();
@@ -819,7 +893,15 @@ describe('cash-out priced by the server', () => {
       options: { fetch: feedImpl },
     });
     expect(first.status).toBe(200);
-    expect((await first.json()).unregistered).toEqual([]);
+    const firstBody = await first.json();
+    expect(firstBody.unregistered).toEqual([]);
+    expect(firstBody.deferred).toEqual([
+      'b-11',
+      'b-12',
+      'b-13',
+      'b-14',
+      'b-15',
+    ]);
     expect(feedImpl).toHaveBeenCalledTimes(10);
     for (let i = 1; i <= 10; i += 1) {
       expect(await fresh.betTerms(account.accountId, `b-${i}`)).not.toBeNull();
@@ -958,6 +1040,49 @@ describe('cash-out priced by the server', () => {
     expect(feedImpl).toHaveBeenCalledTimes(24);
     expect(await fresh.betTerms(account.accountId, 'b-limit')).not.toBeNull();
     expect(await fresh.refusedBetIds(account.accountId)).toEqual([]);
+  });
+
+  it('shares the 24 HTTP feed calls between validation and late arrivals in one sync', async () => {
+    const fresh = memoryStore();
+    const day = 24 * 60 * 60 * 1000;
+    const baseEvent = board().events[0];
+    const futureLegs = Array.from({ length: 20 }, (_, index) =>
+      leg({
+        matchId: `3${String(index + 1).padStart(2, '0')}`,
+        kickoff: new Date(NOW + (index + 1) * day).toISOString(),
+      }),
+    );
+    const futureEvents = futureLegs.map((item) => ({ ...baseEvent, id: item.matchId }));
+    const lateLegs = Array.from({ length: 6 }, (_, index) =>
+      leg({
+        matchId: `2${String(index + 1).padStart(2, '0')}`,
+        kickoff: new Date(NOW - (index + 2) * 24 * 60 * 60 * 1000).toISOString(),
+      }),
+    );
+    const future = bet({
+      id: 'b-future',
+      odds: Math.round(2 ** futureLegs.length * 100) / 100,
+      potential: 10 * 2 ** futureLegs.length,
+      legs: futureLegs,
+    });
+    const late = bet({
+      id: 'b-late',
+      odds: Math.round(2 ** lateLegs.length * 100) / 100,
+      potential: 10 * 2 ** lateLegs.length,
+      legs: lateLegs,
+    });
+    const feedImpl = feed({ events: futureEvents });
+    const account = await openAccount(fresh, bank([]), { fetch: feedImpl });
+
+    const response = await send(fresh, 'PUT', '/sync', {
+      body: { payload: bank([future, late]), baseRevision: 1 },
+      token: account.token,
+      options: { fetch: feedImpl },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).deferred).toContain('b-late');
+    // 20 calls validate the future ticket; the 6 late groups share only the 4 left.
+    expect(feedImpl).toHaveBeenCalledTimes(24);
   });
 
   it('refuses a single ticket above the maximum feed groups without asking the feed', async () => {

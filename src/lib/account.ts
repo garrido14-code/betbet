@@ -81,6 +81,8 @@ export interface RemoteSnapshot {
   cashouts?: Record<string, number>;
   /** Tickets the server would not register: their cash-out and XP stay at zero. */
   unregistered?: string[];
+  /** Tickets left for the next sync because the feed budget ran out. */
+  deferred?: string[];
 }
 
 export class ApiError extends Error {
@@ -424,6 +426,9 @@ export async function pull(): Promise<RemoteSnapshot> {
     unregistered: Array.isArray(body.unregistered)
       ? body.unregistered.filter((betId) => typeof betId === 'string')
       : [],
+    deferred: Array.isArray(body.deferred)
+      ? body.deferred.filter((betId) => typeof betId === 'string')
+      : [],
   };
 }
 
@@ -454,6 +459,7 @@ export async function push(payload: string, baseRevision: number): Promise<Remot
     claims?: Record<string, number>;
     cashouts?: Record<string, number>;
     unregistered?: string[];
+    deferred?: string[];
   }>('/sync', {
     method: 'PUT',
     headers: { authorization: `Bearer ${token()}` },
@@ -477,6 +483,7 @@ export async function push(payload: string, baseRevision: number): Promise<Remot
     updatedAt: body.updatedAt,
     payload,
     unregistered: Array.isArray(body.unregistered) ? body.unregistered : [],
+    deferred: Array.isArray(body.deferred) ? body.deferred : [],
   };
 }
 

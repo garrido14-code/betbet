@@ -1138,6 +1138,7 @@ describe('heartbeat freshness', () => {
     // 2 800 of 3 200 is past 85%: the day is at the hard step.
     expect(body.feedWritesToday).toBe(2800);
     expect(body.feedWriteStep).toBe('limitado');
+    expect(body.feedTraffic).toMatchObject({ httpCalls: expect.any(Number), alert: expect.any(Boolean) });
 
     // Twenty minutes without a sweep or a ping is the feed window: 503.
     await store.markSchedulerPing(Date.now() - 20 * 60_000);

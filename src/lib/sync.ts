@@ -112,6 +112,13 @@ function unregisteredMessage(count: number): string {
     : `${count} bilhetes não registados · o servidor não confirmou a stake e as odds`;
 }
 
+/** What the player reads when a ticket waits for the next sync. */
+function deferredMessage(count: number): string {
+  return count === 1
+    ? 'Bilhete em validação · o servidor confirma no próximo sync'
+    : `${count} bilhetes em validação · o servidor confirma no próximo sync`;
+}
+
 function finish(outcome: SyncOutcome): SyncOutcome {
   publishSync(outcome);
   return outcome;
@@ -199,6 +206,10 @@ async function syncNowRun(): Promise<SyncOutcome> {
     if (refused.length > 0) {
       return { step, message: unregisteredMessage(refused.length), warning: true };
     }
+    const deferred = remote.deferred ?? [];
+    if (deferred.length > 0) {
+      return { step, message: deferredMessage(deferred.length), warning: true };
+    }
     return { step, message: 'Tudo sincronizado' };
   }
 
@@ -208,6 +219,10 @@ async function syncNowRun(): Promise<SyncOutcome> {
       const refused = sent.unregistered?.length ? sent.unregistered : (remote.unregistered ?? []);
       if (refused.length > 0) {
         return { step, message: unregisteredMessage(refused.length), warning: true };
+      }
+      const deferred = sent.deferred?.length ? sent.deferred : (remote.deferred ?? []);
+      if (deferred.length > 0) {
+        return { step, message: deferredMessage(deferred.length), warning: true };
       }
       return { step, message: 'Banca enviada para a conta' };
     } catch (error) {
@@ -230,6 +245,10 @@ async function syncNowRun(): Promise<SyncOutcome> {
     if (refused.length > 0) {
       return { step, message: unregisteredMessage(refused.length), warning: true };
     }
+    const deferred = remote.deferred ?? [];
+    if (deferred.length > 0) {
+      return { step, message: deferredMessage(deferred.length), warning: true };
+    }
     return { step, message: `Banca atualizada · ${restored.bets ?? 0} apostas` };
   }
 
@@ -244,6 +263,10 @@ async function keepLocalRun(): Promise<SyncOutcome> {
     const refused = sent.unregistered?.length ? sent.unregistered : (remote.unregistered ?? []);
     if (refused.length > 0) {
       return { step: 'push', message: unregisteredMessage(refused.length), warning: true };
+    }
+    const deferred = sent.deferred?.length ? sent.deferred : (remote.deferred ?? []);
+    if (deferred.length > 0) {
+      return { step: 'push', message: deferredMessage(deferred.length), warning: true };
     }
     return { step: 'push', message: 'Banca deste dispositivo guardada na conta' };
   } catch (error) {
@@ -265,6 +288,10 @@ async function keepRemoteRun(): Promise<SyncOutcome> {
     const refused = remote.unregistered ?? [];
     if (refused.length > 0) {
       return { step: 'pull', message: unregisteredMessage(refused.length), warning: true };
+    }
+    const deferred = remote.deferred ?? [];
+    if (deferred.length > 0) {
+      return { step: 'pull', message: deferredMessage(deferred.length), warning: true };
     }
     return { step: 'pull', message: `Banca da conta aplicada · ${restored.bets ?? 0} apostas` };
   } catch (error) {

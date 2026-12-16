@@ -1124,6 +1124,61 @@ describe('D1 bank ledger', () => {
     // 100 − 10 (open) − 10 (won stake) + 20 (won payout) − 20 (lost) = 80.
     expect(await store.bankOf(ACCOUNT)).toBe(80);
   });
+
+  it('treats a local cash-out as a spent stake, never as a win', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-won', '402')], NOW);
+    await store.rememberBetTerms(
+      ACCOUNT,
+      [{ betId: 'b-won', stake: 10, odds: 2, placedAt: NOW, legs: [indexed('b-won', '402')] }],
+      NOW,
+    );
+    await decide('402', 'b-won', 'won');
+    await store.rememberLocalCashouts(ACCOUNT, ['b-won'], NOW);
+    expect(await store.bankOf(ACCOUNT)).toBe(90);
+  });
+});
+
+describe('D1 public card reads', () => {
+  it('reads the terms, legs, cash-outs and local cash-outs the card uses', async () => {
+    await store.syncLegs(ACCOUNT, [indexed('b-won', '402')], NOW);
+    await store.rememberBetTerms(
+      ACCOUNT,
+      [
+        {
+          betId: 'b-won',
+          stake: 10,
+          odds: 2,
+          placedAt: NOW,
+          legs: [{ ...indexed('b-won', '402'), label: 'Casa', homeName: 'A', awayName: 'B' }],
+        },
+      ],
+      NOW,
+    );
+    await decide('402', 'b-won', 'won');
+    expect((await store.betTermsList(ACCOUNT))[0].legs[0]).toMatchObject({ label: 'Casa', homeName: 'A' });
+    expect((await store.legsOfAccount(ACCOUNT))[0]).toMatchObject({ betId: 'b-won', status: 'won', score: '2-0' });
+    expect(await store.cashoutRecords(ACCOUNT)).toEqual([]);
+    await store.rememberLocalCashouts(ACCOUNT, ['b-won'], NOW);
+    expect(await store.localCashoutIds(ACCOUNT)).toEqual(['b-won']);
+  });
+});
+
+describe('D1 feed traffic counters', () => {
+  it('adds deltas from separate requests into one shared daily row', async () => {
+    expect(await store.feedTraffic(DAY)).toBeNull();
+    await store.addFeedTraffic(DAY, { httpCalls: 2, cacheHits: 3 });
+    await store.addFeedTraffic(DAY, { httpCalls: 1, unavailable: 1 });
+    expect(await store.feedTraffic(DAY)).toMatchObject({
+      day: DAY,
+      httpCalls: 3,
+      cacheHits: 3,
+      cacheMisses: 0,
+      coalesced: 0,
+      rateLimited: 0,
+      unavailable: 1,
+      budgetStops: 0,
+    });
+  });
 });
 
 describe('the feed writes a day', () => {

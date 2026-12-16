@@ -299,7 +299,83 @@ async function spendFeedBudget(request, store, name, accountId) {
   return { retryAfter: Math.max(1, Math.ceil((Math.max(...blocked) - now) / 1000)) };
 }
 
+/** Counters waiting to be added to the shared daily row; no user data. */
+const feedMetrics = {
+  httpCalls: 0,
+  cacheHits: 0,
+  cacheMisses: 0,
+  coalesced: 0,
+  rateLimited: 0,
+  unavailable: 0,
+  budgetStops: 0,
+};
+const FEED_METRIC_KEYS = Object.keys(feedMetrics);
+
+function trafficFrom(source, extra = {}) {
+  const out = { ...extra };
+  for (const key of FEED_METRIC_KEYS) out[key] = Number(source?.[key]) || 0;
+  out.alert = out.unavailable > 0 || out.rateLimited > 0 || out.budgetStops > 0;
+  return out;
+}
+
+export function resetFeedMetrics() {
+  for (const key of FEED_METRIC_KEYS) feedMetrics[key] = 0;
+}
+
+/** The pending local counters only; the shared snapshot also reads the store. */
+export function feedMetricsSnapshot() {
+  return trafficFrom(feedMetrics);
+}
+
+function drainFeedMetrics() {
+  const delta = {};
+  let any = false;
+  for (const key of FEED_METRIC_KEYS) {
+    if (feedMetrics[key] > 0) {
+      delta[key] = feedMetrics[key];
+      feedMetrics[key] = 0;
+      any = true;
+    }
+  }
+  return any ? delta : null;
+}
+
+function restoreFeedMetrics(delta) {
+  for (const key of FEED_METRIC_KEYS) feedMetrics[key] += Number(delta?.[key]) || 0;
+}
+
+/** Adds one request's counters to the shared daily row (one write per request). */
+async function flushFeedMetrics(store) {
+  const delta = drainFeedMetrics();
+  if (!delta) return;
+  if (!store || typeof store.addFeedTraffic !== 'function') {
+    restoreFeedMetrics(delta);
+    return;
+  }
+  try {
+    await store.addFeedTraffic(feedDayKey(), delta);
+  } catch {
+    restoreFeedMetrics(delta);
+  }
+}
+
+/** The day's counters summed across every instance, with the local pending delta. */
+async function sharedFeedTraffic(store) {
+  await flushFeedMetrics(store);
+  let row = null;
+  if (store && typeof store.feedTraffic === 'function') {
+    try {
+      row = await store.feedTraffic(feedDayKey());
+    } catch {
+      row = null;
+    }
+  }
+  if (!row) return feedMetricsSnapshot();
+  return trafficFrom(row, { day: row.day });
+}
+
 function feedLimited(limit, origin) {
+  feedMetrics.rateLimited += 1;
   return respond(429, { error: 'Demasiadas tentativas. Tenta mais tarde.' }, origin, {
     'retry-after': String(limit.retryAfter),
   });
@@ -575,7 +651,7 @@ async function register(request, store, origin, options) {
   if (!created) return respond(409, { error: 'Esse nickname já está a ser usado' }, origin);
   await rememberLocalCashouts(store, player.id, payload, now);
   const allowFetch = async () => !(await spendFeedBudget(request, store, 'terms', player.id));
-  const unregistered = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now, allowFetch);
+  const validation = await rememberBetTerms(store, player.id, payload, now, options?.fetch, now, allowFetch);
 
   return respond(
     201,
@@ -585,7 +661,8 @@ async function register(request, store, origin, options) {
       revision: player.revision,
       updatedAt: now,
       player: playerOf(player),
-      unregistered,
+      unregistered: validation.unregistered,
+      deferred: validation.deferred,
     },
     origin,
   );
@@ -690,49 +767,153 @@ async function leaderboard(request, store, origin) {
  * is a table of results, not a bank statement, and the response is trimmed
  * before it leaves the server.
  */
-function publicBets(payload, claims = new Map()) {
-  const bets = betsOf(payload).filter((bet) => bet && typeof bet === 'object');
-  const row = (bet) => ({
-    id: String(bet.id ?? ''),
-    type: bet.type === 'multiple' ? 'multiple' : 'single',
-    stake: Number(bet.stake) || 0,
-    odds: Number(bet.odds) || 0,
-    status: ['pending', 'won', 'lost', 'void'].includes(bet.status) ? bet.status : 'pending',
-    payout: Number(bet.payout) || 0,
-    // What the referee paid this ticket, so anyone looking at the profile can
-    // tell a win that counted from one it never decided. Null when it never
-    // closed (or before this was recorded).
-    xp: claims.has(bet.id) ? Number(claims.get(bet.id)) || 0 : null,
-    placedAt: Number(bet.placedAt) || null,
-    finalScore: typeof bet.finalScore === 'string' ? bet.finalScore : null,
-    settledAt: Number(bet.settledAt) || null,
-    legs: (Array.isArray(bet.legs) ? bet.legs : [])
-      .filter((leg) => leg && typeof leg === 'object')
-      .slice(0, 12)
-      .map((leg) => ({
-        market: String(leg.market ?? ''),
-        label: String(leg.label ?? ''),
-        odds: Number(leg.odds) || 0,
-        homeName: String(leg.homeName ?? ''),
-        awayName: String(leg.awayName ?? ''),
-        league: String(leg.league ?? ''),
-        kickoff: String(leg.kickoff ?? ''),
-        status: ['pending', 'won', 'lost', 'void'].includes(leg.status) ? leg.status : 'pending',
-      })),
-  });
+/**
+ * A player's public card: server records first, plus legacy tickets with no
+ * server record yet.
+ *
+ * Stake, odds, status and payout of a tracked ticket come from bet_terms,
+ * bet_legs, cashouts and scored_bets. The backup only fills tickets that have
+ * no server record at all, so old tickets do not disappear from the card while
+ * a changed phone cannot alter a tracked ticket or one the server refused.
+ */
+function publicBets(
+  terms,
+  legs,
+  cashouts,
+  localIds,
+  claims = new Map(),
+  legacyPayload = null,
+  refusedIds = [],
+) {
+  const legRows = new Map();
+  for (const leg of legs ?? []) {
+    if (!leg?.betId) continue;
+    if (!legRows.has(leg.betId)) legRows.set(leg.betId, []);
+    legRows.get(leg.betId).push(leg);
+  }
+  const cashByBet = new Map((cashouts ?? []).map((row) => [row.betId, row]));
+  const local = new Set(localIds ?? []);
+  const refused = new Set(refusedIds ?? []);
+  const seen = new Set();
+  const rows = [];
+  for (const term of terms ?? []) {
+    const betId = typeof term?.betId === 'string' ? term.betId : '';
+    const stake = Number(term?.stake) || 0;
+    if (!betId || stake <= 0) continue;
+    seen.add(betId);
+    const termLegs = (Array.isArray(term.legs) ? term.legs : []).filter(
+      (leg) => leg && typeof leg === 'object',
+    );
+    const ledger = legRows.get(betId) ?? [];
+    const byMatch = new Map(ledger.map((leg) => [leg.matchId, leg]));
+    let status = 'pending';
+    let payout = 0;
+    let settledAt = null;
+    let finalScore = null;
+    const cash = cashByBet.get(betId);
+    if (cash) {
+      status = 'won';
+      payout = Number(cash.value) || 0;
+      settledAt = Number(cash.at) || null;
+    } else if (local.has(betId)) {
+      status = 'won';
+      settledAt = null;
+    } else if (
+      termLegs.length > 0 &&
+      termLegs.every((leg) => {
+        const row = byMatch.get(leg.matchId);
+        return row && row.status && row.status !== 'pending';
+      })
+    ) {
+      const statuses = termLegs.map((leg) => byMatch.get(leg.matchId).status);
+      status = statuses.every((value) => value === 'void')
+        ? 'void'
+        : statuses.every((value) => value === 'won')
+          ? 'won'
+          : 'lost';
+      const times = ledger.map((leg) => Number(leg.settledAt) || 0).filter(Boolean);
+      settledAt = times.length > 0 ? Math.max(...times) : null;
+      if (status === 'won') payout = payoutOfTerms(term, ledger) ?? Math.round(stake * (Number(term.odds) || 0));
+      else if (status === 'void') payout = Math.round(stake * 100) / 100;
+      if (termLegs.length === 1) {
+        const score = byMatch.get(termLegs[0].matchId)?.score;
+        if (typeof score === 'string' && score.length > 0) finalScore = score;
+      }
+    }
+    rows.push({
+      id: betId,
+      type: termLegs.length > 1 ? 'multiple' : 'single',
+      stake,
+      odds: Number(term.odds) || 0,
+      status,
+      payout,
+      // What the referee paid this ticket, so anyone looking at the profile can
+      // tell a win that counted from one it never decided. Null when it never
+      // closed (or before this was recorded).
+      xp: claims.has(betId) ? Number(claims.get(betId)) || 0 : null,
+      placedAt: Number(term.placedAt) || null,
+      finalScore,
+      settledAt,
+      legs: termLegs.slice(0, 12).map((leg) => {
+        const ledgerLeg = byMatch.get(leg.matchId);
+        return {
+          market: String(leg.market ?? ''),
+          label: String(leg.label ?? ''),
+          odds: Number(leg.odds) || 0,
+          homeName: String(leg.homeName ?? ''),
+          awayName: String(leg.awayName ?? ''),
+          league: String(leg.league ?? ''),
+          kickoff: String(leg.kickoff ?? ''),
+          status: ['pending', 'won', 'lost', 'void'].includes(ledgerLeg?.status)
+            ? ledgerLeg.status
+            : 'pending',
+        };
+      }),
+    });
+  }
+  // Legacy tickets: old backups have closed tickets that predate bet_terms.
+  for (const bet of betsOf(legacyPayload)) {
+    if (!bet || typeof bet !== 'object') continue;
+    const betId = String(bet.id ?? '');
+    if (!betId || seen.has(betId) || refused.has(betId)) continue;
+    seen.add(betId);
+    rows.push({
+      id: betId,
+      type: bet.type === 'multiple' ? 'multiple' : 'single',
+      stake: Number(bet.stake) || 0,
+      odds: Number(bet.odds) || 0,
+      status: ['pending', 'won', 'lost', 'void'].includes(bet.status) ? bet.status : 'pending',
+      payout: Number(bet.payout) || 0,
+      xp: claims.has(betId) ? Number(claims.get(betId)) || 0 : null,
+      placedAt: Number(bet.placedAt) || null,
+      finalScore: typeof bet.finalScore === 'string' ? bet.finalScore : null,
+      settledAt: Number(bet.settledAt) || null,
+      legs: (Array.isArray(bet.legs) ? bet.legs : [])
+        .filter((leg) => leg && typeof leg === 'object')
+        .slice(0, 12)
+        .map((leg) => ({
+          market: String(leg.market ?? ''),
+          label: String(leg.label ?? ''),
+          odds: Number(leg.odds) || 0,
+          homeName: String(leg.homeName ?? ''),
+          awayName: String(leg.awayName ?? ''),
+          league: String(leg.league ?? ''),
+          kickoff: String(leg.kickoff ?? ''),
+          status: ['pending', 'won', 'lost', 'void'].includes(leg.status) ? leg.status : 'pending',
+        })),
+    });
+  }
   const latest = (a, b) => (Number(b?.settledAt) || 0) - (Number(a?.settledAt) || 0);
   const earliest = (a, b) => (Number(a?.placedAt) || 0) - (Number(b?.placedAt) || 0);
   return {
-    settled: bets
-      .filter((bet) => bet.status !== 'pending')
+    settled: rows
+      .filter((row) => row.status !== 'pending')
       .sort(latest)
-      .slice(0, 20)
-      .map(row),
-    open: bets
-      .filter((bet) => bet.status === 'pending')
+      .slice(0, 20),
+    open: rows
+      .filter((row) => row.status === 'pending')
       .sort(earliest)
-      .slice(0, 20)
-      .map(row),
+      .slice(0, 20),
   };
 }
 
@@ -751,7 +932,22 @@ async function playerCard(request, store, origin) {
 
   const player = await store.playerByNickname(key);
   if (!player) return respond(404, { error: 'Jogador não encontrado' }, origin);
-  return respond(200, { player: playerOf(player), ...publicBets(player.payload, await store.claimScores(player.id)) }, origin);
+  const [terms, legs, cashouts, localIds, claims, refusedIds] = await Promise.all([
+    typeof store.betTermsList === 'function' ? store.betTermsList(player.id) : [],
+    typeof store.legsOfAccount === 'function' ? store.legsOfAccount(player.id) : [],
+    typeof store.cashoutRecords === 'function' ? store.cashoutRecords(player.id) : [],
+    typeof store.localCashoutIds === 'function' ? store.localCashoutIds(player.id) : [],
+    store.claimScores(player.id),
+    typeof store.refusedBetIds === 'function' ? store.refusedBetIds(player.id) : [],
+  ]);
+  return respond(
+    200,
+    {
+      player: playerOf(player),
+      ...publicBets(terms, legs, cashouts, localIds, claims, player.payload, refusedIds),
+    },
+    origin,
+  );
 }
 
 /**
@@ -834,6 +1030,7 @@ async function pull(request, store, origin) {
   // even when this sync only reads the bank and sends nothing.
   const unregistered =
     typeof store.refusedBetIds === 'function' ? await store.refusedBetIds(account.id) : [];
+  const deferred = await pendingValidationIds(store, account.id, account.payload);
   return respond(
     200,
     {
@@ -845,6 +1042,7 @@ async function pull(request, store, origin) {
       // show the same XP line as the public card.
       claims: Object.fromEntries(await store.claimScores(account.id)),
       unregistered,
+      deferred,
     },
     origin,
   );
@@ -955,14 +1153,17 @@ async function push(request, store, origin, options) {
       origin,
     );
   }
-  await rememberLocalCashouts(store, account.id, payload, now);
+  await rememberLocalCashouts(store, account.id, payload, now, account.payload);
   const allowFetch = async () => !(await spendFeedBudget(request, store, 'terms', account.id));
-  const unregistered = await rememberBetTerms(
+  const pushFeedImpl = options.fetch ?? fetch;
+  const syncFeed = typeof pushFeedImpl === 'function' ? syncFeedBudget(pushFeedImpl, SYNC_FEED_CALLS_MAX) : null;
+  const validationFetch = typeof options.fetch === 'function' ? syncFeed.fetch : options.fetch;
+  const { unregistered, deferred } = await rememberBetTerms(
     store,
     account.id,
     payload,
     now,
-    options.fetch,
+    validationFetch,
     account.createdAt,
     allowFetch,
   );
@@ -977,7 +1178,18 @@ async function push(request, store, origin, options) {
       // to it: the phone would keep a ticket open for a match it has seen.
       const late = added.filter((leg) => now > leg.kickoff + LATE_LEG_GRACE_MS);
       if (late.length > 0) {
-        const notices = await settleArrivedLate(store, account.id, late, now, options.fetch ?? fetch);
+        const lateFetch = syncFeed
+          ? async (url, init) => {
+              if (syncFeed.budget.left <= 0) {
+                syncFeed.budget.exhausted = true;
+                feedMetrics.budgetStops += 1;
+                throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
+              }
+              feedMetrics.httpCalls += 1;
+              return syncFeed.fetch(url, init);
+            }
+          : (options.fetch ?? fetch);
+        const notices = await settleArrivedLate(store, account.id, late, now, lateFetch);
         if (notices.length > 0 && options.push) {
           // A sync can land in the small hours as well: it is kept for the morning.
           const sent = quietHours(now)
@@ -1008,6 +1220,8 @@ async function push(request, store, origin, options) {
       // The tickets the server would not register: the phone warns the player,
       // because their cash-out and their XP stay at zero.
       unregistered,
+      // Tickets the server left for the next sync because the feed budget ran out.
+      deferred,
     },
     origin,
   );
@@ -1292,6 +1506,7 @@ async function schedulerStatus(store, origin) {
       cronStale: state.cronStale,
       feedWritesToday,
       feedWriteStep,
+      feedTraffic: await sharedFeedTraffic(store),
       now: Date.now(),
     },
     origin,
@@ -2216,6 +2431,14 @@ export async function computeLeagueWarnings(store, now) {
 }
 
 export async function handleApi(request, store, options = {}) {
+  try {
+    return await handleApiRoutes(request, store, options);
+  } finally {
+    await flushFeedMetrics(store);
+  }
+}
+
+async function handleApiRoutes(request, store, options = {}) {
   const origin = request.headers.get('origin');
   const path = new URL(request.url).pathname.replace(/^\/api/, '') || '/';
   const method = request.method.toUpperCase();
@@ -2312,11 +2535,12 @@ export async function handleApi(request, store, options = {}) {
   if (method === 'GET' && path === '/admin/league-over') return adminOverWeek(request, store, origin, options);
   if (method === 'GET' && path === '/admin/health') {
     if (!adminHeaderAuthorised(request, options)) return respond(401, { error: 'Sem autorização' }, origin);
-    const [health, scheduler, lastWeek, lastMonth] = await Promise.all([
+    const [health, scheduler, lastWeek, lastMonth, feedTraffic] = await Promise.all([
       store.adminHealth(),
       schedulerState(store),
       store.getLeagueState('lastFinalizedWeek').catch(() => null),
       store.getLeagueState('lastFinalizedMonth').catch(() => null),
+      sharedFeedTraffic(store),
     ]);
     return respond(
       200,
@@ -2324,6 +2548,7 @@ export async function handleApi(request, store, options = {}) {
         ok: true,
         ...health,
         ...scheduler,
+        feedTraffic,
         lastFinalizedWeek: lastWeek,
         lastFinalizedMonth: lastMonth,
       },
@@ -2427,6 +2652,7 @@ export function memoryStore() {
     const chat = new Map();
     const leagueState = new Map();
     const adminActions = [];
+    const feedTrafficByDay = new Map();
     const orderedAdminActions = () =>
       adminActions
         .map((row, index) => ({ row, index }))
@@ -2902,6 +3128,18 @@ export function memoryStore() {
     async lastConfirmed() {
       return confirmedAt;
     },
+    async addFeedTraffic(day, delta) {
+      const row = feedTrafficByDay.get(day) ?? { day };
+      for (const key of FEED_METRIC_KEYS) {
+        row[key] = (Number(row[key]) || 0) + Math.max(0, Number(delta?.[key]) || 0);
+      }
+      row.updatedAt = Date.now();
+      feedTrafficByDay.set(day, row);
+    },
+    async feedTraffic(day) {
+      const row = feedTrafficByDay.get(day);
+      return row ? { ...row } : null;
+    },
     // Legs are only ever added: the row keeps the moment it first arrived, which
     // is what the ranking later compares with the real kick-off.
     async syncLegs(accountId, indexed, now) {
@@ -3057,6 +3295,18 @@ export function memoryStore() {
           reason: leg.reason ?? null,
         }));
     },
+    async legsOfAccount(accountId) {
+      return [...legs.values()]
+        .filter((leg) => leg.accountId === accountId)
+        .map((leg) => ({
+          betId: leg.betId,
+          matchId: leg.matchId,
+          status: leg.status,
+          score: leg.score ?? null,
+          settledAt: leg.settledAt ?? null,
+          reason: leg.reason ?? null,
+        }));
+    },
     async claimTicket(accountId, betId, now) {
       const key = betKey(accountId, betId);
       if (scored.has(key)) return false;
@@ -3094,6 +3344,12 @@ export function memoryStore() {
     async localCashout(accountId, betId) {
       return localCashouts.has(betKey(accountId, betId));
     },
+    async localCashoutIds(accountId) {
+      const prefix = `${accountId}|`;
+      return [...localCashouts.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length));
+    },
     async rememberBetTerms(accountId, terms, now) {
       for (const term of terms) {
         const key = betKey(accountId, term.betId);
@@ -3110,6 +3366,14 @@ export function memoryStore() {
       return [...betTerms.keys()]
         .filter((key) => key.startsWith(prefix))
         .map((key) => key.slice(prefix.length));
+    },
+    async betTermsList(accountId) {
+      const prefix = `${accountId}|`;
+      const out = [];
+      for (const [key, term] of betTerms) {
+        if (key.startsWith(prefix)) out.push({ ...term, legs: term.legs.map((leg) => ({ ...leg })) });
+      }
+      return out;
     },
     async refuseBetTerms(accountId, betIds, now) {
       for (const betId of betIds) {
@@ -3130,10 +3394,16 @@ export function memoryStore() {
       for (const [key, term] of betTerms) if (key.startsWith(prefix)) terms.push(term);
       const cashed = [];
       for (const [key, row] of cashouts) if (key.startsWith(prefix)) cashed.push(row);
-      return bankFromLedger(terms, cashed, (term) =>
-        [...legs.values()]
-          .filter((leg) => leg.accountId === accountId && leg.betId === term.betId)
-          .map((leg) => leg.status),
+      const local = new Set();
+      for (const key of localCashouts.keys()) if (key.startsWith(prefix)) local.add(key.slice(prefix.length));
+      return bankFromLedger(
+        terms,
+        cashed,
+        (term) =>
+          [...legs.values()]
+            .filter((leg) => leg.accountId === accountId && leg.betId === term.betId)
+            .map((leg) => leg.status),
+        local,
       );
     },
     async recordCashout(accountId, betId, { value, stake, xp }, now) {
@@ -3151,6 +3421,15 @@ export function memoryStore() {
       const prefix = `${accountId}|`;
       const out = new Map();
       for (const [key, row] of cashouts) if (key.startsWith(prefix)) out.set(key.slice(prefix.length), row.value);
+      return out;
+    },
+    async cashoutRecords(accountId) {
+      const prefix = `${accountId}|`;
+      const out = [];
+      for (const [key, row] of cashouts) {
+        if (!key.startsWith(prefix)) continue;
+        out.push({ betId: key.slice(prefix.length), ...row });
+      }
       return out;
     },
     async claimScores(accountId) {
@@ -3288,6 +3567,7 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (at)',
   'CREATE TABLE IF NOT EXISTS admin_actions (id TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, target_id TEXT, target_nickname TEXT, detail TEXT, ok INTEGER NOT NULL DEFAULT 1)',
   'CREATE INDEX IF NOT EXISTS admin_actions_at ON admin_actions (at)',
+  'CREATE TABLE IF NOT EXISTS feed_traffic (day TEXT PRIMARY KEY, http_calls INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0, cache_misses INTEGER NOT NULL DEFAULT 0, coalesced INTEGER NOT NULL DEFAULT 0, rate_limited INTEGER NOT NULL DEFAULT 0, unavailable INTEGER NOT NULL DEFAULT 0, budget_stops INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)',
 ];
 
 /** Columns added after accounts existed, so a deployed database keeps its rows. */
@@ -4212,6 +4492,23 @@ export function d1Store(db) {
         reason: row.reason ?? null,
       }));
     },
+    async legsOfAccount(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          'SELECT bet_id AS betId, match_id AS matchId, status, score, settled_at AS settledAt, reason FROM bet_legs WHERE account_id = ?',
+        )
+        .bind(accountId)
+        .all();
+      return (rows?.results ?? []).map((row) => ({
+        betId: row.betId,
+        matchId: String(row.matchId ?? ''),
+        status: row.status,
+        score: row.score ?? null,
+        settledAt: row.settledAt === null || row.settledAt === undefined ? null : Number(row.settledAt),
+        reason: row.reason ?? null,
+      }));
+    },
     async claimTicket(accountId, betId, now) {
       await ensure();
       const result = await db
@@ -4309,6 +4606,14 @@ export function d1Store(db) {
         .first();
       return Boolean(row);
     },
+    async localCashoutIds(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT bet_id AS betId FROM local_cashouts WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      return (rows?.results ?? []).map((row) => row.betId);
+    },
     async rememberBetTerms(accountId, terms, now) {
       await ensure();
       if (!Array.isArray(terms) || terms.length === 0) return;
@@ -4336,6 +4641,34 @@ export function d1Store(db) {
         .bind(accountId)
         .all();
       return (rows?.results ?? []).map((row) => row.betId);
+    },
+    async betTermsList(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare(
+          'SELECT bet_id AS betId, stake, odds, placed_at AS placedAt, legs, at FROM bet_terms WHERE account_id = ?',
+        )
+        .bind(accountId)
+        .all();
+      const out = [];
+      for (const row of rows?.results ?? []) {
+        let legs;
+        try {
+          legs = JSON.parse(row.legs);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(legs)) continue;
+        out.push({
+          betId: row.betId,
+          stake: Number(row.stake) || 0,
+          odds: Number(row.odds) || 0,
+          placedAt: Number(row.placedAt) || 0,
+          legs,
+          at: Number(row.at) || 0,
+        });
+      }
+      return out;
     },
     async refuseBetTerms(accountId, betIds, now) {
       await ensure();
@@ -4373,6 +4706,10 @@ export function d1Store(db) {
         .prepare('SELECT bet_id AS betId, value, stake FROM cashouts WHERE account_id = ?')
         .bind(accountId)
         .all();
+      const localRows = await db
+        .prepare('SELECT bet_id AS betId FROM local_cashouts WHERE account_id = ?')
+        .bind(accountId)
+        .all();
       const terms = (rows?.results ?? []).map((row) => ({
         betId: row.betId,
         stake: Number(row.stake) || 0,
@@ -4384,7 +4721,12 @@ export function d1Store(db) {
           ...Array(Number(row.voided) || 0).fill('void'),
         ],
       }));
-      return bankFromLedger(terms, paid?.results ?? [], (term) => term.statuses);
+      return bankFromLedger(
+        terms,
+        paid?.results ?? [],
+        (term) => term.statuses,
+        new Set((localRows?.results ?? []).map((row) => row.betId)),
+      );
     },
     async betTerms(accountId, betId) {
       await ensure();
@@ -4442,6 +4784,20 @@ export function d1Store(db) {
         .bind(accountId)
         .all();
       return new Map((rows?.results ?? []).map((row) => [row.betId, Number(row.value) || 0]));
+    },
+    async cashoutRecords(accountId) {
+      await ensure();
+      const rows = await db
+        .prepare('SELECT bet_id AS betId, value, stake, xp, at FROM cashouts WHERE account_id = ?')
+        .bind(accountId)
+        .all();
+      return (rows?.results ?? []).map((row) => ({
+        betId: row.betId,
+        value: Number(row.value) || 0,
+        stake: Number(row.stake) || 0,
+        xp: Number(row.xp) || 0,
+        at: Number(row.at) || 0,
+      }));
     },
     async claimsSince(accountId, since) {
       await ensure();
@@ -4603,6 +4959,58 @@ export function d1Store(db) {
       await ensure();
       await db.prepare("DELETE FROM bet_legs WHERE status <> 'pending' AND settled_at <= ?").bind(cutoff).run();
     },
+    async addFeedTraffic(day, delta) {
+      await ensure();
+      const value = (key) => Math.max(0, Number(delta?.[key]) || 0);
+      await db
+        .prepare(
+          `INSERT INTO feed_traffic
+             (day, http_calls, cache_hits, cache_misses, coalesced, rate_limited, unavailable, budget_stops, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(day) DO UPDATE SET
+             http_calls = feed_traffic.http_calls + excluded.http_calls,
+             cache_hits = feed_traffic.cache_hits + excluded.cache_hits,
+             cache_misses = feed_traffic.cache_misses + excluded.cache_misses,
+             coalesced = feed_traffic.coalesced + excluded.coalesced,
+             rate_limited = feed_traffic.rate_limited + excluded.rate_limited,
+             unavailable = feed_traffic.unavailable + excluded.unavailable,
+             budget_stops = feed_traffic.budget_stops + excluded.budget_stops,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          day,
+          value('httpCalls'),
+          value('cacheHits'),
+          value('cacheMisses'),
+          value('coalesced'),
+          value('rateLimited'),
+          value('unavailable'),
+          value('budgetStops'),
+          Date.now(),
+        )
+        .run();
+    },
+    async feedTraffic(day) {
+      await ensure();
+      const row = await db
+        .prepare(
+          'SELECT day, http_calls AS httpCalls, cache_hits AS cacheHits, cache_misses AS cacheMisses, coalesced, rate_limited AS rateLimited, unavailable, budget_stops AS budgetStops, updated_at AS updatedAt FROM feed_traffic WHERE day = ?',
+        )
+        .bind(day)
+        .first();
+      if (!row) return null;
+      return {
+        day: row.day,
+        httpCalls: Number(row.httpCalls) || 0,
+        cacheHits: Number(row.cacheHits) || 0,
+        cacheMisses: Number(row.cacheMisses) || 0,
+        coalesced: Number(row.coalesced) || 0,
+        rateLimited: Number(row.rateLimited) || 0,
+        unavailable: Number(row.unavailable) || 0,
+        budgetStops: Number(row.budgetStops) || 0,
+        updatedAt: Number(row.updatedAt) || 0,
+      };
+    },
     /**
      * What the feed has written for one day, in the same count the write guard
      * reads. One read, no write; `null` before the feed tables exist.
@@ -4700,13 +5108,62 @@ function localCashoutsOf(payload) {
   return out;
 }
 
-/** Keeps those tickets on the server, so closeTicket never reads the backup. */
-async function rememberLocalCashouts(store, accountId, payload, now) {
+function betStatusesOf(payload) {
+  const statuses = new Map();
+  for (const bet of betsOf(payload)) {
+    if (!bet || typeof bet.id !== 'string' || bet.id.length === 0) continue;
+    statuses.set(bet.id, typeof bet.status === 'string' ? bet.status : '');
+  }
+  return statuses;
+}
+
+/** Pending tickets the server has not validated or refused yet. */
+async function pendingValidationIds(store, accountId, payload) {
+  const known = new Set();
+  try {
+    if (typeof store.betTermIds === 'function') {
+      for (const betId of await store.betTermIds(accountId)) known.add(betId);
+    }
+    if (typeof store.refusedBetIds === 'function') {
+      for (const betId of await store.refusedBetIds(accountId)) known.add(betId);
+    }
+  } catch {
+    return [];
+  }
+  const waiting = [];
+  for (const bet of betsOf(payload)) {
+    if (!bet || typeof bet.id !== 'string' || bet.id.length === 0) continue;
+    if (bet.status === 'pending' && !known.has(bet.id)) waiting.push(bet.id);
+  }
+  return waiting;
+}
+
+/**
+ * Keeps those tickets on the server, so closeTicket never reads the backup.
+ * Only a ticket whose first server state is already cashed counts: a ticket
+ * seen pending cannot become a local cash-out later to block its close or XP.
+ */
+async function rememberLocalCashouts(store, accountId, payload, now, previousPayload) {
   if (typeof store.rememberLocalCashouts !== 'function') return;
   const betIds = localCashoutsOf(payload);
   if (betIds.length === 0) return;
+  const previous = betStatusesOf(previousPayload);
+  let known = null;
+  if (typeof store.betTermIds === 'function') {
+    try {
+      known = new Set(await store.betTermIds(accountId));
+    } catch {
+      known = null;
+    }
+  }
+  const firstState = betIds.filter((betId) => {
+    if (previous.has(betId)) return previous.get(betId) === 'cashed';
+    if (known?.has(betId)) return false;
+    return true;
+  });
+  if (firstState.length === 0) return;
   try {
-    await store.rememberLocalCashouts(accountId, betIds, now);
+    await store.rememberLocalCashouts(accountId, firstState, now);
   } catch {
     /* the next sync tries again; closeTicket never reads the backup */
   }
@@ -4756,6 +5213,9 @@ function betTermsFromPayload(payload) {
         kickoff: typeof leg.kickoff === 'string' ? leg.kickoff : '',
         league: typeof leg.league === 'string' ? leg.league : '',
         leagueSlug: typeof leg.leagueSlug === 'string' ? leg.leagueSlug : '',
+        label: typeof leg.label === 'string' ? leg.label : '',
+        homeName: typeof leg.homeName === 'string' ? leg.homeName : '',
+        awayName: typeof leg.awayName === 'string' ? leg.awayName : '',
       });
     }
     if (!valid) continue;
@@ -4811,7 +5271,7 @@ export function bonusAllowance(createdAt, now) {
  * plus every payout, cash-out and refund it paid. It never reads the balance or
  * the peak of the phone, so a changed phone cannot raise the stake limit.
  */
-function bankFromLedger(terms, cashouts, legsOf) {
+function bankFromLedger(terms, cashouts, legsOf, localCashouts = new Set()) {
   let bank = START_BALANCE;
   const cashed = new Set(cashouts.map((row) => row.betId));
   for (const term of terms) {
@@ -4819,6 +5279,11 @@ function bankFromLedger(terms, cashouts, legsOf) {
     if (stake <= 0) continue;
     // A cashed ticket is paid by its own row below, not by its result.
     if (cashed.has(term.betId)) continue;
+    // A local cash-out has no server payout: the stake stays spent, never a win.
+    if (localCashouts.has(term.betId)) {
+      bank -= stake;
+      continue;
+    }
     const statuses = legsOf(term);
     const live = statuses.filter((status) => status !== 'void').length;
     // An open ticket holds its stake, and a lost one keeps it.
@@ -4854,6 +5319,28 @@ const SYNC_FEED_CALLS_LIMIT = 12;
 /** A single ticket may make more calls than the batch budget, but never above this cap. */
 const SYNC_FEED_CALLS_MAX = 24;
 
+/** Cache and single-flight key: a budget wrapper shares its base fetch identity. */
+const FEED_BASE_FETCH = Symbol('feed base fetch');
+function feedIdentity(fetchImpl) {
+  return typeof fetchImpl === 'function' && fetchImpl[FEED_BASE_FETCH] ? fetchImpl[FEED_BASE_FETCH] : fetchImpl;
+}
+
+/** One HTTP call budget shared by validation and late arrivals in the same sync. */
+function syncFeedBudget(fetchImpl, max = SYNC_FEED_CALLS_MAX) {
+  const budget = { left: Math.max(0, Number(max) || 0), exhausted: false };
+  const fetchWithBudget = async (url, init) => {
+    if (budget.left <= 0) {
+      budget.exhausted = true;
+      feedMetrics.budgetStops += 1;
+      throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
+    }
+    budget.left -= 1;
+    return fetchImpl(url, init);
+  };
+  fetchWithBudget[FEED_BASE_FETCH] = fetchImpl;
+  return { fetch: fetchWithBudget, budget };
+}
+
 /**
  * Splits the new tickets into the ones whose stake fits the bank the server
  * knows and whose odds match the feed, and the ones it refuses. The feed is read
@@ -4871,8 +5358,8 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
   const limit = Math.max(0, Number(bank) || 0) + (Number(allowance) || 0);
   const affordable = terms.filter((term) => term.stake <= limit);
   const refused = terms.filter((term) => term.stake > limit).map((term) => term.betId);
-  if (affordable.length === 0) return { valid: [], refused, retry: false };
-  if (typeof fetchImpl !== 'function') return { valid: affordable, refused, retry: false };
+  if (affordable.length === 0) return { valid: [], refused, retry: false, deferred: [] };
+  if (typeof fetchImpl !== 'function') return { valid: affordable, refused, retry: false, deferred: [] };
   if (typeof allowFetch === 'function') {
     let allowed = false;
     try {
@@ -4880,10 +5367,13 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
     } catch {
       allowed = false;
     }
-    if (!allowed) return { valid: [], refused: [], retry: true };
+    if (!allowed) {
+      return { valid: [], refused: [], retry: true, deferred: affordable.map((term) => term.betId) };
+    }
   }
 
   const valid = [];
+  const deferred = [];
   let retry = false;
   let callsUsed = 0;
   let callsLeft = SYNC_FEED_CALLS_LIMIT;
@@ -4893,13 +5383,21 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
     callsUsed += spent;
     callsLeft = Math.max(0, SYNC_FEED_CALLS_LIMIT - callsUsed);
   };
-  for (const term of affordable) {
-    if (checked >= SYNC_TERMS_LIMIT) break;
+  const deferRest = (from) => {
+    for (let index = from; index < affordable.length; index += 1) deferred.push(affordable[index].betId);
+  };
+  for (let index = 0; index < affordable.length; index += 1) {
+    const term = affordable[index];
+    if (checked >= SYNC_TERMS_LIMIT) {
+      deferRest(index);
+      break;
+    }
     let needed;
     try {
-      needed = uncachedFeedGroups(term.legs, now, fetchImpl);
+      needed = await uncachedFeedGroups(term.legs, now, fetchImpl);
     } catch {
       retry = true;
+      deferRest(index);
       break;
     }
     // Each uncached group needs at least one HTTP request, so a ticket with more
@@ -4912,7 +5410,10 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
     // one sync budget. The first ticket of the sync may use up to the hard cap;
     // later tickets wait for the next sync when the budget is short.
     const firstTicket = checked === 0 && callsUsed === 0;
-    if (needed > callsLeft && !firstTicket) continue;
+    if (needed > callsLeft && !firstTicket) {
+      deferred.push(term.betId);
+      continue;
+    }
     const limit = firstTicket
       ? SYNC_FEED_CALLS_MAX - callsUsed
       : Math.min(callsLeft, SYNC_FEED_CALLS_MAX - callsUsed);
@@ -4924,21 +5425,26 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
       noteCalls(budget, limit);
       if (error?.budget) {
         if (firstTicket) refused.push(term.betId);
+        else deferred.push(term.betId);
+        deferRest(index + 1);
         break;
       }
       retry = true;
+      deferRest(index);
       break;
     }
     noteCalls(budget, limit);
     if (budget.exhausted) {
       if (firstTicket) refused.push(term.betId);
+      else deferred.push(term.betId);
+      deferRest(index + 1);
       break;
     }
     checked += 1;
     if (termsMatchFeed(term, matches, now)) valid.push(term);
     else refused.push(term.betId);
   }
-  return { valid, refused, retry };
+  return { valid, refused, retry, deferred };
 }
 
 /**
@@ -4950,7 +5456,9 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
  */
 async function rememberBetTerms(store, accountId, payload, now, fetchImpl, createdAt, allowFetch) {
   const terms = betTermsFromPayload(payload);
-  if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') return [];
+  if (terms.length === 0 || typeof store.rememberBetTerms !== 'function') {
+    return { unregistered: [], deferred: [] };
+  }
 
   let fresh = terms;
   if (typeof store.betTermIds === 'function') {
@@ -4961,7 +5469,7 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
       }
       fresh = terms.filter((term) => !known.has(term.betId));
     } catch {
-      return [];
+      return { unregistered: [], deferred: [] };
     }
   }
   // Only a ticket that can still be closed needs terms: an open one, or one the
@@ -4969,7 +5477,7 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
   fresh = fresh.filter(
     (term) => term.status === 'pending' || (term.settledAt > 0 && term.settledAt >= now - SETTLED_INDEX_MS),
   );
-  if (fresh.length === 0) return [];
+  if (fresh.length === 0) return { unregistered: [], deferred: [] };
 
   // The limit comes from the server's own ledger. Without it no terms are
   // stored, so the cash-out and the XP of the ticket stay at zero.
@@ -4977,9 +5485,9 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
   try {
     bank = typeof store.bankOf === 'function' ? await store.bankOf(accountId) : START_BALANCE;
   } catch {
-    return fresh.map((term) => term.betId);
+    return { unregistered: fresh.map((term) => term.betId), deferred: [] };
   }
-  const { valid, refused, retry } = await validateBetTerms(
+  const { valid, refused, retry, deferred } = await validateBetTerms(
     fresh,
     bank,
     bonusAllowance(createdAt, now),
@@ -5001,8 +5509,11 @@ async function rememberBetTerms(store, accountId, payload, now, fetchImpl, creat
       /* the next sync asks the feed again; the ticket stays unregistered */
     }
   }
+  const resolved = new Set([...valid.map((term) => term.betId), ...refused]);
+  const waiting = new Set(deferred);
+  for (const term of fresh) if (!resolved.has(term.betId)) waiting.add(term.betId);
   // A feed that did not answer decides nothing: the ticket is not refused yet.
-  return retry ? [] : refused;
+  return { unregistered: retry ? [] : refused, deferred: [...waiting] };
 }
 
 /**
@@ -5160,17 +5671,72 @@ const leagueMeta = (slug) =>
   CUP_LEAGUES.find((l) => l.slug === slug) ??
   { slug, name: slug, abbr: '' };
 
-/** Short shared cache for the feed reads made by cash-out and term checks. */
+/**
+ * One feed reader for cash-out, term checks and late arrivals.
+ *
+ * It has three layers: a short memory cache per fetch function, a shared edge
+ * cache for the production fetch (so another isolate can reuse the answer), and
+ * one in-flight promise per group (so two requests at the same time make one
+ * HTTP request, not two). Every real HTTP attempt goes through one counter and
+ * the caller's budget.
+ */
 const FEED_CACHE_MS = 15 * 1000;
+const FEED_CACHE_ORIGIN = 'https://feed-cache.betbet.invalid/';
 const feedCaches = new WeakMap();
+const feedInflight = new WeakMap();
 
 function feedCacheFor(fetchImpl) {
-  let cache = feedCaches.get(fetchImpl);
+  const base = feedIdentity(fetchImpl);
+  let cache = feedCaches.get(base);
   if (!cache) {
     cache = new Map();
-    feedCaches.set(fetchImpl, cache);
+    feedCaches.set(base, cache);
   }
   return cache;
+}
+
+function feedInflightFor(fetchImpl) {
+  const base = feedIdentity(fetchImpl);
+  let map = feedInflight.get(base);
+  if (!map) {
+    map = new Map();
+    feedInflight.set(base, map);
+  }
+  return map;
+}
+
+/** The edge cache only serves the real fetch, never a test mock. */
+function sharedFeedCacheFor(fetchImpl) {
+  if (feedIdentity(fetchImpl) !== globalThis.fetch) return null;
+  const cache = globalThis.caches?.default;
+  return cache && typeof cache.match === 'function' && typeof cache.put === 'function' ? cache : null;
+}
+
+async function sharedFeedGet(cache, key, now) {
+  try {
+    const response = await cache.match(`${FEED_CACHE_ORIGIN}${encodeURIComponent(key)}`);
+    if (!response) return undefined;
+    const entry = await response.json();
+    if (!entry || !Number.isFinite(entry.at)) return undefined;
+    if (now < entry.at || now - entry.at >= FEED_CACHE_MS) return undefined;
+    return entry.value;
+  } catch {
+    return undefined;
+  }
+}
+
+async function sharedFeedPut(cache, key, at, value) {
+  try {
+    const response = new Response(JSON.stringify({ at, value }), {
+      headers: {
+        'content-type': 'application/json',
+        'cache-control': `public, max-age=${Math.ceil(FEED_CACHE_MS / 1000)}`,
+      },
+    });
+    await cache.put(`${FEED_CACHE_ORIGIN}${encodeURIComponent(key)}`, response);
+  } catch {
+    /* the memory cache still protects this isolate */
+  }
 }
 
 function cachedEvents(cache, key, now) {
@@ -5202,56 +5768,99 @@ function feedCacheKey(group) {
   return group.provider === 'cup' ? `cup|${group.day}` : `${group.provider}|${group.slug}|${group.day}`;
 }
 
-function uncachedFeedGroups(legs, now, fetchImpl) {
+async function uncachedFeedGroups(legs, now, fetchImpl) {
   const cache = feedCacheFor(fetchImpl);
+  const shared = sharedFeedCacheFor(fetchImpl);
   const keys = new Set();
   for (const group of legFeedGroups(legs, now).values()) keys.add(feedCacheKey(group));
   let count = 0;
-  for (const key of keys) if (cachedEvents(cache, key, now) === undefined) count += 1;
+  for (const key of keys) {
+    if (cachedEvents(cache, key, now) !== undefined) continue;
+    if (shared) {
+      const entry = await sharedFeedGet(shared, key, now);
+      if (entry !== undefined) {
+        cache.set(key, { at: now, value: entry });
+        continue;
+      }
+    }
+    count += 1;
+  }
   return count;
 }
 
-/** Fresh match state for the given legs, read from each provider on this request. */
+async function fetchGroupValue(group, now, guarded) {
+  if (group.provider === 'espn') {
+    const res = await guarded(`${ESPN_BASE}/${group.slug}/scoreboard?dates=${group.day}`);
+    return trimScoreboard(await res.json());
+  }
+  if (group.provider === 'pt') {
+    return fetchPortugalEvents(guarded, leagueMeta(group.slug), group.day, now);
+  }
+  return (await fetchCupEvents(guarded, group.day, now)) ?? {};
+}
+
+/** Memory cache, shared edge cache, one in-flight promise, then the provider. */
+async function cachedGroupValue(group, now, fetchImpl, guarded) {
+  const baseFetch = feedIdentity(fetchImpl);
+  const cache = feedCacheFor(baseFetch);
+  const key = feedCacheKey(group);
+  const local = cachedEvents(cache, key, now);
+  if (local !== undefined) {
+    feedMetrics.cacheHits += 1;
+    return local;
+  }
+  const shared = sharedFeedCacheFor(baseFetch);
+  if (shared) {
+    const edge = await sharedFeedGet(shared, key, now);
+    if (edge !== undefined) {
+      feedMetrics.cacheHits += 1;
+      cache.set(key, { at: now, value: edge });
+      return edge;
+    }
+  }
+  const inflight = feedInflightFor(baseFetch);
+  const running = inflight.get(key);
+  if (running) {
+    feedMetrics.coalesced += 1;
+    return running;
+  }
+  feedMetrics.cacheMisses += 1;
+  const pending = (async () => {
+    const value = await fetchGroupValue(group, now, guarded);
+    cache.set(key, { at: now, value });
+    if (shared) await sharedFeedPut(shared, key, now, value);
+    return value;
+  })();
+  inflight.set(key, pending);
+  try {
+    return await pending;
+  } finally {
+    if (inflight.get(key) === pending) inflight.delete(key);
+  }
+}
+
+/** Fresh match state for the given legs, counted against the caller's HTTP budget. */
 async function freshLegMatches(legs, now, fetchImpl, budget) {
-  const limitedFetch = budget
-    ? async (url, init) => {
-        if (budget.left <= 0) {
-          budget.exhausted = true;
-          throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
-        }
-        budget.left -= 1;
-        return fetchImpl(url, init);
+  const limitedFetch = async (url, init) => {
+    if (budget) {
+      if (budget.left <= 0) {
+        budget.exhausted = true;
+        feedMetrics.budgetStops += 1;
+        throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
       }
-    : fetchImpl;
+      budget.left -= 1;
+    }
+    feedMetrics.httpCalls += 1;
+    return fetchImpl(url, init);
+  };
   const guarded = guardedFetch(limitedFetch);
-  const cache = feedCacheFor(fetchImpl);
   const groups = legFeedGroups(legs, now);
   const byMatch = new Map();
   for (const group of groups.values()) {
     let events = [];
-    const cacheKey = feedCacheKey(group);
     try {
-      if (group.provider === 'espn') {
-        events = cachedEvents(cache, cacheKey, now);
-        if (events === undefined) {
-          const res = await guarded(`${ESPN_BASE}/${group.slug}/scoreboard?dates=${group.day}`);
-          events = trimScoreboard(await res.json());
-          cache.set(cacheKey, { at: now, value: events });
-        }
-      } else if (group.provider === 'pt') {
-        events = cachedEvents(cache, cacheKey, now);
-        if (events === undefined) {
-          events = await fetchPortugalEvents(guarded, leagueMeta(group.slug), group.day, now);
-          cache.set(cacheKey, { at: now, value: events });
-        }
-      } else {
-        let all = cachedEvents(cache, cacheKey, now);
-        if (all === undefined) {
-          all = await fetchCupEvents(guarded, group.day, now);
-          cache.set(cacheKey, { at: now, value: all });
-        }
-        events = all?.[group.slug] ?? [];
-      }
+      const value = await cachedGroupValue(group, now, fetchImpl, guarded);
+      events = group.provider === 'cup' ? value?.[group.slug] ?? [] : value;
     } catch (error) {
       if (error?.budget) throw error;
       throw Object.assign(new Error('feed unavailable'), { feed: true });
@@ -5383,6 +5992,7 @@ async function priceCashout(store, accountId, betId, now, fetchImpl) {
 
 /** Error reply with a code the phone can act on. */
 function cashoutRefusal(error, origin) {
+  if (error?.code === 'feed') feedMetrics.unavailable += 1;
   return respond(error.status, { error: error.message, code: error.code }, origin);
 }
 
