@@ -494,9 +494,11 @@ export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{
   accountId: string;
   kind: 'promotion' | 'relegation';
   division: number;
+  places?: number;
   inactive?: boolean;
   gap?: number;
 }[]>;
+export function isInactiveWarningDay(ms: number): boolean;
 /** The promotion order of the week end: weekly XP down, wins down, nickname up. */
 export function weeklyOrder<T extends { nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>(
   players: T[],

@@ -784,11 +784,33 @@ export function messageForLeagueWarning(warning) {
 }
 
 /**
+ * The Friday warning for an inactive player at the bottom with a possible
+ * descent: how many places go down and that one ticket is enough to leave
+ * inactivity. One tap opens the ranking.
+ */
+export function messageForInactiveWarning(warning) {
+  const division = Number(warning?.division) || 1;
+  const places = Math.max(1, Number(warning?.places) || 1);
+  const descent = places === 1 ? 'desce 1 lugar' : `descem ${places} lugares`;
+  return {
+    title: 'Podes descer de divisão',
+    body: `Não fechaste nenhum bilhete esta semana: estás no fundo da ${division}ª divisão e ${descent}. Basta fechar um bilhete para saíres da inatividade. Toca para ver o ranking.`,
+    url: '/',
+    tag: `betbet-rel-${warning?.accountId ?? ''}`,
+  };
+}
+
+/**
  * Sends a mid-week promotion / relegation warning to every player in the zone.
  * Best effort: a phone that cannot be reached never costs the tick.
  */
 export async function notifyLeagueWarnings(store, warnings, config, options = {}) {
   return notifyOnePerAccount(store, warnings, messageForLeagueWarning, config, options);
+}
+
+/** Sends the Friday inactivity warning to the inactive players at risk. */
+export async function notifyInactiveWarnings(store, warnings, config, options = {}) {
+  return notifyOnePerAccount(store, warnings, messageForInactiveWarning, config, options);
 }
 
 /**

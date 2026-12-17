@@ -9,8 +9,10 @@ import {
   messageForKickoff,
   messageForWeeklyRecap,
   messageForLeagueWarning,
+  messageForInactiveWarning,
   notifyKickoffs,
   notifyLeagueWarnings,
+  notifyInactiveWarnings,
   messageForMorning,
   messageForOpenVoid,
   notifyWeeklyRecap,
@@ -872,6 +874,22 @@ describe('messageForLeagueWarning', () => {
   });
 });
 
+describe('messageForInactiveWarning', () => {
+  it('names the places and says one ticket leaves inactivity', () => {
+    const m = messageForInactiveWarning({ accountId: 'b', division: 2, places: 4 });
+    expect(m.title).toBe('Podes descer de divisão');
+    expect(m.body).toContain('fundo da 2ª divisão');
+    expect(m.body).toContain('descem 4 lugares');
+    expect(m.body).toContain('Basta fechar um bilhete para saíres da inatividade');
+    expect(m.tag).toBe('betbet-rel-b');
+  });
+
+  it('uses the singular when only one place goes down', () => {
+    const m = messageForInactiveWarning({ accountId: 'b', division: 1, places: 1 });
+    expect(m.body).toContain('desce 1 lugar');
+  });
+});
+
 describe('notifyLeagueWarnings', () => {
   it('returns zeros without config', async () => {
     const store = memoryStore();
@@ -882,6 +900,16 @@ describe('notifyLeagueWarnings', () => {
     const store = memoryStore();
     const r = await notifyLeagueWarnings(store, [], { publicKey: 'k', privateJwk: {}, subject: 's' });
     expect(r).toEqual({ sent: 0, failed: 0, gone: 0 });
+  });
+});
+
+describe('notifyInactiveWarnings', () => {
+  it('returns zeros without config or warnings', async () => {
+    const store = memoryStore();
+    expect(await notifyInactiveWarnings(store, [{ accountId: 'a' }], null)).toEqual({ sent: 0, failed: 0, gone: 0 });
+    expect(
+      await notifyInactiveWarnings(store, [], { publicKey: 'k', privateJwk: {}, subject: 's' }),
+    ).toEqual({ sent: 0, failed: 0, gone: 0 });
   });
 });
 

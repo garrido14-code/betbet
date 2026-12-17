@@ -16,6 +16,7 @@ import {
   weekKeyOf,
   monthKeyOf,
   isWarningDay,
+  isInactiveWarningDay,
 } from './api.js';
 
 function reg(store, i) {
@@ -481,6 +482,115 @@ describe('Sunday warning in the tick', () => {
 
     expect((await tick(store)).status).toBe(200);
     expect(attempts.length).toBe(6);
+  });
+});
+
+describe('Inactive warning in the tick', () => {
+  const FRIDAY = Date.parse('2026-12-11T12:00:00Z');
+  const SUNDAY = Date.parse('2026-12-13T12:00:00Z');
+
+  async function setup({ lower = true } = {}) {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(FRIDAY));
+    const store = memoryStore();
+    const add = async (i, division, xp, active = true) => {
+      await reg(store, i);
+      await store.setDivision(`u${i}`, division);
+      if (active) await store.recordLeagueXp(`u${i}`, xp, FRIDAY, 1);
+      await store.savePushSub(
+        `u${i}`,
+        { endpoint: `https://push.example/${i}`, p256dh: 'p'.repeat(80), auth: 'a'.repeat(20) },
+        FRIDAY,
+      );
+    };
+    for (let i = 0; i < 10; i += 1) await add(i, 2, 100 - i);
+    await add(10, 2, 0, false);
+    await add(11, 2, 0, false);
+    if (lower) {
+      await add(98, 3, 5);
+      await add(99, 3, 6);
+    }
+    await store.setLeagueState('divisionsAssignedV1', '1');
+    return store;
+  }
+
+  function track(store) {
+    const attempts = [];
+    const original = store.notePushDelivery.bind(store);
+    store.notePushDelivery = async (endpoint, accountId, status, now) => {
+      attempts.push({ endpoint, accountId, status });
+      return original(endpoint, accountId, status, now);
+    };
+    return attempts;
+  }
+
+  function tick(store) {
+    return handleApi(
+      new Request('https://betbet.test/api/tick', {
+        method: 'GET',
+        headers: { authorization: 'Bearer segredo' },
+      }),
+      store,
+      {
+        tickToken: 'segredo',
+        tick: async () => null,
+        push: { publicKey: 'k', privateJwk: { d: 'd', x: 'x', y: 'y' }, subject: 's' },
+      },
+    );
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('warns only inactive players at risk, once on Friday', async () => {
+    const store = await setup();
+    const attempts = track(store);
+
+    expect((await tick(store)).status).toBe(200);
+    expect(attempts.map((a) => a.accountId).sort()).toEqual(['u10', 'u11']);
+    expect(await store.getLeagueState('lastInactiveWarningWeek')).toBe(weekKeyOf(FRIDAY));
+
+    vi.setSystemTime(new Date('2026-12-11T21:00:00Z'));
+    expect((await tick(store)).status).toBe(200);
+    expect(attempts.length).toBe(2);
+  });
+
+  it('does not block the Sunday warning', async () => {
+    const store = await setup();
+    const attempts = track(store);
+
+    await tick(store);
+    expect(attempts.length).toBe(2);
+    vi.setSystemTime(new Date(SUNDAY));
+    await tick(store);
+    expect(attempts.length).toBe(8);
+  });
+
+  it('stays quiet when no descent is possible', async () => {
+    const store = await setup({ lower: false });
+    const attempts = track(store);
+
+    expect((await tick(store)).status).toBe(200);
+    expect(attempts.length).toBe(0);
+  });
+});
+
+describe('isInactiveWarningDay', () => {
+  it('warns on Friday', () => {
+    expect(isInactiveWarningDay(Date.parse('2026-12-11T00:05:00Z'))).toBe(true);
+    expect(isInactiveWarningDay(Date.parse('2026-12-11T22:00:00Z'))).toBe(true);
+  });
+
+  it('stays quiet on the other days', () => {
+    expect(isInactiveWarningDay(Date.parse('2026-12-10T09:00:00Z'))).toBe(false); // Thursday
+    expect(isInactiveWarningDay(Date.parse('2026-12-12T09:00:00Z'))).toBe(false); // Saturday
+    expect(isInactiveWarningDay(Date.parse('2026-12-13T09:00:00Z'))).toBe(false); // Sunday
+  });
+
+  it('follows the Lisbon calendar, not UTC', () => {
+    // Thursday 23:30 UTC is already Friday in Lisbon in summer (UTC+1).
+    expect(isInactiveWarningDay(Date.parse('2026-07-09T23:30:00Z'))).toBe(true);
   });
 });
 

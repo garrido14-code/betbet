@@ -28,6 +28,7 @@ import {
 import {
   TEST_KIND,
   flushMorning,
+  notifyInactiveWarnings,
   notifyKickoffs,
   notifyLeagueWarnings,
   notifyOpenVoids,
@@ -1820,6 +1821,20 @@ async function tick(store, origin, options, source = 'primary') {
   if (options.push) {
     try {
       const now = Date.now();
+      // Inactive warning: once per week on Friday, for players without a
+      // closed ticket at the bottom with a possible descent. It gives them the
+      // weekend to close a ticket and leave inactivity before Sunday's warning.
+      if (isInactiveWarningDay(now)) {
+        const currentWeek = weekKeyOf(now);
+        const last = await store.getLeagueState('lastInactiveWarningWeek');
+        if (last !== currentWeek) {
+          const warnings = (await computeLeagueWarnings(store, now)).filter(
+            (w) => w.kind === 'relegation' && w.inactive && (Number(w.places) || 0) > 0,
+          );
+          if (warnings.length > 0) await notifyInactiveWarnings(store, warnings, options.push, { now });
+          await store.setLeagueState('lastInactiveWarningWeek', currentWeek);
+        }
+      }
       if (isWarningDay(now)) {
         const currentWeek = weekKeyOf(now);
         // Its own mark: a warning from the old mid-week pass must not stop the
@@ -2019,6 +2034,14 @@ export function monthKeyOf(ms) {
  */
 export function isWarningDay(ms) {
   return new Date(lisbonDateStr(ms) + 'T12:00:00Z').getUTCDay() === 0;
+}
+
+/**
+ * The day the inactivity warning goes out: Friday, so an inactive player still
+ * has the weekend to close a ticket and leave the descent before Sunday.
+ */
+export function isInactiveWarningDay(ms) {
+  return new Date(lisbonDateStr(ms) + 'T12:00:00Z').getUTCDay() === 5;
 }
 
 /** The share of its XP a player keeps in the monthly table, by division. */
@@ -2557,6 +2580,7 @@ export async function computeLeagueWarnings(store, now) {
         accountId: id,
         kind: 'relegation',
         division: div,
+        places: zone.down?.places ?? 0,
         inactive,
         gap: inactive || !zone.down ? 0 : Math.max(0, zone.down.xp - (xpOf.get(id) || 0)),
       });
