@@ -164,6 +164,56 @@ describe('a player card', () => {
     ]);
   });
 
+  it('updates a pending legacy snapshot once the server ledger has a final result', async () => {
+    const store = memoryStore();
+    const saveTerms = store.rememberBetTerms;
+    const saveSnapshots = store.saveCardSnapshots;
+    store.rememberBetTerms = undefined;
+    store.saveCardSnapshots = undefined;
+    let registered;
+    try {
+      registered = await register(store, { nickname: 'ana', payload: bank(228, [openBet]) });
+    } finally {
+      store.rememberBetTerms = saveTerms;
+      store.saveCardSnapshots = saveSnapshots;
+    }
+    const account = await registered.json();
+    expect((await send(store, 'GET', '/sync', { token: account.token })).status).toBe(200);
+    expect((await store.cardSnapshots(account.accountId))[0]).toMatchObject({ status: 'pending' });
+
+    const kickoff = Date.parse('2026-11-26T20:00:00Z');
+    await store.syncLegs(
+      account.accountId,
+      [
+        {
+          betId: openBet.id,
+          matchId: '401',
+          league: 'eng.1',
+          day: '20261126',
+          market: 'home',
+          kickoff,
+        },
+      ],
+      kickoff,
+    );
+    await store.settleLeg({
+      accountId: account.accountId,
+      betId: openBet.id,
+      matchId: '401',
+      status: 'won',
+      score: '2-0',
+      now: kickoff + 3 * 60 * 60 * 1000,
+      realKickoff: kickoff,
+    });
+
+    const bia = await (await register(store, { nickname: 'bia', ip: '203.0.113.44' })).json();
+    const body = await (await send(store, 'GET', '/players/ana', { token: bia.token })).json();
+    expect(body.settled).toEqual([
+      expect.objectContaining({ id: openBet.id, status: 'won', stake: 10, odds: 2, payout: 20, finalScore: '2-0' }),
+    ]);
+    expect((await store.cardSnapshots(account.accountId))[0]).toMatchObject({ status: 'won', payout: 20 });
+  });
+
   it('freezes legacy tickets on the first sync so a changed backup cannot alter them', async () => {
     const store = memoryStore();
     const legacy = { ...settledBet('won', 20, 40), id: 'b-legacy' };

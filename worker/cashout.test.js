@@ -486,6 +486,40 @@ describe('cash-out priced by the server', () => {
     expect((await store.claimScores(account.accountId)).has('b-1')).toBe(false);
   });
 
+  it('reads the scoreboard again on confirmation, even inside the quote cache', async () => {
+    const boardNow = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(board(0, 0)), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(board(1, 0)), { status: 200 }));
+    const options = { fetch: boardNow };
+    const quote = await (
+      await send(store, 'POST', '/cashout/quote', { body: { betId: 'b-1' }, token: account.token, options })
+    ).json();
+    expect(boardNow).toHaveBeenCalledTimes(1);
+
+    const confirm = await send(store, 'POST', '/cashout/confirm', {
+      body: { betId: 'b-1', offerId: quote.offerId },
+      token: account.token,
+      options,
+    });
+    expect(boardNow).toHaveBeenCalledTimes(2);
+    expect(confirm.status).toBe(409);
+    expect((await confirm.json()).code).toBe('changed');
+  });
+
+  it('validates a deferred ticket in the background sweep without waiting for another sync', async () => {
+    const fresh = memoryStore();
+    const future = new Date(NOW + 60 * 60 * 1000).toISOString();
+    const futureBet = bet({ legs: [leg({ kickoff: future })] });
+    const down = vi.fn(async () => new Response('down', { status: 503 }));
+    const deferred = await openAccount(fresh, bank([futureBet]), { fetch: down });
+    expect(await fresh.betTerms(deferred.accountId, 'b-1')).toBeNull();
+
+    const result = await sweep(fresh, { now: NOW + 1000, fetch: feed(board()) });
+    expect(result.deferredValidated).toBeGreaterThanOrEqual(1);
+    expect(await fresh.betTerms(deferred.accountId, 'b-1')).not.toBeNull();
+  });
+
   it('gives no quote when the feed does not answer', async () => {
     const down = vi.fn(async () => {
       throw new Error('offline');

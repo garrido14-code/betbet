@@ -490,16 +490,34 @@ export function finalizeMonthIfNeeded(
 ): Promise<{ finalized: boolean; month?: string; months: string[] }>;
 export function finalizeLeagues(store: SyncStore, now: number): Promise<{ week: unknown; month: unknown }>;
 export function finalizeLeaguesAndNotify(store: SyncStore, now: number, push?: unknown): Promise<{ week: unknown; month: unknown }>;
-export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{ accountId: string; kind: 'promotion' | 'relegation'; division: number }[]>;
+export function computeLeagueWarnings(store: SyncStore, now: number): Promise<{
+  accountId: string;
+  kind: 'promotion' | 'relegation';
+  division: number;
+  inactive?: boolean;
+  gap?: number;
+}[]>;
 /** The promotion order of the week end: weekly XP down, wins down, nickname up. */
 export function weeklyOrder<T extends { nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>(
   players: T[],
 ): T[];
+/** The weekly list: active players first, inactive players at the bottom. */
+export function weeklyDisplayOrder<T extends { nickname?: string; weeklyXp?: number; weeklySettled?: number; wins?: number }>(
+  players: T[],
+): T[];
+/** How many places move across each division boundary. */
+export function divisionMoves(
+  byDiv: Map<number, Array<{ weeklyXp?: number; weeklySettled?: number }>>,
+  lastDivision: number,
+  options?: { profitWeek?: boolean },
+): Map<number, { up: number; down: number }>;
 /** How many places the week end moves in one division, under the one ladder rule. */
 export function divisionPlaces(
   players: unknown[],
   division: number,
   lastDivision: number,
+  lowerPlayers?: unknown[] | null,
+  options?: { profitWeek?: boolean },
 ): { up: number; down: number };
 /** The two cut lines of one division, read with the orders the week end moves on. */
 export function divisionCuts(
@@ -507,6 +525,11 @@ export function divisionCuts(
   division: number,
   lastDivision: number,
   at?: number,
+  options?: {
+    moves?: Map<number, { up: number; down: number }>;
+    profitWeek?: boolean;
+    lowerPlayers?: unknown[] | null;
+  },
 ): {
   division: number;
   players: number;

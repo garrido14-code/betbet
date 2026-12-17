@@ -80,10 +80,10 @@ export interface WeekCuts {
 }
 
 /**
- * The rows the lines split in a weekly list already sorted by `weeklyOrder`: the
- * index of the last row that goes up, and the index of the first that goes down.
- * Inactive rows are skipped, because the week end cannot move them, so a frozen
- * player at the bottom is never drawn inside the descent zone.
+ * The rows the lines split in a weekly list already sorted with active players
+ * first and inactive players at the bottom. The promotion line is after the
+ * last active place that goes up; the descent line is before the last `down`
+ * rows, which include the inactive players at the bottom.
  */
 export function weekCutIndexes(rows: LeaderRow[], zone: DivisionZone | null): WeekCuts {
   const none: WeekCuts = { up: null, down: null };
@@ -94,10 +94,10 @@ export function weekCutIndexes(rows: LeaderRow[], zone: DivisionZone | null): We
   const up = zone.up?.places ?? 0;
   const down = zone.down?.places ?? 0;
   // Zones that would overlap are not drawn: a short list has no middle to mark.
-  if (up + down > active.length) return none;
+  if (up > active.length || up + down > rows.length) return none;
   return {
     up: up > 0 ? { after: active[up - 1], places: up } : null,
-    down: down > 0 ? { before: active[active.length - down], places: down } : null,
+    down: down > 0 ? { before: rows.length - down, places: down } : null,
   };
 }
 
@@ -112,7 +112,10 @@ export function weekZoneLines(
 ): ZoneLine[] {
   if (!you || !zone) return [];
   if ((Number(you.weeklySettled) || 0) < 1) {
-    return [{ tone: 'idle', text: 'Sem bilhetes fechados esta semana: não sobes nem desces.' }];
+    if (you.weeklyZone === 'down') {
+      return [{ tone: 'down', text: 'Sem bilhetes fechados esta semana: desces de divisão.' }];
+    }
+    return [{ tone: 'idle', text: 'Sem bilhetes fechados esta semana: ficas na divisão.' }];
   }
   const lines: ZoneLine[] = [];
   if (you.weeklyZone === 'up') {

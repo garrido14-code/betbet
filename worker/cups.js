@@ -9,6 +9,7 @@
  */
 
 import { feedDayKey, spentNow, writeGuard } from './feed.js';
+import { bumpFeedCall } from './feed-metrics.js';
 import { modelOdds } from './portugal.js';
 
 export const CUP_LEAGUES = [
@@ -173,7 +174,11 @@ export async function handleCupsFeed(request, ctx, deps = {}) {
   if (day !== 'live' && !/^\d{8}$/.test(day)) return reply({ error: 'dia inválido' }, 400);
 
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const baseFetch = deps.fetchImpl ?? fetch;
+  const fetchImpl = async (url, init) => {
+    bumpFeedCall('cups', 'cup');
+    return baseFetch(url, init);
+  };
   const store = deps.store;
   // A hand refresh on the live screen asks for the boards now, past the copy
   // the poll shares, the same as the ESPN feed. The write guard still decides:

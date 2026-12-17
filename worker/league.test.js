@@ -10,6 +10,7 @@ import {
   resetLeagueMigration,
   computeLeagueWarnings,
   divisionCuts,
+  divisionMoves,
   weeklyOrder,
   memoryStore,
   weekKeyOf,
@@ -83,9 +84,14 @@ describe('weekly finalization promotion/demotion/prizes', () => {
       const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
       await store.recordLeagueXp(`u${i}`, xp, past, 1);
     }
-    // A division below 1, so the first division is not the last one.
+    // A division below 1, so the first division is not the last one, with
+    // enough active players to receive the two demoted places.
+    await reg(store, 98);
     await reg(store, 99);
+    await store.setDivision('u98', 2);
     await store.setDivision('u99', 2);
+    await store.recordLeagueXp('u98', 10, past, 1);
+    await store.recordLeagueXp('u99', 10, past, 1);
     // set marker to past week
     await store.setLeagueState('lastFinalizedWeek', weekKeyOf(past));
   });
@@ -121,8 +127,13 @@ describe('the profit week (from 21 December 2026)', () => {
       // All twelve lost: the least negative XP is the best of the week.
       await store.recordLeagueXp(`u${i}`, -(i + 1), AT, 1);
     }
+    // Division 3 has two active players to receive the two demoted places.
+    await reg(store, 98);
     await reg(store, 99);
+    await store.setDivision('u98', 3);
     await store.setDivision('u99', 3);
+    await store.recordLeagueXp('u98', 5, AT, 1);
+    await store.recordLeagueXp('u99', 6, AT, 1);
     const players = (await store.allAccounts()).filter((row) => Number(row.division) === 2);
     const cuts = divisionCuts(players, 2, 3, AT);
     expect(cuts.up).toEqual({ places: 2, xp: -2 });
@@ -384,24 +395,27 @@ describe('Sunday warning in the tick', () => {
   const SUNDAY = Date.parse('2026-12-13T12:00:00Z');
   const SUNDAY_LATE = Date.parse('2026-12-13T21:30:00Z');
 
-  /** Twelve active players in division 2, one player below them, one phone each. */
+  /** Three divisions with active players, one phone each. */
   async function setup() {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(SUNDAY));
     const store = memoryStore();
-    for (let i = 0; i < 12; i += 1) await reg(store, i);
-    for (let i = 0; i < 12; i += 1) {
-      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+    const add = async (i, division, xp) => {
+      await reg(store, i);
+      await store.setDivision(`u${i}`, division);
       await store.recordLeagueXp(`u${i}`, xp, SUNDAY, 1);
-      await store.setDivision(`u${i}`, 2);
       await store.savePushSub(
         `u${i}`,
         { endpoint: `https://push.example/${i}`, p256dh: 'p'.repeat(80), auth: 'a'.repeat(20) },
         SUNDAY,
       );
+    };
+    for (let i = 0; i < 12; i += 1) {
+      const xp = i < 3 ? 100 - i * 10 : i < 10 ? 50 : 0;
+      await add(i, 2, xp);
     }
-    await reg(store, 99);
-    await store.setDivision('u99', 3);
+    await add(98, 3, 5);
+    await add(99, 3, 6);
     // The one-time division migration would reshuffle the board by total XP;
     // a live store has this mark already.
     await store.setLeagueState('divisionsAssignedV1', '1');
@@ -438,18 +452,25 @@ describe('Sunday warning in the tick', () => {
     vi.useRealTimers();
   });
 
-  it('warns the two promotion and the two relegation places once, not twice', async () => {
+  it('warns the promotion and relegation places once, not twice', async () => {
     const store = await setup();
     const attempts = track(store);
 
     expect((await tick(store)).status).toBe(200);
-    expect(attempts.length).toBe(4);
-    expect(attempts.map((a) => a.accountId).sort()).toEqual(['u0', 'u1', 'u10', 'u11']);
+    expect(attempts.length).toBe(6);
+    expect(attempts.map((a) => a.accountId).sort()).toEqual([
+      'u0',
+      'u1',
+      'u10',
+      'u11',
+      'u98',
+      'u99',
+    ]);
 
     // A second tick later the same Sunday finds the week already warned.
     vi.setSystemTime(new Date(SUNDAY_LATE));
     expect((await tick(store)).status).toBe(200);
-    expect(attempts.length).toBe(4);
+    expect(attempts.length).toBe(6);
   });
 
   it('is not blocked by the old Wednesday mark', async () => {
@@ -459,7 +480,7 @@ describe('Sunday warning in the tick', () => {
     const attempts = track(store);
 
     expect((await tick(store)).status).toBe(200);
-    expect(attempts.length).toBe(4);
+    expect(attempts.length).toBe(6);
   });
 });
 
@@ -497,7 +518,7 @@ describe('computeLeagueWarnings', () => {
     // move everyone to division 2 so promotion applies
     for (let i = 0; i < 12; i += 1) await store.setDivision(`u${i}`, 2);
     const warnings = await computeLeagueWarnings(store, Date.now());
-    const promos = warnings.filter((w) => w.kind === 'promotion');
+    const promos = warnings.filter((w) => w.kind === 'promotion' && w.division === 2);
     expect(promos.length).toBe(2);
     for (const w of promos) {
       expect(w.division).toBe(2);
@@ -506,15 +527,20 @@ describe('computeLeagueWarnings', () => {
 
   it('reports the XP still missing on each line', async () => {
     for (let i = 0; i < 12; i += 1) await store.setDivision(`u${i}`, 2);
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    await reg(store, 98);
     await reg(store, 99);
+    await store.setDivision('u98', 3);
     await store.setDivision('u99', 3);
+    await store.recordLeagueXp('u98', 5, past, 1);
+    await store.recordLeagueXp('u99', 6, past, 1);
     const warnings = await computeLeagueWarnings(store, Date.now());
-    const promo = warnings.filter((w) => w.kind === 'promotion');
+    const promo = warnings.filter((w) => w.kind === 'promotion' && w.division === 2);
     // u0 has 100 XP and the last place that goes up has 90: 10 above the line.
     expect(promo.find((w) => w.accountId === 'u0').gap).toBe(10);
     expect(promo.find((w) => w.accountId === 'u1').gap).toBe(0);
     // The last safe place sits at 50 XP, and both demotees have 0.
-    const rel = warnings.filter((w) => w.kind === 'relegation');
+    const rel = warnings.filter((w) => w.kind === 'relegation' && w.division === 2);
     expect(rel.length).toBe(2);
     for (const w of rel) expect(w.gap).toBe(50);
   });
@@ -528,10 +554,15 @@ describe('computeLeagueWarnings', () => {
   it('warns bottom 2 active players of relegation when division has >= 10', async () => {
     // The last division never descends, so a division above it must exist.
     for (let i = 0; i < 12; i += 1) await store.setDivision(`u${i}`, 2);
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    await reg(store, 98);
     await reg(store, 99);
+    await store.setDivision('u98', 3);
     await store.setDivision('u99', 3);
+    await store.recordLeagueXp('u98', 5, past, 1);
+    await store.recordLeagueXp('u99', 6, past, 1);
     const warnings = await computeLeagueWarnings(store, Date.now());
-    const rels = warnings.filter((w) => w.kind === 'relegation');
+    const rels = warnings.filter((w) => w.kind === 'relegation' && w.division === 2);
     expect(rels.length).toBe(2);
     // u10, u11 are the zero-xp active players at the bottom
     const ids = rels.map((w) => w.accountId).sort();
@@ -585,9 +616,13 @@ describe('computeLeagueWarnings', () => {
       // Same weekly XP and same wins: only the nickname decides who goes down.
       await tied.recordLeagueXp(`u${i}`, 20, past, 1);
     }
-    // A division below 2, so 2 is not the last one.
+    // A division below 2, so 2 is not the last one, with two active players.
+    await reg(tied, 98);
     await reg(tied, 99);
+    await tied.setDivision('u98', 3);
     await tied.setDivision('u99', 3);
+    await tied.recordLeagueXp('u98', 5, past, 1);
+    await tied.recordLeagueXp('u99', 6, past, 1);
     const players = (await tied.allAccounts()).filter((row) => Number(row.division) === 2);
     const cuts = divisionCuts(players, 2, 3);
     expect(cuts.up).toEqual({ places: 2, xp: 20 });
@@ -623,8 +658,7 @@ describe('computeLeagueWarnings', () => {
     }
   });
 
-  it('ignores inactive players (frozen) in relegation', async () => {
-    // rebuild a scenario where u10,u11 have 0 settled (inactive) -> not eligible for demotion
+  it('demotes inactive players at the bottom and warns them', async () => {
     const s = memoryStore();
     for (let i = 0; i < 12; i += 1) await reg(s, i);
     const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
@@ -634,14 +668,48 @@ describe('computeLeagueWarnings', () => {
       await s.recordLeagueXp(`u${i}`, xp, past, 1);
     }
     for (let i = 10; i < 12; i += 1) await s.setDivision(`u${i}`, 2);
+    await reg(s, 98);
     await reg(s, 99);
+    await s.setDivision('u98', 3);
     await s.setDivision('u99', 3);
-    // u10,u11 left inactive (no recordLeagueXp)
+    await s.recordLeagueXp('u98', 5, past, 1);
+    await s.recordLeagueXp('u99', 6, past, 1);
     const warnings = await computeLeagueWarnings(s, Date.now());
-    const rels = warnings.filter((w) => w.kind === 'relegation');
-    // only active bottom players warned; inactive frozen ones excluded
-    expect(rels.length).toBeLessThanOrEqual(2);
-    expect(rels.map((w) => w.accountId)).not.toContain('u10');
-    expect(rels.map((w) => w.accountId)).not.toContain('u11');
+    const rels = warnings.filter((w) => w.kind === 'relegation' && w.division === 2);
+    expect(rels.map((w) => w.accountId).sort()).toEqual(['u10', 'u11']);
+    for (const w of rels) expect(w.inactive).toBe(true);
+  });
+
+  it('sends four inactive players down and promotes four active players from below', async () => {
+    const s = memoryStore();
+    const past = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 12; i += 1) {
+      await reg(s, i);
+      await s.setDivision(`u${i}`, 2);
+      if (i < 8) await s.recordLeagueXp(`u${i}`, 100 - i, past, 1);
+    }
+    for (let i = 20; i < 24; i += 1) {
+      await reg(s, i);
+      await s.setDivision(`u${i}`, 3);
+      await s.recordLeagueXp(`u${i}`, 50 - i, past, 1);
+    }
+    const byDiv = new Map();
+    for (const row of await s.allAccounts()) {
+      const d = Number(row.division) || 1;
+      if (!byDiv.has(d)) byDiv.set(d, []);
+      byDiv.get(d).push(row);
+    }
+    const moves = divisionMoves(byDiv, 3, { profitWeek: true });
+    const cuts = divisionCuts(byDiv.get(2), 2, 3, Date.now(), { moves, profitWeek: true });
+    expect(cuts.down.places).toBe(4);
+    expect(cuts.downIds.sort()).toEqual(['u10', 'u11', 'u8', 'u9']);
+    expect(cuts.up.places).toBe(2);
+    const upCuts = divisionCuts(byDiv.get(3), 3, 3, Date.now(), { moves, profitWeek: true });
+    expect(upCuts.up.places).toBe(4);
+
+    await finalizeWeek(s, weekKeyOf(past));
+    const after = new Map((await s.allAccounts()).map((row) => [row.id, Number(row.division)]));
+    for (const id of ['u8', 'u9', 'u10', 'u11']) expect(after.get(id)).toBe(3);
+    for (const id of ['u20', 'u21', 'u22', 'u23']) expect(after.get(id)).toBe(2);
   });
 });

@@ -864,6 +864,12 @@ describe('messageForLeagueWarning', () => {
     const m = messageForLeagueWarning({ accountId: 'b', kind: 'relegation', division: 1, gap: 0 });
     expect(m.body).toContain('o desempate decide');
   });
+  it('tells an inactive player that they go down', () => {
+    const m = messageForLeagueWarning({ accountId: 'b', kind: 'relegation', division: 2, inactive: true });
+    expect(m.title).toBe('Vais descer de divisão');
+    expect(m.body).toContain('Sem bilhetes fechados esta semana');
+    expect(m.body).toContain('2ª divisão');
+  });
 });
 
 describe('notifyLeagueWarnings', () => {

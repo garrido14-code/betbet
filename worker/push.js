@@ -763,6 +763,14 @@ export function messageForLeagueWarning(warning) {
       tag: `betbet-promo-${warning?.accountId ?? ''}`,
     };
   }
+  if (warning?.inactive) {
+    return {
+      title: 'Vais descer de divisão',
+      body: `Sem bilhetes fechados esta semana: desces da ${division}ª divisão. Toca para ver o ranking.`,
+      url: '/',
+      tag: `betbet-rel-${warning?.accountId ?? ''}`,
+    };
+  }
   const where =
     gap > 0
       ? `Faltam ${xpText(gap)} XP para saíres da zona de descida da ${division}ª divisão.`
@@ -789,6 +797,27 @@ export async function notifyLeagueWarnings(store, warnings, config, options = {}
  */
 export async function notifyWeeklyRecap(store, recaps, config, options = {}) {
   return notifyOnePerAccount(store, recaps, messageForWeeklyRecap, config, options);
+}
+
+/** The push for tickets the server validated later, without a new phone sync. */
+export function messageForValidation(item) {
+  const resolved = Math.max(0, Number(item?.resolved) || 0);
+  const refused = Math.max(0, Number(item?.refused) || 0);
+  const approved = Math.max(0, resolved - refused);
+  const parts = [];
+  if (approved > 0) parts.push(`${approved} bilhete(s) validado(s).`);
+  if (refused > 0) parts.push(`${refused} bilhete(s) não passaram a validação.`);
+  return {
+    title: approved > 0 ? 'Bilhetes validados' : 'Bilhetes recusados',
+    body: `${parts.join(' ')} Toca para abrir a app.`,
+    url: '/',
+    tag: `betbet-validation-${item?.accountId ?? ''}`,
+  };
+}
+
+/** Tells the phone that a deferred validation pass reached a verdict. */
+export async function notifyValidation(store, items, config, options = {}) {
+  return notifyOnePerAccount(store, items, messageForValidation, config, options);
 }
 
 /** The VAPID material from the environment, or null when it is not configured. */

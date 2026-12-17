@@ -18,6 +18,7 @@
 
 import { adminHeaderAuthorised } from './api.js';
 import { feedDayKey, spentNow, writeGuard } from './feed.js';
+import { bumpFeedCall } from './feed-metrics.js';
 import {
   ODDS_LEAGUES,
   TOTAL_LINE,
@@ -1080,7 +1081,11 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
   if (day !== 'live' && !/^\d{8}$/.test(day)) return reply({ error: 'dia inválido' }, 400);
 
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const baseFetch = deps.fetchImpl ?? fetch;
+  const fetchImpl = async (url, init) => {
+    bumpFeedCall('portugal', 'pt');
+    return baseFetch(url, init);
+  };
   const store = deps.store;
   // A hand refresh on the live screen asks for both boards now, past the copy
   // the poll shares, the same as the ESPN feed. The write guard still decides:

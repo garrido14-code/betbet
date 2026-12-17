@@ -4,6 +4,7 @@
   "modules": [
     { "name": "worker/index.js", "type": "esm", "path": "./worker/index.js" },
     { "name": "worker/api.js", "type": "esm", "path": "./worker/api.js" },
+    { "name": "worker/feed-metrics.js", "type": "esm", "path": "./worker/feed-metrics.js" },
     { "name": "worker/push.js", "type": "esm", "path": "./worker/push.js" },
     { "name": "worker/feed.js", "type": "esm", "path": "./worker/feed.js" },
     { "name": "worker/portugal.js", "type": "esm", "path": "./worker/portugal.js" },

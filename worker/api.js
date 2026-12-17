@@ -14,16 +14,31 @@ import { PORTUGAL_LEAGUES, fetchPortugalEvents, fetchPortugalScores } from './po
 import { CUP_LEAGUES, fetchCupEvents } from './cups.js';
 import { buildMarkets, cashOutValue, parseEvent } from '../shared/market.js';
 import {
+  feedMetrics,
+  bumpMetric,
+  bumpFeedCall,
+  flushFeedMetrics as flushSharedFeedMetrics,
+  sharedFeedTraffic as readSharedFeedTraffic,
+  resetFeedMetrics,
+  feedMetricsSnapshot,
+  d1FeedTraffic,
+  METRIC_KEYS,
+  FEED_ALERT_WINDOW_MS,
+} from './feed-metrics.js';
+import {
   TEST_KIND,
   flushMorning,
   notifyKickoffs,
   notifyLeagueWarnings,
   notifyOpenVoids,
   notifySettled,
+  notifyValidation,
   notifyWeeklyRecap,
   queueForMorning,
   quietHours,
 } from './push.js';
+
+export { resetFeedMetrics, feedMetricsSnapshot };
 
 /**
  * Leagues that are "external" for the ESPN feed but still have a dedicated
@@ -176,6 +191,7 @@ const RATE = {
 const FEED_RATE = {
   cashout: { account: 20, ip: 40, windowMs: 10 * 60 * 1000 },
   terms: { account: 20, ip: 40, windowMs: 10 * 60 * 1000 },
+  late: { account: 20, ip: 40, windowMs: 10 * 60 * 1000 },
 };
 
 /** The room's one control: how long a message may be, and how many poll a page. */
@@ -299,79 +315,14 @@ async function spendFeedBudget(request, store, name, accountId) {
   return { retryAfter: Math.max(1, Math.ceil((Math.max(...blocked) - now) / 1000)) };
 }
 
-/** Counters waiting to be added to the shared daily row; no user data. */
-const feedMetrics = {
-  httpCalls: 0,
-  cacheHits: 0,
-  cacheMisses: 0,
-  coalesced: 0,
-  rateLimited: 0,
-  unavailable: 0,
-  budgetStops: 0,
-};
-const FEED_METRIC_KEYS = Object.keys(feedMetrics);
-
-function trafficFrom(source, extra = {}) {
-  const out = { ...extra };
-  for (const key of FEED_METRIC_KEYS) out[key] = Number(source?.[key]) || 0;
-  out.alert = out.unavailable > 0 || out.rateLimited > 0 || out.budgetStops > 0;
-  return out;
+/** Flushes the local traffic counters for today; the shared module does the rest. */
+async function flushFeedMetrics(store, options = {}) {
+  return flushSharedFeedMetrics(store, feedDayKey(), options);
 }
 
-export function resetFeedMetrics() {
-  for (const key of FEED_METRIC_KEYS) feedMetrics[key] = 0;
-}
-
-/** The pending local counters only; the shared snapshot also reads the store. */
-export function feedMetricsSnapshot() {
-  return trafficFrom(feedMetrics);
-}
-
-function drainFeedMetrics() {
-  const delta = {};
-  let any = false;
-  for (const key of FEED_METRIC_KEYS) {
-    if (feedMetrics[key] > 0) {
-      delta[key] = feedMetrics[key];
-      feedMetrics[key] = 0;
-      any = true;
-    }
-  }
-  return any ? delta : null;
-}
-
-function restoreFeedMetrics(delta) {
-  for (const key of FEED_METRIC_KEYS) feedMetrics[key] += Number(delta?.[key]) || 0;
-}
-
-/** Adds one request's counters to the shared daily row (one write per request). */
-async function flushFeedMetrics(store) {
-  const delta = drainFeedMetrics();
-  if (!delta) return;
-  if (!store || typeof store.addFeedTraffic !== 'function') {
-    restoreFeedMetrics(delta);
-    return;
-  }
-  try {
-    await store.addFeedTraffic(feedDayKey(), delta);
-  } catch {
-    restoreFeedMetrics(delta);
-  }
-}
-
-/** The day's counters summed across every instance, with the local pending delta. */
+/** The day's counters summed across every instance, with alerts and pending deltas. */
 async function sharedFeedTraffic(store) {
-  await flushFeedMetrics(store);
-  let row = null;
-  if (store && typeof store.feedTraffic === 'function') {
-    try {
-      row = await store.feedTraffic(feedDayKey());
-    } catch {
-      row = null;
-    }
-  }
-  if (!row) return feedMetricsSnapshot();
-  return trafficFrom(row, { day: row.day });
+  return readSharedFeedTraffic(store, feedDayKey());
 }
 
 function feedLimited(limit, origin) {
@@ -733,15 +684,17 @@ async function leaderboard(request, store, origin) {
     byDiv.get(d).push(row);
   }
   const lastDivision = Math.max(1, ...byDiv.keys());
+  const profitWeek = usesProfitRule(at);
+  const moves = divisionMoves(byDiv, lastDivision, { profitWeek });
   const zones = [...byDiv.keys()]
     .sort((a, b) => a - b)
     .map((d) => {
-      const cuts = divisionCuts(byDiv.get(d), d, lastDivision, at);
+      const cuts = divisionCuts(byDiv.get(d), d, lastDivision, at, { moves, profitWeek });
       return { division: cuts.division, players: cuts.players, up: cuts.up, down: cuts.down };
     });
   const inDivision = byDiv.get(division) ?? [];
-  const zone = divisionCuts(inDivision, division, lastDivision, at);
-  const weeklyRank = weeklyOrder(inDivision).findIndex((row) => row.id === account.id) + 1 || null;
+  const zone = divisionCuts(inDivision, division, lastDivision, at, { moves, profitWeek });
+  const weeklyRank = weeklyDisplayOrder(inDivision).findIndex((row) => row.id === account.id) + 1 || null;
   const weeklyZone = zone.upIds.includes(account.id)
     ? 'up'
     : zone.downIds.includes(account.id)
@@ -784,6 +737,7 @@ function legacyCardRow(bet) {
       .filter((leg) => leg && typeof leg === 'object')
       .slice(0, 12)
       .map((leg) => ({
+        matchId: typeof leg.matchId === 'string' ? leg.matchId : '',
         market: String(leg.market ?? ''),
         label: String(leg.label ?? ''),
         odds: Number(leg.odds) || 0,
@@ -794,6 +748,88 @@ function legacyCardRow(bet) {
         status: ['pending', 'won', 'lost', 'void'].includes(leg.status) ? leg.status : 'pending',
       })),
   };
+}
+
+/**
+ * One-way result for a legacy snapshot: only a pending row can become final,
+ * and only from the server's ledger or a server cash-out. Stake, odds and legs
+ * never change.
+ */
+function snapshotWithLedger(snapshot, ledger, cash) {
+  if (!snapshot || snapshot.status !== 'pending') return null;
+  const betId = String(snapshot.id ?? '');
+  if (!betId) return null;
+  if (cash) {
+    return {
+      ...snapshot,
+      status: 'won',
+      payout: Number(cash.value) || 0,
+      settledAt: Number(cash.at) || null,
+    };
+  }
+  const rows = (ledger ?? []).filter((row) => row?.betId === betId);
+  if (rows.length === 0 || rows.some((row) => !row.status || row.status === 'pending')) return null;
+  const snapLegs = Array.isArray(snapshot.legs) ? snapshot.legs : [];
+  if (snapLegs.length === 0) return null;
+  const byMatch = new Map(rows.filter((row) => row.matchId).map((row) => [row.matchId, row]));
+  const matched = snapLegs.map((leg, index) => {
+    if (leg.matchId) return byMatch.get(leg.matchId) ?? null;
+    return rows.length === snapLegs.length ? rows[index] ?? null : null;
+  });
+  if (matched.some((row) => !row || !row.status || row.status === 'pending')) return null;
+  const statuses = matched.map((row) => row.status);
+  const status = statuses.every((value) => value === 'void')
+    ? 'void'
+    : statuses.every((value) => value === 'won')
+      ? 'won'
+      : 'lost';
+  const stake = Number(snapshot.stake) || 0;
+  const liveOdds = snapLegs
+    .filter((_, index) => matched[index].status !== 'void')
+    .reduce((acc, leg) => acc * (Number(leg.odds) || 0), 1);
+  let payout = 0;
+  if (status === 'won') {
+    payout = liveOdds > 0 ? Math.round(stake * liveOdds) : Math.round(stake * (Number(snapshot.odds) || 0));
+  } else if (status === 'void') {
+    payout = Math.round(stake * 100) / 100;
+  }
+  const times = rows.map((row) => Number(row.settledAt) || 0).filter(Boolean);
+  const finalScore =
+    snapLegs.length === 1 && rows.length === 1 && typeof rows[0].score === 'string' ? rows[0].score : null;
+  return {
+    ...snapshot,
+    status,
+    payout,
+    settledAt: times.length > 0 ? Math.max(...times) : null,
+    finalScore,
+    legs: snapLegs.map((leg, index) => ({
+      ...leg,
+      status: ['pending', 'won', 'lost', 'void'].includes(matched[index].status)
+        ? matched[index].status
+        : 'pending',
+    })),
+  };
+}
+
+async function refreshCardSnapshots(store, accountId, snapshots, legs, cashouts) {
+  const list = Array.isArray(snapshots) ? snapshots : [];
+  if (list.length === 0) return list;
+  const cashByBet = new Map((cashouts ?? []).map((row) => [row.betId, row]));
+  const out = [];
+  for (const snapshot of list) {
+    const finalized = snapshotWithLedger(snapshot, legs, cashByBet.get(snapshot?.id));
+    if (finalized) {
+      out.push(finalized);
+      try {
+        await store.updateCardSnapshot?.(accountId, finalized);
+      } catch {
+        /* the read still shows the server result */
+      }
+    } else {
+      out.push(snapshot);
+    }
+  }
+  return out;
 }
 
 /**
@@ -950,6 +986,7 @@ async function playerCard(request, store, origin) {
       typeof store.cardSnapshots === 'function' ? store.cardSnapshots(player.id) : [],
       typeof store.cardSnapshotsSaved === 'function' ? store.cardSnapshotsSaved(player.id) : false,
     ]);
+  const finalSnapshots = await refreshCardSnapshots(store, player.id, snapshots, legs, cashouts);
   return respond(
     200,
     {
@@ -962,7 +999,7 @@ async function playerCard(request, store, origin) {
         claims,
         player.payload,
         refusedIds,
-        snapshots,
+        finalSnapshots,
         migrated,
       ),
     },
@@ -1110,8 +1147,15 @@ async function settleArrivedLate(store, accountId, legs, now, fetchImpl) {
 
   for (const group of groups.values()) {
     let sheet;
+    const provider = isPortugalLeague(group.league) ? 'pt' : 'espn';
+    const trackedFetch = async (url, init) => {
+      bumpFeedCall('late', provider);
+      return fetchImpl(url, init);
+    };
     try {
-      sheet = await fetchFinalScores(fetchImpl, group.league, group.day);
+      sheet = isPortugalLeague(group.league)
+        ? await fetchPortugalScores(trackedFetch, group.league, group.day)
+        : await fetchFinalScores(trackedFetch, group.league, group.day);
     } catch {
       continue;
     }
@@ -1200,14 +1244,20 @@ async function push(request, store, origin, options) {
       // to it: the phone would keep a ticket open for a match it has seen.
       const late = added.filter((leg) => now > leg.kickoff + LATE_LEG_GRACE_MS);
       if (late.length > 0) {
+        // The same account/IP rate as validation and cash-out: repeated pushes
+        // cannot keep spending the 24-call sync budget. Skipped legs stay for
+        // the sweep, which owns the late pass as its backstop.
+        const lateLimited = await spendFeedBudget(request, store, 'late', account.id);
+        if (lateLimited) {
+          feedMetrics.rateLimited += 1;
+        } else {
         const lateFetch = syncFeed
           ? async (url, init) => {
               if (syncFeed.budget.left <= 0) {
                 syncFeed.budget.exhausted = true;
-                feedMetrics.budgetStops += 1;
+                bumpMetric('budgetStops');
                 throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
               }
-              feedMetrics.httpCalls += 1;
               return syncFeed.fetch(url, init);
             }
           : (options.fetch ?? fetch);
@@ -1218,6 +1268,7 @@ async function push(request, store, origin, options) {
             ? queueForMorning(store, { openVoids: notices }, now)
             : notifyOpenVoids(store, notices, options.push, { fetch: options.fetch ?? fetch, now });
           await sent.catch(() => undefined);
+        }
         }
       }
       options.afterPush?.();
@@ -2035,6 +2086,8 @@ export async function finalizeWeek(store, weekKey) {
   const rankOf = new Map();
   const divisions = [...allByDiv.keys()].sort((a, b) => a - b);
   const lastDivision = divisions[divisions.length - 1] ?? 1;
+  const profitWeek = weekKey >= XP_PROFIT_FROM_WEEK;
+  const moves = divisionMoves(allByDiv, lastDivision, { profitWeek });
   for (const div of divisions) {
     const divAll = allByDiv.get(div);
     const weekPlayers = byDiv.get(div) || [];
@@ -2049,45 +2102,48 @@ export async function finalizeWeek(store, weekKey) {
     // From the profit week a negative XP is a real result: the best active
     // players of the division still take the places and the prizes. Before it,
     // only a player with positive XP could win anything.
-    const profitWeek = weekKey >= XP_PROFIT_FROM_WEEK;
-    const winners = ranking
+    const prizeWinners = ranking
       .filter(
         (p) =>
           (Number(p.weeklySettled) || 0) >= 1 &&
           (profitWeek || (Number(p.weeklyXp) || 0) > 0),
       )
       .slice(0, winnerCount);
-    const winnerIds = new Set(winners.map((w) => w.id));
-    for (let i = 0; i < winners.length; i += 1) {
-      const p = winners[i];
+    const upPlaces = moves.get(div)?.up ?? 0;
+    const downPlaces = moves.get(div)?.down ?? 0;
+    const promotees =
+      div > 1
+        ? weeklyOrder(divAll)
+            .filter((p) => profitWeek || weekXp(p) > 0)
+            .slice(0, upPlaces)
+        : [];
+    const promoteIds = new Set(promotees.map((p) => p.id));
+    const prizeIds = new Set(prizeWinners.map((p) => p.id));
+    const demotees =
+      downPlaces > 0
+        ? weeklyBottomOrder(divAll)
+            .filter((p) => !promoteIds.has(p.id) && !prizeIds.has(p.id))
+            .slice(0, downPlaces)
+        : [];
+    const prizeMap = new Map();
+    for (let i = 0; i < prizeWinners.length; i += 1) {
+      prizeMap.set(prizeWinners[i].id, { pts: prizeForDivision(div, i), trophy: true });
+    }
+    const moveMap = new Map();
+    for (const p of promotees) moveMap.set(p.id, div - 1);
+    for (const p of demotees) if (!moveMap.has(p.id)) moveMap.set(p.id, div + 1);
+    const touched = new Map();
+    for (const p of [...prizeWinners, ...promotees, ...demotees]) touched.set(p.id, p);
+    for (const p of touched.values()) {
       // Crash-safety: skip players already finalized for this week.
       if ((p.finalizedWeek ?? null) === weekKey) continue;
-      const pts = prizeForDivision(div, i);
-      const newDivision = div > 1 ? div - 1 : 1;
+      const prize = prizeMap.get(p.id) ?? { pts: 0, trophy: false };
+      const newDivision = moveMap.get(p.id) ?? (Number(p.division) || 1);
       // Single atomic write: prize + trophy + division + finalized marker.
-      await store.finalizeWeekPlayer(p.id, pts, 1, newDivision, weekKey);
-      prizeOf.set(p.id, pts);
-      trophyOf.set(p.id, true);
+      await store.finalizeWeekPlayer(p.id, prize.pts, prize.trophy ? 1 : 0, newDivision, weekKey);
+      prizeOf.set(p.id, prize.pts);
+      trophyOf.set(p.id, prize.trophy);
       newDiv.set(p.id, newDivision);
-    }
-    const places = divisionPlaces(divAll, div, lastDivision);
-    if (places.down > 0) {
-      // Only players who settled at least one ticket this week can be demoted;
-      // inactive players are frozen in place (mirrors the activity gate for promotion).
-      const activeAll = divAll.filter((p) => (Number(p.weeklySettled) || 0) >= 1);
-      const bottomRanking = [...activeAll].sort(
-        (a, b) =>
-          (Number(a.weeklyXp) || 0) - (Number(b.weeklyXp) || 0) ||
-          (Number(a.wins) || 0) - (Number(b.wins) || 0) ||
-          String(b.nickname).localeCompare(String(a.nickname)),
-      );
-      const demotees = bottomRanking.filter((p) => !winnerIds.has(p.id)).slice(0, places.down);
-      for (const p of demotees) {
-        if ((p.finalizedWeek ?? null) === weekKey) continue;
-        // Single atomic write: division + finalized marker.
-        await store.finalizeWeekPlayer(p.id, 0, 0, div + 1, weekKey);
-        newDiv.set(p.id, div + 1);
-      }
     }
   }
   for (const a of inWeek) {
@@ -2323,48 +2379,97 @@ export async function resetLeagueMigration(store) {
 
 const weekXp = (p) => Number(p.weeklyXp) || 0;
 const weekWins = (p) => Number(p.wins) || 0;
+const isWeekActive = (p) => (Number(p?.weeklySettled) || 0) >= 1;
 
-/** Only a player who settled a ticket this week can move at the week end. */
+/** Only a player who settled a ticket this week can move up. */
 function weekActive(players) {
-  return (Array.isArray(players) ? players : []).filter((p) => (Number(p.weeklySettled) || 0) >= 1);
+  return (Array.isArray(players) ? players : []).filter(isWeekActive);
 }
+
+function weekInactive(players) {
+  return (Array.isArray(players) ? players : []).filter((p) => !isWeekActive(p));
+}
+
+const byWeeklyDisplay = (a, b) =>
+  weekXp(b) - weekXp(a) || weekWins(b) - weekWins(a) || String(a.nickname).localeCompare(String(b.nickname));
 
 /**
  * The promotion order of `finalizeWeek`: weekly XP down, wins down, nickname up.
  * The weekly rank on the screen is read from this order.
  */
 export function weeklyOrder(players) {
-  return weekActive(players).sort(
-    (a, b) =>
-      weekXp(b) - weekXp(a) || weekWins(b) - weekWins(a) || String(a.nickname).localeCompare(String(b.nickname)),
-  );
+  return weekActive(players).sort(byWeeklyDisplay);
+}
+
+/** The weekly list: active players first, inactive players at the bottom. */
+export function weeklyDisplayOrder(players) {
+  return [...weekActive(players).sort(byWeeklyDisplay), ...weekInactive(players).sort(byWeeklyDisplay)];
 }
 
 /**
- * The relegation order of `finalizeWeek`, which is the exact reverse: weekly XP
- * up, wins up and nickname DOWN. The inverted nickname is on purpose there, so
- * the same two players go down here as at the week end.
+ * The relegation order of `finalizeWeek`: inactive players are at the bottom,
+ * then active players, both in reverse display order. The inverted nickname is
+ * on purpose there, so the same players go down here as at the week end.
  */
 function weeklyBottomOrder(players) {
-  return weekActive(players).sort(
-    (a, b) =>
-      weekXp(a) - weekXp(b) || weekWins(a) - weekWins(b) || String(b.nickname).localeCompare(String(a.nickname)),
-  );
+  const bottom = (list) =>
+    [...list].sort(
+      (a, b) =>
+        weekXp(a) - weekXp(b) || weekWins(a) - weekWins(b) || String(b.nickname).localeCompare(String(a.nickname)),
+    );
+  return [...bottom(weekInactive(players)), ...bottom(weekActive(players))];
 }
 
 /**
- * How many places the week end moves in one division, under one rule: the first
- * division has nowhere to go up, the last division has nowhere to go down, and
- * a descent needs at least ten players. The screen, the week end and the push
- * warnings all read this function, so they cannot disagree.
+ * How many places move across each division boundary. Inactive players are at
+ * the bottom and descend; they never promote. A division sends down at least
+ * two places, or one for each inactive player when there are more than two.
+ * The number is capped by the promotable players in the division below. A
+ * division keeps the normal two promotion places, and gets one more for each
+ * extra place that the division above sends down.
  */
-export function divisionPlaces(players, division, lastDivision) {
+export function divisionMoves(byDiv, lastDivision, options = {}) {
+  const profitWeek = options.profitWeek !== false;
+  const keys = [...byDiv.keys()]
+    .map(Number)
+    .filter((d) => Number.isFinite(d))
+    .sort((a, b) => a - b);
+  const last = Math.max(Number(lastDivision) || 1, ...keys);
+  const listOf = (d) => (Array.isArray(byDiv.get(d)) ? byDiv.get(d) : []);
+  const promotable = (d) =>
+    listOf(d).filter((p) => isWeekActive(p) && (profitWeek || weekXp(p) > 0)).length;
+  const moves = new Map();
+  for (const d of keys) {
+    const list = listOf(d);
+    const upPlaces = d > 1 ? Math.max(2, moves.get(d - 1)?.down ?? 0) : 0;
+    const up = Math.min(upPlaces, promotable(d));
+    const inactive = list.filter((p) => !isWeekActive(p)).length;
+    const base = d < last && list.length >= 10 ? Math.max(2, inactive) : 0;
+    const down = Math.min(base, promotable(d + 1), Math.max(0, list.length - up));
+    moves.set(d, { up, down });
+  }
+  return moves;
+}
+
+/**
+ * How many places the week end moves in one division when no per-boundary move
+ * table is given: the first division has nowhere to go up, the last division
+ * has nowhere to go down, and a descent needs at least ten players.
+ */
+export function divisionPlaces(players, division, lastDivision, lowerPlayers = null, options = {}) {
   const div = Number(division) || 1;
   const last = Math.max(Number(lastDivision) || 1, div);
   const list = Array.isArray(players) ? players : [];
+  const profitWeek = options.profitWeek !== false;
+  const inactive = list.filter((p) => !isWeekActive(p)).length;
+  const base = div < last && list.length >= 10 ? Math.max(2, inactive) : 0;
+  const lower = Array.isArray(lowerPlayers) ? lowerPlayers : null;
+  const cap = lower
+    ? lower.filter((p) => isWeekActive(p) && (profitWeek || weekXp(p) > 0)).length
+    : base;
   return {
     up: div > 1 ? 2 : 0,
-    down: div < last && list.length >= 10 ? 2 : 0,
+    down: Math.min(base, cap),
   };
 }
 
@@ -2375,15 +2480,18 @@ export function divisionPlaces(players, division, lastDivision) {
  * `upIds` and `downIds` are the players those places move, and they stay on the
  * server (the response sends only the lines).
  */
-export function divisionCuts(players, division, lastDivision, at = Date.now()) {
+export function divisionCuts(players, division, lastDivision, at = Date.now(), options = {}) {
   const div = Number(division) || 1;
   const list = Array.isArray(players) ? players : [];
-  const places = divisionPlaces(list, div, lastDivision);
+  const profitWeek = options.profitWeek ?? usesProfitRule(at);
+  const moves = options.moves instanceof Map ? options.moves : null;
+  const places = moves
+    ? { up: moves.get(div)?.up ?? 0, down: moves.get(div)?.down ?? 0 }
+    : divisionPlaces(list, div, lastDivision, options.lowerPlayers, { profitWeek });
   const upPlaces = places.up;
   const downPlaces = places.down;
   // Before the profit week a winner needs weekly XP; from it, the best active
   // players go up even when the whole division is negative, as `finalizeWeek`.
-  const profitWeek = usesProfitRule(at);
   const winners = weeklyOrder(list)
     .filter((p) => profitWeek || weekXp(p) > 0)
     .slice(0, upPlaces);
@@ -2428,10 +2536,13 @@ export async function computeLeagueWarnings(store, now) {
     byDiv.get(d).push(a);
   }
   const lastDivision = Math.max(1, ...byDiv.keys());
+  const profitWeek = usesProfitRule(now);
+  const moves = divisionMoves(byDiv, lastDivision, { profitWeek });
   const warnings = [];
   for (const [div, players] of byDiv) {
-    const zone = divisionCuts(players, div, lastDivision, now);
+    const zone = divisionCuts(players, div, lastDivision, now, { moves, profitWeek });
     const xpOf = new Map(players.map((p) => [p.id, Number(p.weeklyXp) || 0]));
+    const byId = new Map(players.map((p) => [p.id, p]));
     for (const id of zone.upIds) {
       warnings.push({
         accountId: id,
@@ -2441,11 +2552,13 @@ export async function computeLeagueWarnings(store, now) {
       });
     }
     for (const id of zone.downIds) {
+      const inactive = !isWeekActive(byId.get(id));
       warnings.push({
         accountId: id,
         kind: 'relegation',
         division: div,
-        gap: zone.down ? Math.max(0, zone.down.xp - (xpOf.get(id) || 0)) : 0,
+        inactive,
+        gap: inactive || !zone.down ? 0 : Math.max(0, zone.down.xp - (xpOf.get(id) || 0)),
       });
     }
   }
@@ -2456,7 +2569,7 @@ export async function handleApi(request, store, options = {}) {
   try {
     return await handleApiRoutes(request, store, options);
   } finally {
-    await flushFeedMetrics(store);
+    await flushFeedMetrics(store, options);
   }
 }
 
@@ -2675,6 +2788,7 @@ export function memoryStore() {
     const leagueState = new Map();
     const adminActions = [];
     const feedTrafficByDay = new Map();
+    const feedAlerts = [];
     const cardSnapshots = new Map();
     const cardSnapshotSync = new Map();
     const orderedAdminActions = () =>
@@ -3155,16 +3269,33 @@ export function memoryStore() {
       return confirmedAt;
     },
     async addFeedTraffic(day, delta) {
-      const row = feedTrafficByDay.get(day) ?? { day };
-      for (const key of FEED_METRIC_KEYS) {
+      const row = feedTrafficByDay.get(day) ?? { day, routes: {}, providers: {} };
+      for (const key of METRIC_KEYS) {
         row[key] = (Number(row[key]) || 0) + Math.max(0, Number(delta?.[key]) || 0);
+      }
+      for (const [key, value] of Object.entries(delta?.routes ?? {})) {
+        row.routes[key] = (Number(row.routes[key]) || 0) + Math.max(0, Number(value) || 0);
+      }
+      for (const [key, value] of Object.entries(delta?.providers ?? {})) {
+        row.providers[key] = (Number(row.providers[key]) || 0) + Math.max(0, Number(value) || 0);
       }
       row.updatedAt = Date.now();
       feedTrafficByDay.set(day, row);
+      return { ...row, routes: { ...row.routes }, providers: { ...row.providers } };
     },
     async feedTraffic(day) {
       const row = feedTrafficByDay.get(day);
-      return row ? { ...row } : null;
+      return row ? { ...row, routes: { ...row.routes }, providers: { ...row.providers } } : null;
+    },
+    async addFeedAlert(day, alert, now = Date.now()) {
+      const kind = String(alert?.kind ?? 'traffic');
+      const recent = [...feedAlerts].reverse().find((row) => row.day === day && row.kind === kind);
+      if (recent && now - recent.at < FEED_ALERT_WINDOW_MS) return;
+      feedAlerts.push({ day, at: now, kind, detail: alert?.detail ?? {} });
+      if (feedAlerts.length > 50) feedAlerts.splice(0, feedAlerts.length - 50);
+    },
+    async listFeedAlerts(limit = 10) {
+      return feedAlerts.slice(-Math.max(1, Number(limit) || 10)).reverse();
     },
     async cardSnapshotsSaved(accountId) {
       return cardSnapshotSync.has(accountId);
@@ -3188,6 +3319,20 @@ export function memoryStore() {
         out.push({ ...snapshot, legs: snapshot.legs.map((leg) => ({ ...leg })) });
       }
       return out;
+    },
+    async updateCardSnapshot(accountId, snapshot) {
+      const key = betKey(accountId, snapshot?.id);
+      const current = cardSnapshots.get(key);
+      if (!current || current.status !== 'pending' || snapshot.status === 'pending') return false;
+      cardSnapshots.set(key, {
+        ...current,
+        status: snapshot.status,
+        payout: snapshot.payout,
+        settledAt: snapshot.settledAt,
+        finalScore: snapshot.finalScore,
+        legs: (snapshot.legs ?? current.legs).map((leg) => ({ ...leg })),
+      });
+      return true;
     },
     // Legs are only ever added: the row keeps the moment it first arrived, which
     // is what the ranking later compares with the real kick-off.
@@ -3676,6 +3821,7 @@ const ADMIN_ACTION_COLUMNS =
 export function d1Store(db) {
   let ready = null;
   let bumps = 0;
+  const traffic = d1FeedTraffic(db);
   const auditStatement = (audit) =>
     db
       .prepare(
@@ -5014,57 +5160,22 @@ export function d1Store(db) {
       await ensure();
       await db.prepare("DELETE FROM bet_legs WHERE status <> 'pending' AND settled_at <= ?").bind(cutoff).run();
     },
+    feedTrafficBatched: true,
     async addFeedTraffic(day, delta) {
       await ensure();
-      const value = (key) => Math.max(0, Number(delta?.[key]) || 0);
-      await db
-        .prepare(
-          `INSERT INTO feed_traffic
-             (day, http_calls, cache_hits, cache_misses, coalesced, rate_limited, unavailable, budget_stops, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(day) DO UPDATE SET
-             http_calls = feed_traffic.http_calls + excluded.http_calls,
-             cache_hits = feed_traffic.cache_hits + excluded.cache_hits,
-             cache_misses = feed_traffic.cache_misses + excluded.cache_misses,
-             coalesced = feed_traffic.coalesced + excluded.coalesced,
-             rate_limited = feed_traffic.rate_limited + excluded.rate_limited,
-             unavailable = feed_traffic.unavailable + excluded.unavailable,
-             budget_stops = feed_traffic.budget_stops + excluded.budget_stops,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(
-          day,
-          value('httpCalls'),
-          value('cacheHits'),
-          value('cacheMisses'),
-          value('coalesced'),
-          value('rateLimited'),
-          value('unavailable'),
-          value('budgetStops'),
-          Date.now(),
-        )
-        .run();
+      return traffic.addFeedTraffic(day, delta);
     },
     async feedTraffic(day) {
       await ensure();
-      const row = await db
-        .prepare(
-          'SELECT day, http_calls AS httpCalls, cache_hits AS cacheHits, cache_misses AS cacheMisses, coalesced, rate_limited AS rateLimited, unavailable, budget_stops AS budgetStops, updated_at AS updatedAt FROM feed_traffic WHERE day = ?',
-        )
-        .bind(day)
-        .first();
-      if (!row) return null;
-      return {
-        day: row.day,
-        httpCalls: Number(row.httpCalls) || 0,
-        cacheHits: Number(row.cacheHits) || 0,
-        cacheMisses: Number(row.cacheMisses) || 0,
-        coalesced: Number(row.coalesced) || 0,
-        rateLimited: Number(row.rateLimited) || 0,
-        unavailable: Number(row.unavailable) || 0,
-        budgetStops: Number(row.budgetStops) || 0,
-        updatedAt: Number(row.updatedAt) || 0,
-      };
+      return traffic.feedTraffic(day);
+    },
+    async addFeedAlert(day, alert, now) {
+      await ensure();
+      return traffic.addFeedAlert(day, alert, now);
+    },
+    async listFeedAlerts(limit = 10) {
+      await ensure();
+      return traffic.listFeedAlerts(limit);
     },
     async cardSnapshotsSaved(accountId) {
       await ensure();
@@ -5108,6 +5219,26 @@ export function d1Store(db) {
         }
       }
       return out;
+    },
+    async updateCardSnapshot(accountId, snapshot) {
+      await ensure();
+      const row = await db
+        .prepare('SELECT data FROM card_snapshots WHERE account_id = ? AND bet_id = ?')
+        .bind(accountId, snapshot?.id)
+        .first();
+      if (!row) return false;
+      let current;
+      try {
+        current = JSON.parse(row.data);
+      } catch {
+        return false;
+      }
+      if (!current || current.status !== 'pending' || snapshot.status === 'pending') return false;
+      await db
+        .prepare('UPDATE card_snapshots SET data = ? WHERE account_id = ? AND bet_id = ?')
+        .bind(JSON.stringify({ ...current, ...snapshot }), accountId, snapshot.id)
+        .run();
+      return true;
     },
     /**
      * What the feed has written for one day, in the same count the write guard
@@ -5467,11 +5598,11 @@ function feedIdentity(fetchImpl) {
 function syncFeedBudget(fetchImpl, max = SYNC_FEED_CALLS_MAX) {
   const budget = { left: Math.max(0, Number(max) || 0), exhausted: false };
   const fetchWithBudget = async (url, init) => {
-    if (budget.left <= 0) {
-      budget.exhausted = true;
-      feedMetrics.budgetStops += 1;
-      throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
-    }
+            if (budget.left <= 0) {
+          budget.exhausted = true;
+          bumpMetric('budgetStops');
+          throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
+        }
     budget.left -= 1;
     return fetchImpl(url, init);
   };
@@ -5558,7 +5689,7 @@ async function validateBetTerms(terms, bank, allowance, now, fetchImpl, allowFet
     const budget = { left: limit, exhausted: false };
     let matches;
     try {
-      matches = await freshLegMatches(term.legs, now, fetchImpl, budget);
+      matches = await freshLegMatches(term.legs, now, fetchImpl, budget, { route: 'validation' });
     } catch (error) {
       noteCalls(budget, limit);
       if (error?.budget) {
@@ -5780,14 +5911,14 @@ function cashoutSlug(leg) {
 
 /** fetch with a hard timeout and one retry on a network error (not on a timeout). */
 function guardedFetch(fetchImpl, timeoutMs = CASHOUT_TIMEOUT_MS) {
-  return async (url, init = {}) => {
+  return async (url, init = {}, meta) => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let timer;
       try {
         const timeout = new Promise((_, reject) => {
           timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { timeout: true })), timeoutMs);
         });
-        const res = await Promise.race([fetchImpl(url, init), timeout]);
+        const res = await Promise.race([fetchImpl(url, init, meta), timeout]);
         clearTimeout(timer);
         if (!res || !res.ok) {
           throw Object.assign(new Error(`feed ${res?.status ?? 0}`), { feed: true });
@@ -5938,22 +6069,27 @@ async function fetchGroupValue(group, now, guarded) {
 }
 
 /** Memory cache, shared edge cache, one in-flight promise, then the provider. */
-async function cachedGroupValue(group, now, fetchImpl, guarded) {
+async function cachedGroupValue(group, now, fetchImpl, guarded, options = {}) {
+  const { fresh = false, route = 'cashout' } = options;
   const baseFetch = feedIdentity(fetchImpl);
   const cache = feedCacheFor(baseFetch);
   const key = feedCacheKey(group);
-  const local = cachedEvents(cache, key, now);
-  if (local !== undefined) {
-    feedMetrics.cacheHits += 1;
-    return local;
-  }
-  const shared = sharedFeedCacheFor(baseFetch);
-  if (shared) {
-    const edge = await sharedFeedGet(shared, key, now);
-    if (edge !== undefined) {
+  // A cash-out confirmation must see the scoreboard as it is now: it skips
+  // both caches and only shares a request that is already on the wire.
+  if (!fresh) {
+    const local = cachedEvents(cache, key, now);
+    if (local !== undefined) {
       feedMetrics.cacheHits += 1;
-      cache.set(key, { at: now, value: edge });
-      return edge;
+      return local;
+    }
+    const sharedNow = sharedFeedCacheFor(baseFetch);
+    if (sharedNow) {
+      const edge = await sharedFeedGet(sharedNow, key, now);
+      if (edge !== undefined) {
+        feedMetrics.cacheHits += 1;
+        cache.set(key, { at: now, value: edge });
+        return edge;
+      }
     }
   }
   const inflight = feedInflightFor(baseFetch);
@@ -5963,8 +6099,11 @@ async function cachedGroupValue(group, now, fetchImpl, guarded) {
     return running;
   }
   feedMetrics.cacheMisses += 1;
+  const shared = sharedFeedCacheFor(baseFetch);
   const pending = (async () => {
-    const value = await fetchGroupValue(group, now, guarded);
+    const value = await fetchGroupValue(group, now, (url, init) =>
+      guarded(url, init, { route, provider: group.provider }),
+    );
     cache.set(key, { at: now, value });
     if (shared) await sharedFeedPut(shared, key, now, value);
     return value;
@@ -5978,26 +6117,27 @@ async function cachedGroupValue(group, now, fetchImpl, guarded) {
 }
 
 /** Fresh match state for the given legs, counted against the caller's HTTP budget. */
-async function freshLegMatches(legs, now, fetchImpl, budget) {
-  const limitedFetch = async (url, init) => {
+async function freshLegMatches(legs, now, fetchImpl, budget, options = {}) {
+  const { route = 'cashout', fresh = false } = options;
+  const limitedFetch = async (url, init, meta = {}) => {
     if (budget) {
       if (budget.left <= 0) {
         budget.exhausted = true;
-        feedMetrics.budgetStops += 1;
+        bumpMetric('budgetStops');
         throw Object.assign(new Error('feed budget'), { feed: true, budget: true });
       }
       budget.left -= 1;
     }
-    feedMetrics.httpCalls += 1;
+    bumpFeedCall(meta.route ?? route, meta.provider);
     return fetchImpl(url, init);
   };
-  const guarded = guardedFetch(limitedFetch);
+  const guarded = (url, init, meta) => guardedFetch(limitedFetch)(url, init, meta);
   const groups = legFeedGroups(legs, now);
   const byMatch = new Map();
   for (const group of groups.values()) {
     let events = [];
     try {
-      const value = await cachedGroupValue(group, now, fetchImpl, guarded);
+      const value = await cachedGroupValue(group, now, fetchImpl, guarded, { fresh, route });
       events = group.provider === 'cup' ? value?.[group.slug] ?? [] : value;
     } catch (error) {
       if (error?.budget) throw error;
@@ -6038,7 +6178,7 @@ function cashoutStateKey(matches) {
  * Prices a pending ticket from a fresh scoreboard and from the stake and odds
  * stored at its first sync; returns { value, stateKey, stake } or { error }.
  */
-async function priceCashout(store, accountId, betId, now, fetchImpl) {
+async function priceCashout(store, accountId, betId, now, fetchImpl, options = {}) {
   const closed = { status: 409, code: 'closed', message: 'Este bilhete já não pode fechar' };
   const terms = typeof store.betTerms === 'function' ? await store.betTerms(accountId, betId) : null;
   if (!terms) return { error: closed };
@@ -6085,7 +6225,10 @@ async function priceCashout(store, accountId, betId, now, fetchImpl) {
     let matches;
     const budget = { left: CASHOUT_FEED_CALLS_MAX, exhausted: false };
     try {
-      matches = await freshLegMatches(openLegs, now, fetchImpl, budget);
+      matches = await freshLegMatches(openLegs, now, fetchImpl, budget, {
+        route: 'cashout',
+        fresh: Boolean(options.fresh),
+      });
     } catch {
       return { error: { status: 503, code: 'feed', message: 'Fecho indisponível agora. Tenta outra vez.' } };
     }
@@ -6182,7 +6325,9 @@ async function cashoutConfirm(request, store, origin, options) {
     await store.deleteQuote(account.id, betId);
     return respond(409, { error: 'O valor expirou. Pede um valor novo.', code: 'expired' }, origin);
   }
-  const priced = await priceCashout(store, account.id, betId, now, options.fetch ?? fetch);
+  // Confirmation never trusts the short quote cache: a goal in the meantime is
+  // a changed match, and it must be seen before paying.
+  const priced = await priceCashout(store, account.id, betId, now, options.fetch ?? fetch, { fresh: true });
   if (priced.error) {
     await store.deleteQuote(account.id, betId);
     return cashoutRefusal(priced.error, origin);
@@ -6487,6 +6632,71 @@ async function adminRepairLeague(request, store, origin, options) {
 }
 
 /**
+ * Validates a few tickets the phone left deferred, without waiting for another
+ * sync. Bounded per sweep and per account; a feed cap only leaves the ticket
+ * deferred (it never refuses it). Returns the news for the phone push.
+ */
+const DEFERRED_SWEEP_ACCOUNTS = 2;
+const DEFERRED_SWEEP_CALLS = 6;
+
+async function validateDeferredInBackground(store, now, fetchImpl, maxAccounts, maxCalls) {
+  const result = { accounts: 0, resolved: 0, calls: 0, news: [] };
+  if (typeof store.accountsWithPayload !== 'function') return result;
+  const players = await store.accountsWithPayload(100).catch(() => []);
+  const budget = { left: Math.max(0, maxCalls) };
+  const limitedFetch = async (url, init) => {
+    if (budget.left <= 0) {
+      result.calls = Math.max(0, maxCalls);
+      throw Object.assign(new Error('feed cap'), { feed: true });
+    }
+    budget.left -= 1;
+    result.calls = Math.max(0, maxCalls - budget.left);
+    return fetchImpl(url, init);
+  };
+  for (const player of players) {
+    if (result.accounts >= maxAccounts || budget.left <= 0) break;
+    const waiting = await pendingValidationIds(store, player.id, player.payload);
+    if (waiting.length === 0) continue;
+    // The same per-account terms budget the live sync uses; an IP has no
+    // meaning for a background task.
+    try {
+      const hash = (await sha256(player.id)).slice(0, 16);
+      const state = await store.bumpAttempt(`feed-terms:account:${hash}`, FEED_RATE.terms.windowMs, now);
+      if (state.count > FEED_RATE.terms.account) continue;
+    } catch {
+      /* a store without attempts still lets the bounded pass run */
+    }
+    const account = await store.accountById(player.id).catch(() => null);
+    result.accounts += 1;
+    let outcome;
+    try {
+      outcome = await rememberBetTerms(
+        store,
+        player.id,
+        player.payload,
+        now,
+        limitedFetch,
+        account?.createdAt ?? 0,
+        async () => true,
+      );
+    } catch {
+      continue;
+    }
+    const stillWaiting = new Set(outcome?.deferred ?? []);
+    const resolved = waiting.filter((betId) => !stillWaiting.has(betId));
+    if (resolved.length > 0) {
+      result.resolved += resolved.length;
+      result.news.push({
+        accountId: player.id,
+        resolved: resolved.length,
+        refused: Array.isArray(outcome?.unregistered) ? outcome.unregistered.length : 0,
+      });
+    }
+  }
+  return result;
+}
+
+/**
  * Decides the legs whose matches already have a final score, and annuls the
  * ones whose match will never be played as scheduled.
  *
@@ -6545,11 +6755,16 @@ export async function sweep(store, options = {}) {
     const key = `${league}|${day}`;
     if (sheets.has(key)) return sheets.get(key);
     let sheet = null;
+    const provider = isPortugalLeague(league) ? 'pt' : 'espn';
+    const trackedFetch = async (url, init) => {
+      bumpFeedCall('sweep', provider);
+      return fetchImpl(url, init);
+    };
     try {
       if (isPortugalLeague(league)) {
-        sheet = await fetchPortugalScores(fetchImpl, league, day);
+        sheet = await fetchPortugalScores(trackedFetch, league, day);
       } else {
-        sheet = await fetchFinalScores(fetchImpl, league, day);
+        sheet = await fetchFinalScores(trackedFetch, league, day);
       }
       fetched += 1;
     } catch {
@@ -6668,6 +6883,17 @@ export async function sweep(store, options = {}) {
 
   await store.pruneLegs(now - SWEEP.keepSettledMs);
 
+  // Deferred tickets are retried here, so closing the app no longer pauses
+  // their validation. The pass is tiny and never refuses a ticket just because
+  // its own feed cap ran out.
+  const deferredPass = await validateDeferredInBackground(
+    store,
+    now,
+    fetchImpl,
+    DEFERRED_SWEEP_ACCOUNTS,
+    DEFERRED_SWEEP_CALLS,
+  ).catch(() => ({ accounts: 0, resolved: 0, calls: 0, news: [] }));
+
   // Best effort, after everything is written: a phone that cannot be reached
   // never costs a settlement, and the next run does not retry it.
   // Between 23:30 and 08:00 (Lisbon) nothing wakes a phone: the night's news is
@@ -6692,6 +6918,9 @@ export async function sweep(store, options = {}) {
         // closed: a ticket cannot be both open and settled in the same run.
         if (openVoids.size > 0) {
           await notifyOpenVoids(store, [...openVoids.values()], options.push, { fetch: fetchImpl, now });
+        }
+        if (deferredPass.news.length > 0) {
+          await notifyValidation(store, deferredPass.news, options.push, { fetch: fetchImpl, now });
         }
       }
     } catch {
@@ -6721,7 +6950,19 @@ export async function sweep(store, options = {}) {
     /* ignore */
   }
 
-  return { groups: groups.length, fetched, failed, settled, voided, scored, closed, repaired };
+  return {
+    groups: groups.length,
+    fetched,
+    failed,
+    settled,
+    voided,
+    scored,
+    closed,
+    repaired,
+    ...(deferredPass.resolved > 0 || deferredPass.calls > 0
+      ? { deferredValidated: deferredPass.resolved, deferredCalls: deferredPass.calls }
+      : {}),
+  };
 }
 
 /**

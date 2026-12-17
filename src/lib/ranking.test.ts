@@ -73,9 +73,12 @@ describe('weekZoneLines', () => {
     });
   });
 
-  it('has no target when the player closed no ticket this week', () => {
+  it('tells an inactive player when they go down or stay', () => {
+    expect(weekZoneLines(you({ weeklySettled: 0, weeklyZone: 'down' }), zone)).toEqual([
+      { tone: 'down', text: 'Sem bilhetes fechados esta semana: desces de divisão.' },
+    ]);
     expect(weekZoneLines(you({ weeklySettled: 0 }), zone)).toEqual([
-      { tone: 'idle', text: 'Sem bilhetes fechados esta semana: não sobes nem desces.' },
+      { tone: 'idle', text: 'Sem bilhetes fechados esta semana: ficas na divisão.' },
     ]);
   });
 
@@ -104,11 +107,24 @@ describe('weekCutIndexes', () => {
     });
   });
 
-  it('skips frozen rows, so a player with no ticket is never inside the descent', () => {
-    // Nine active players and two frozen ones: the last two active rows are 7 and 8.
+  it('puts the descent line before the inactive rows at the bottom', () => {
+    // Nine active players and two inactive ones: the last two rows are the inactive ones.
     expect(weekCutIndexes(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]), zone).down).toEqual({
-      before: 7,
+      before: 9,
       places: 2,
+    });
+  });
+
+  it('puts the descent line before all inactive rows when they fill the descent', () => {
+    const fourDown: DivisionZone = {
+      division: 2,
+      players: 12,
+      up: { places: 2, xp: 30 },
+      down: { places: 4, xp: 10 },
+    };
+    expect(weekCutIndexes(rows([1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]), fourDown).down).toEqual({
+      before: 8,
+      places: 4,
     });
   });
 

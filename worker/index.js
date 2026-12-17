@@ -21,6 +21,7 @@ import {
 import { handleCupsFeed } from './cups.js';
 import { handleCalibrationReport, handlePortugalFeed } from './portugal.js';
 import { pushConfigFromEnv } from './push.js';
+import { d1FeedTraffic, flushFeedMetrics } from './feed-metrics.js';
 
 const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
 
@@ -252,7 +253,8 @@ export async function warmBothDays(store, options = {}) {
  * five of the twenty unspent on every tick.
  */
 export async function warmAfterSweep(swept, store, options = {}) {
-  const spent = Math.max(0, Number(swept?.fetched) || 0);
+  const spent =
+    Math.max(0, Number(swept?.fetched) || 0) + Math.max(0, Number(swept?.deferredCalls) || 0);
   return warmBothDays(store, { ...options, budget: Math.max(0, MAX_FETCHES - spent) }).catch(() => null);
 }
 
@@ -281,14 +283,19 @@ export default {
     const { pathname } = new URL(request.url);
     // The feed has its own cache and needs no database, so it answers even when
     // D1 is unavailable. Everything below it is the sync API.
-    if (pathname === '/api/feed') {
-      return handleFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
-    }
-    if (pathname === '/api/portugal') {
-      return handlePortugalFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
-    }
-    if (pathname === '/api/cups') {
-      return handleCupsFeed(request, ctx, { store: env.DB ? d1FeedStore(env.DB) : undefined });
+    const feedPath =
+      pathname === '/api/feed' || pathname === '/api/portugal' || pathname === '/api/cups';
+    if (feedPath) {
+      const store = env.DB ? { ...d1FeedStore(env.DB), ...d1FeedTraffic(env.DB) } : undefined;
+      const waitUntil = ctx?.waitUntil ? (promise) => ctx.waitUntil(promise) : undefined;
+      const response =
+        pathname === '/api/feed'
+          ? await handleFeed(request, ctx, { store })
+          : pathname === '/api/portugal'
+            ? await handlePortugalFeed(request, ctx, { store })
+            : await handleCupsFeed(request, ctx, { store });
+      await flushFeedMetrics(store, feedDayKey(), { waitUntil });
+      return response;
     }
     // The calibration lives in the feed's own table, so it answers here rather
     // than behind the sync API's store; the ADMIN_TOKEN is the same one.
@@ -328,6 +335,7 @@ export default {
 
       return handleApi(request, store, {
         fetch,
+        waitUntil: ctx?.waitUntil ? (promise) => ctx.waitUntil(promise) : undefined,
         adminToken: env.ADMIN_TOKEN,
         tickToken: env.TICK_TOKEN,
         cronToken: env.CRON_TOKEN,
@@ -394,6 +402,11 @@ export default {
       maxGroups: SCHEDULER_GROUPS,
       push,
     });
-    ctx?.waitUntil?.(warmAfterSweep(swept, d1FeedStore(env.DB)).catch(() => undefined));
+    const feedStore = env.DB ? { ...d1FeedStore(env.DB), ...d1FeedTraffic(env.DB) } : null;
+    ctx?.waitUntil?.(
+      warmAfterSweep(swept, feedStore)
+        .then(() => flushFeedMetrics(feedStore, feedDayKey(), { force: true }))
+        .catch(() => undefined),
+    );
   },
 };

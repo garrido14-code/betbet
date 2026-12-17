@@ -127,8 +127,8 @@ export function Ranking() {
     }
   }
   const weeklyDivs = [...weeklyByDiv.keys()].sort((a, b) => a - b);
-  // The same order the week end moves on: a player who closed no ticket this
-  // week cannot go up or down, then weekly XP, wins and nickname.
+  // The same order the week end moves on: active players first, then weekly XP,
+  // wins and nickname. Inactive players stay at the bottom and can go down.
   for (const d of weeklyDivs) {
     weeklyByDiv.get(d)!.sort(
       (a, b) =>

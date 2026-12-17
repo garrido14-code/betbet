@@ -20,6 +20,7 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES } from './leagues.js';
+import { bumpFeedCall } from './feed-metrics.js';
 
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
@@ -514,6 +515,7 @@ export function d1FeedStore(db, options = {}) {
 const urlFor = (slug, day) => (day === 'live' ? `${BASE}/${slug}/scoreboard` : `${BASE}/${slug}/scoreboard?dates=${day}`);
 
 async function scoreboard(fetchImpl, slug, day) {
+  bumpFeedCall('feed', 'espn');
   const res = await fetchImpl(urlFor(slug, day), { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`ESPN ${res.status}`);
   return trimScoreboard(await res.json());
