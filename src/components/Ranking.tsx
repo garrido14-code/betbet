@@ -10,14 +10,17 @@ import { PlayerCard } from './PlayerCard';
 import {
   loadLeaderboard,
   weekCutIndexes,
+  weekDestinations,
   weekZoneLines,
   zoneOf,
   type Leaderboard,
   type LeaderRow,
   type WeekCuts,
+  type WeekMove,
 } from '../lib/ranking';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
+const MOVE_LABEL: Record<WeekMove, string> = { up: 'Sobe', down: 'Desce', stay: 'Fica' };
 
 type View = 'weekly' | 'monthly' | 'overall';
 
@@ -40,12 +43,14 @@ function Row({
   onOpen,
   score,
   scoreLabel,
+  move = null,
 }: {
   row: LeaderRow;
   open: boolean;
   onOpen: () => void;
   score: number;
   scoreLabel: string;
+  move?: WeekMove | null;
 }) {
   return (
     <button
@@ -67,7 +72,10 @@ function Row({
         {row.rank <= MEDALS.length ? MEDALS[row.rank - 1] : row.rank}
       </span>
       <span className="rank-who">
-        <b>{row.nickname}</b>
+        <span className="rank-who__top">
+          <b>{row.nickname}</b>
+          {move && <span className={`rank-move ${move}`}>{MOVE_LABEL[move]}</span>}
+        </span>
         <small>{row.name}</small>
       </span>
       <DivChip division={row.division} />
@@ -145,6 +153,7 @@ export function Ranking() {
     score: (r: LeaderRow) => number,
     label: string,
     cuts: WeekCuts | null = null,
+    moves: WeekMove[] | null = null,
   ) =>
     rows.map((row, i) => {
       const r = { ...row, rank: i + 1 };
@@ -157,6 +166,7 @@ export function Ranking() {
             onOpen={() => setOpenNick(openNick === row.nickname ? '' : row.nickname)}
             score={score(row)}
             scoreLabel={label}
+            move={moves?.[i] ?? null}
           />
           {cuts?.up?.after === i && <CutLine tone="up" places={cuts.up.places} />}
           {openNick === row.nickname && <PlayerCard nickname={row.nickname} />}
@@ -260,27 +270,32 @@ export function Ranking() {
 
       {board && board.players.length > 0 && view === 'weekly' && (
         <div style={{ marginTop: 10 }}>
-          {weeklyDivs.map((d) => (
-            <div key={d} style={{ marginBottom: 14 }}>
-              <div className="row kicker" style={{ marginTop: 8 }}>
-                <span>DIVISÃO {d}</span>
-                <span className="spacer" />
-                <span className="muted" style={{ fontSize: 11 }}>
-                  {weeklyByDiv.get(d)!.length} jogadores
-                </span>
+          {weeklyDivs.map((d) => {
+            const list = weeklyByDiv.get(d)!;
+            const zone = zoneOf(board, d);
+            return (
+              <div key={d} style={{ marginBottom: 14 }}>
+                <div className="row kicker" style={{ marginTop: 8 }}>
+                  <span>DIVISÃO {d}</span>
+                  <span className="spacer" />
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    {list.length} jogadores
+                  </span>
+                </div>
+                <div className="rank-list">
+                  {renderRows(
+                    list,
+                    (r) => r.weeklyXp,
+                    'XP SEM',
+                    // The server sends the cuts of every division, read with the
+                    // same rule the week end applies.
+                    weekCutIndexes(list, zone),
+                    weekDestinations(list, zone),
+                  )}
+                </div>
               </div>
-              <div className="rank-list">
-                {renderRows(
-                  weeklyByDiv.get(d)!,
-                  (r) => r.weeklyXp,
-                  'XP SEM',
-                  // The server sends the cuts of every division, read with the
-                  // same rule the week end applies.
-                  weekCutIndexes(weeklyByDiv.get(d)!, zoneOf(board, d)),
-                )}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -335,7 +350,8 @@ export function Ranking() {
         <b>Liga semanal (Seg 00:00 → Dom 23:59, hora de Lisboa):</b> no fim de cada semana os primeiros de
         cada divisão sobem e os últimos descem (só se a divisão tiver 10 ou mais jogadores). A 1.ª divisão não
         sobe, porque não há nenhuma acima. A última divisão não desce, porque não há nenhuma abaixo. Precisas
-        de ter liquidado pelo menos 1 bilhete para subir; jogadores inativos não descem. Os primeiros de cada
+        de ter liquidado pelo menos 1 bilhete para subir; jogadores inativos ficam no fundo e descem, e o número
+        de descidas é limitado aos ativos disponíveis na divisão de baixo. Os primeiros de cada
         divisão recebem prémio mesmo com XP negativo (1.ª divisão 100/50/25 pts, 2.ª divisão 25/12 pts,
         restantes 12/6 pts).
       </p>

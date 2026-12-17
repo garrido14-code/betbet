@@ -2666,8 +2666,49 @@ textarea.backup-box::placeholder {
   flex-direction: column;
 }
 
+.rank-who__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .rank-who b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13.5px;
+}
+
+.rank-move {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 8px;
+  line-height: 1.5;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.rank-move.up {
+  border-color: rgba(201, 251, 75, 0.3);
+  background: rgba(201, 251, 75, 0.12);
+  color: var(--lime);
+}
+
+.rank-move.down {
+  border-color: rgba(255, 85, 51, 0.3);
+  background: rgba(255, 85, 51, 0.14);
+  color: #ff8a70;
+}
+
+.rank-move.stay {
+  border-color: rgba(154, 168, 180, 0.24);
+  background: rgba(154, 168, 180, 0.12);
+  color: #9aa8b4;
 }
 
 .rank-who small {

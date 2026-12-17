@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { weekCutIndexes, weekZoneLines, type DivisionZone, type LeaderRow } from './ranking';
+import { weekCutIndexes, weekDestinations, weekZoneLines, type DivisionZone, type LeaderRow } from './ranking';
 
 type You = LeaderRow & { weeklyRank: number | null; weeklyZone: 'up' | 'down' | null };
 
@@ -98,6 +98,111 @@ describe('weekZoneLines', () => {
 /** A weekly list in display order, one row per `weeklySettled` value. */
 const rows = (settled: number[]): LeaderRow[] =>
   settled.map((s, i) => you({ nickname: `p${i}`, weeklySettled: s, rank: i + 1, you: false }));
+
+describe('weekDestinations', () => {
+  it('marks the top places as up, the bottom places as down and the rest as stay', () => {
+    expect(weekDestinations(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), zone)).toEqual([
+      'up',
+      'up',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'down',
+      'down',
+    ]);
+  });
+
+  it('marks inactive rows at the bottom as down', () => {
+    expect(weekDestinations(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]), zone)).toEqual([
+      'up',
+      'up',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'down',
+      'down',
+    ]);
+  });
+
+  it('marks only the inactive rows that actually go down', () => {
+    const twoDown: DivisionZone = {
+      division: 2,
+      players: 13,
+      up: { places: 2, xp: 30 },
+      down: { places: 2, xp: 0 },
+    };
+    expect(weekDestinations(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]), twoDown)).toEqual([
+      'up',
+      'up',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'down',
+      'down',
+    ]);
+  });
+
+  it('marks four inactive rows as down when four places go down', () => {
+    const fourDown: DivisionZone = {
+      division: 2,
+      players: 12,
+      up: { places: 2, xp: 30 },
+      down: { places: 4, xp: 10 },
+    };
+    expect(weekDestinations(rows([1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]), fourDown)).toEqual([
+      'up',
+      'up',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'down',
+      'down',
+      'down',
+      'down',
+    ]);
+  });
+
+  it('has no promotion in division 1', () => {
+    const first = { division: 1, players: 12, up: null, down: { places: 2, xp: 0 } };
+    expect(weekDestinations(rows([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), first)).toEqual([
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'stay',
+      'down',
+      'down',
+    ]);
+  });
+
+  it('marks everyone as stay when there is no zone or the zones overlap', () => {
+    expect(weekDestinations(rows([1, 1, 1, 1]), null)).toEqual(['stay', 'stay', 'stay', 'stay']);
+    expect(weekDestinations(rows([1, 1, 1]), zone)).toEqual(['stay', 'stay', 'stay']);
+  });
+});
 
 describe('weekCutIndexes', () => {
   it('marks the line after the promotion places and the one before the last two', () => {

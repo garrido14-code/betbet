@@ -79,6 +79,9 @@ export interface WeekCuts {
   down: { before: number; places: number } | null;
 }
 
+/** What the week end does to one row of the weekly list. */
+export type WeekMove = 'up' | 'down' | 'stay';
+
 /**
  * The rows the lines split in a weekly list already sorted with active players
  * first and inactive players at the bottom. The promotion line is after the
@@ -99,6 +102,31 @@ export function weekCutIndexes(rows: LeaderRow[], zone: DivisionZone | null): We
     up: up > 0 ? { after: active[up - 1], places: up } : null,
     down: down > 0 ? { before: rows.length - down, places: down } : null,
   };
+}
+
+/**
+ * The destination label of every row in a sorted weekly list: the top active
+ * places go up, the bottom places (including inactive players) go down, and
+ * everyone else stays.
+ */
+export function weekDestinations(rows: LeaderRow[], zone: DivisionZone | null): WeekMove[] {
+  const moves: WeekMove[] = rows.map(() => 'stay');
+  const cuts = weekCutIndexes(rows, zone);
+  if (cuts.up) {
+    let left = cuts.up.places;
+    for (let i = 0; i < rows.length && left > 0; i += 1) {
+      if ((Number(rows[i].weeklySettled) || 0) >= 1) {
+        moves[i] = 'up';
+        left -= 1;
+      }
+    }
+  }
+  if (cuts.down) {
+    for (let i = Math.max(0, rows.length - cuts.down.places); i < rows.length; i += 1) {
+      moves[i] = 'down';
+    }
+  }
+  return moves;
 }
 
 /**
