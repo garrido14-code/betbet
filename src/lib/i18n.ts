@@ -74,7 +74,7 @@ export function t(pt: string, vars?: Record<string, string | number>): string {
 }
 
 /** Portuguese sentence → English sentence. Keys must match the source exactly. */
-const EN: Record<string, string> = {
+export const EN: Record<string, string> = {
   // Language selector
   'Idioma': 'Language',
 
@@ -306,6 +306,8 @@ const EN: Record<string, string> = {
   'Dupla chance': 'Double chance',
   'Total de golos': 'Total goals',
   'Ambas marcam': 'Both teams to score',
+  '1X2': '1X2',
+  'Handicap': 'Handicap',
   'Golos por equipa': 'Team goals',
   'Vitória {team}': '{team} to win',
   'Empate': 'Draw',
@@ -326,6 +328,8 @@ const EN: Record<string, string> = {
   'F +1,5': 'A +1.5',
   'Odds ao vivo': 'Live odds',
   'golos': 'goals',
+  'REAL': 'REAL',
+  'DERIVADO': 'DERIVADO',
   'AO VIVO': 'LIVE',
   'valor': 'value',
   // Chat
