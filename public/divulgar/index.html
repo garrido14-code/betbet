@@ -161,6 +161,38 @@
       .nav a:hover {
         color: var(--text);
       }
+      .top__actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .lang {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border: 1px solid var(--line-2);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .lang button {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        padding: 6px 7px;
+        border-radius: 7px;
+        cursor: pointer;
+      }
+      .lang button:hover {
+        color: var(--text);
+      }
+      .lang button[aria-pressed="true"] {
+        background: rgba(201, 251, 75, 0.16);
+        color: var(--lime);
+      }
       .top .btn {
         padding: 9px 16px;
         font-size: 12px;
@@ -903,26 +935,45 @@
           display: none;
         }
       }
+      @media (max-width: 380px) {
+        .top__in {
+          gap: 8px;
+        }
+        .top .btn {
+          padding: 8px 10px;
+          font-size: 11px;
+        }
+        .lang button {
+          padding: 6px 5px;
+        }
+      }
     </style>
+    <script src="/divulgar/i18n.js" defer></script>
   </head>
   <body>
     <header class="top">
       <div class="wrap top__in">
-        <a class="brand" href="#inicio" aria-label="BetBet — início">
+        <a class="brand" href="#inicio" aria-label="BetBet — início" data-i18n-aria-label="nav.home">
           <img class="brand__logo" src="/icons/icon-192.png" alt="" width="36" height="36" />
           <span>
             <span class="brand__name">BetBet</span>
-            <span class="brand__tag">Apostas simuladas entre amigos</span>
+            <span class="brand__tag" data-i18n="nav.tag">Apostas simuladas entre amigos</span>
           </span>
         </a>
-        <nav class="nav" aria-label="Secções">
-          <a href="#como-funciona">Como funciona</a>
-          <a href="#ecras">Ecrãs</a>
+        <nav class="nav" aria-label="Secções" data-i18n-aria-label="nav.sections">
+          <a href="#como-funciona" data-i18n="nav.how">Como funciona</a>
+          <a href="#ecras" data-i18n="nav.screens">Ecrãs</a>
           <a href="#android">Android</a>
           <a href="#iphone">iPhone</a>
-          <a href="#faq">Perguntas</a>
+          <a href="#faq" data-i18n="nav.faq">Perguntas</a>
         </nav>
-        <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener">Jogar agora</a>
+        <div class="top__actions">
+          <div class="lang" role="group" aria-label="Idioma" data-i18n-aria-label="nav.language">
+            <button type="button" data-lang="pt" aria-pressed="true">PT</button>
+            <button type="button" data-lang="en" aria-pressed="false">EN</button>
+          </div>
+          <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="nav.play">Jogar agora</a>
+        </div>
       </div>
     </header>
 
@@ -932,21 +983,21 @@
         <div class="wrap">
           <div class="hero__grid">
             <div>
-              <p class="kicker">Liga de apostas simuladas entre amigos</p>
-              <h1>Apostas a s&eacute;rio.<br /><span class="accent">Dinheiro nenhum.</span></h1>
-              <p class="lead">
+              <p class="kicker" data-i18n="hero.kicker">Liga de apostas simuladas entre amigos</p>
+              <h1 data-i18n-html="hero.title">Apostas a s&eacute;rio.<br /><span class="accent">Dinheiro nenhum.</span></h1>
+              <p class="lead" data-i18n-html="hero.lead">
                 O BetBet &eacute; um simulador de apostas entre amigos. Come&ccedil;as com
                 <b>100 pontos</b>, apostas em jogos reais com odds reais e sobes no ranking
                 &agrave; custa do teu XP. Sem dinheiro real, sem risco real.
               </p>
               <div class="hero__actions">
-                <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener">Experimentar agora</a>
-                <a class="btn btn--ghost" href="/download/BetBet-2.6.apk" download>Descarregar APK <small>v2.6</small></a>
+                <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="hero.try">Experimentar agora</a>
+                <a class="btn btn--ghost" href="/download/BetBet-2.6.apk" download><span data-i18n="hero.downloadApk">Descarregar APK</span> <small>v2.6</small></a>
               </div>
               <div class="hero__note">
-                <span>Gr&aacute;tis</span>
-                <span>Android, iPhone e browser</span>
-                <span>Pontos simulados</span>
+                <span data-i18n="hero.free">Gr&aacute;tis</span>
+                <span data-i18n="hero.platforms">Android, iPhone e browser</span>
+                <span data-i18n="hero.simulated">Pontos simulados</span>
               </div>
             </div>
             <div class="hero__art">
@@ -954,6 +1005,7 @@
                 <img
                   src="/divulgar/prints/02-jogos.jpg"
                   alt="Ecrã de jogos do BetBet com cartões de jogos, equipas e odds"
+                  data-i18n-alt="hero.imageAlt"
                   width="780"
                   height="1688"
                 />
@@ -961,11 +1013,11 @@
             </div>
           </div>
 
-          <div class="stats" aria-label="Números do BetBet">
-            <div class="stat"><b>100</b><span>Pontos iniciais para cada jogador</span></div>
-            <div class="stat"><b>14</b><span>Mercados por jogo, com odds reais</span></div>
-            <div class="stat"><b>2</b><span>Tipos de aposta: simples e múltipla</span></div>
-            <div class="stat"><b>3</b><span>Divis&otilde;es no ranking da liga</span></div>
+          <div class="stats" aria-label="Números do BetBet" data-i18n-aria-label="stats.aria">
+            <div class="stat"><b>100</b><span data-i18n="stats.points">Pontos iniciais para cada jogador</span></div>
+            <div class="stat"><b>14</b><span data-i18n="stats.markets">Mercados por jogo, com odds reais</span></div>
+            <div class="stat"><b>2</b><span data-i18n="stats.types">Tipos de aposta: simples e múltipla</span></div>
+            <div class="stat"><b>3</b><span data-i18n="stats.divisions">Divis&otilde;es no ranking da liga</span></div>
           </div>
         </div>
       </section>
@@ -974,9 +1026,9 @@
       <section id="como-funciona">
         <div class="wrap">
           <div class="sec-head">
-            <p class="kicker">Como funciona</p>
-            <h2>Quatro passos e j&aacute; est&aacute;s na liga.</h2>
-            <p class="sub">
+            <p class="kicker" data-i18n="nav.how">Como funciona</p>
+            <h2 data-i18n="how.title">Quatro passos e j&aacute; est&aacute;s na liga.</h2>
+            <p class="sub" data-i18n="how.sub">
               A app mostra jogos reais de v&aacute;rias ligas, incluindo ao vivo. Tu escolhes as odds,
               montas o bilhete e v&ecirc;s o resultado quando o jogo acabar.
             </p>
@@ -985,67 +1037,67 @@
           <div class="steps">
             <article class="card">
               <span class="step__n">01</span>
-              <h3>Cria a tua conta</h3>
-              <p>Nome, nickname e PIN. Sem email e sem cart&atilde;o. A banca e o hist&oacute;rico ficam guardados no servidor e entram em qualquer telem&oacute;vel.</p>
+              <h3 data-i18n="step1.title">Cria a tua conta</h3>
+              <p data-i18n="step1.body">Nome, nickname e PIN. Sem email e sem cart&atilde;o. A banca e o hist&oacute;rico ficam guardados no servidor e entram em qualquer telem&oacute;vel.</p>
             </article>
             <article class="card">
               <span class="step__n">02</span>
-              <h3>Escolhe jogos e odds</h3>
-              <p>Jogos de hoje, amanh&atilde; e seguintes, al&eacute;m dos que est&atilde;o a decorrer. Cada cart&atilde;o mostra odds de vit&oacute;ria, empate, total de golos e mais.</p>
+              <h3 data-i18n="step2.title">Escolhe jogos e odds</h3>
+              <p data-i18n="step2.body">Jogos de hoje, amanh&atilde; e seguintes, al&eacute;m dos que est&atilde;o a decorrer. Cada cart&atilde;o mostra odds de vit&oacute;ria, empate, total de golos e mais.</p>
             </article>
             <article class="card">
               <span class="step__n">03</span>
-              <h3>Monte o bilhete</h3>
-              <p>Joga uma aposta <b>simples</b> ou junta v&aacute;rios jogos numa <b>m&uacute;ltipla</b>. Define os pontos que queres arriscar e confirma. As odds ficam bloqueadas nesse momento.</p>
+              <h3 data-i18n="step3.title">Monte o bilhete</h3>
+              <p data-i18n-html="step3.body">Joga uma aposta <b>simples</b> ou junta v&aacute;rios jogos numa <b>m&uacute;ltipla</b>. Define os pontos que queres arriscar e confirma. As odds ficam bloqueadas nesse momento.</p>
             </article>
             <article class="card">
               <span class="step__n">04</span>
-              <h3>Ganha XP e sobe</h3>
-              <p>Quando o jogo termina, o bilhete fecha e o XP vai para o ranking. Podes tamb&eacute;m fechar um bilhete antes do fim com <b>cash out</b>.</p>
+              <h3 data-i18n="step4.title">Ganha XP e sobe</h3>
+              <p data-i18n-html="step4.body">Quando o jogo termina, o bilhete fecha e o XP vai para o ranking. Podes tamb&eacute;m fechar um bilhete antes do fim com <b>cash out</b>.</p>
             </article>
           </div>
 
           <div class="xp-box">
             <div>
-              <h3>O XP &eacute; que manda no ranking.</h3>
-              <p>
+              <h3 data-i18n="xp.title">O XP &eacute; que manda no ranking.</h3>
+              <p data-i18n="xp.body">
                 O XP n&atilde;o &eacute; a tua banca: &eacute; o lucro dos bilhetes fechados dividido por 10.
                 Sobe quem soma mais XP. O ranking tem divis&otilde;es, &eacute; semanal e h&aacute; descidas
                 para quem fica inativo.
               </p>
             </div>
-            <div class="formula" aria-label="Regras de XP">
-              <div><b>Bilhete ganho</b><span>(prémio − aposta) ÷ 10</span></div>
-              <div><b>Bilhete perdido</b><span>− (aposta ÷ 10)</span></div>
-              <div><b>Bilhete anulado</b><span>0 XP (não conta)</span></div>
-              <div><b>Sem bilhetes fechados</b><span>fica na divisão</span></div>
+            <div class="formula" aria-label="Regras de XP" data-i18n-aria-label="xp.rulesAria">
+              <div><b data-i18n="xp.won">Bilhete ganho</b><span data-i18n="xp.wonFormula">(prémio − aposta) ÷ 10</span></div>
+              <div><b data-i18n="xp.lost">Bilhete perdido</b><span data-i18n="xp.lostFormula">− (aposta ÷ 10)</span></div>
+              <div><b data-i18n="xp.void">Bilhete anulado</b><span data-i18n="xp.voidFormula">0 XP (não conta)</span></div>
+              <div><b data-i18n="xp.none">Sem bilhetes fechados</b><span data-i18n="xp.noneFormula">fica na divisão</span></div>
             </div>
           </div>
 
           <div class="feats">
             <div class="feat">
               <span class="feat__ico" aria-hidden="true">⚡</span>
-              <div><b>Odds ao vivo</b><span>Recalculam a cada 30 segundos com o resultado e o minuto de jogo.</span></div>
+              <div><b data-i18n="feat.live.title">Odds ao vivo</b><span data-i18n="feat.live.body">Recalculam a cada 30 segundos com o resultado e o minuto de jogo.</span></div>
             </div>
             <div class="feat">
               <span class="feat__ico" aria-hidden="true">↩</span>
-              <div><b>Cash out</b><span>Fecha uma aposta antes do fim do jogo e recebe logo o valor calculado.</span></div>
+              <div><b>Cash out</b><span data-i18n="feat.cashout.body">Fecha uma aposta antes do fim do jogo e recebe logo o valor calculado.</span></div>
             </div>
             <div class="feat">
               <span class="feat__ico" aria-hidden="true">💬</span>
-              <div><b>Sala de amigos</b><span>Conversa com os outros jogadores e v&ecirc; quem tem apostas em aberto em cada jogo.</span></div>
+              <div><b data-i18n="feat.room.title">Sala de amigos</b><span data-i18n="feat.room.body">Conversa com os outros jogadores e v&ecirc; quem tem apostas em aberto em cada jogo.</span></div>
             </div>
             <div class="feat">
               <span class="feat__ico" aria-hidden="true">🏆</span>
-              <div><b>Divis&otilde;es e trof&eacute;us</b><span>Semanal, mensal e geral. Ganha XP para subir de divis&atilde;o.</span></div>
+              <div><b data-i18n="feat.divisions.title">Divis&otilde;es e trof&eacute;us</b><span data-i18n="feat.divisions.body">Semanal, mensal e geral. Ganha XP para subir de divis&atilde;o.</span></div>
             </div>
             <div class="feat">
               <span class="feat__ico" aria-hidden="true">🔔</span>
-              <div><b>Alertas</b><span>Recebe aviso quando h&aacute; golo num jogo em que apostaste.</span></div>
+              <div><b data-i18n="feat.alerts.title">Alertas</b><span data-i18n="feat.alerts.body">Recebe aviso quando h&aacute; golo num jogo em que apostaste.</span></div>
             </div>
             <div class="feat">
               <span class="feat__ico" aria-hidden="true">🎯</span>
-              <div><b>Miss&otilde;es di&aacute;rias</b><span>Desafios simples que te d&atilde;o pontos extra para a banca.</span></div>
+              <div><b data-i18n="feat.missions.title">Miss&otilde;es di&aacute;rias</b><span data-i18n="feat.missions.body">Desafios simples que te d&atilde;o pontos extra para a banca.</span></div>
             </div>
           </div>
         </div>
@@ -1055,45 +1107,45 @@
       <section id="ecras">
         <div class="wrap">
           <div class="sec-head">
-            <p class="kicker">Por dentro da app</p>
-            <h2>Ecr&atilde;s reais do BetBet.</h2>
-            <p class="sub">A mesma app no telem&oacute;vel, pronta para instalar no ecr&atilde; de in&iacute;cio.</p>
+            <p class="kicker" data-i18n="screens.kicker">Por dentro da app</p>
+            <h2 data-i18n="screens.title">Ecr&atilde;s reais do BetBet.</h2>
+            <p class="sub" data-i18n="screens.sub">A mesma app no telem&oacute;vel, pronta para instalar no ecr&atilde; de in&iacute;cio.</p>
           </div>
           <div class="shots">
             <figure class="shot">
               <div class="phone">
-                <img src="/divulgar/prints/01-entrada.jpg" alt="Ecrã de entrada do BetBet com criar conta e entrar" width="780" height="1688" loading="lazy" />
+                <img src="/divulgar/prints/01-entrada.jpg" alt="Ecrã de entrada do BetBet com criar conta e entrar" data-i18n-alt="shot.entry.alt" width="780" height="1688" loading="lazy" />
               </div>
               <figcaption>
-                <b>Entrada</b>
-                <span>Cria conta em segundos. O nickname e o PIN d&atilde;o-te acesso em qualquer aparelho.</span>
+                <b data-i18n="shot.entry.title">Entrada</b>
+                <span data-i18n="shot.entry.body">Cria conta em segundos. O nickname e o PIN d&atilde;o-te acesso em qualquer aparelho.</span>
               </figcaption>
             </figure>
             <figure class="shot">
               <div class="phone">
-                <img src="/divulgar/prints/02-jogos.jpg" alt="Lista de jogos do BetBet com odds" width="780" height="1688" loading="lazy" />
+                <img src="/divulgar/prints/02-jogos.jpg" alt="Lista de jogos do BetBet com odds" data-i18n-alt="shot.matches.alt" width="780" height="1688" loading="lazy" />
               </div>
               <figcaption>
-                <b>Jogos e odds</b>
-                <span>Jogos reais, ao vivo ou futuros, com as principais odds &agrave; vista em cada cart&atilde;o.</span>
+                <b data-i18n="shot.matches.title">Jogos e odds</b>
+                <span data-i18n="shot.matches.body">Jogos reais, ao vivo ou futuros, com as principais odds &agrave; vista em cada cart&atilde;o.</span>
               </figcaption>
             </figure>
             <figure class="shot">
               <div class="phone">
-                <img src="/divulgar/prints/03-bilhete.jpg" alt="Bilhete do BetBet com aposta simples, valor e retorno potencial" width="780" height="1688" loading="lazy" />
+                <img src="/divulgar/prints/03-bilhete.jpg" alt="Bilhete do BetBet com aposta simples, valor e retorno potencial" data-i18n-alt="shot.slip.alt" width="780" height="1688" loading="lazy" />
               </div>
               <figcaption>
-                <b>Bilhete</b>
-                <span>Escolhe simples ou m&uacute;ltipla, define os pontos e v&ecirc; logo o retorno e o XP em jogo.</span>
+                <b data-i18n="shot.slip.title">Bilhete</b>
+                <span data-i18n="shot.slip.body">Escolhe simples ou m&uacute;ltipla, define os pontos e v&ecirc; logo o retorno e o XP em jogo.</span>
               </figcaption>
             </figure>
             <figure class="shot">
               <div class="phone">
-                <img src="/divulgar/prints/04-ranking.jpg" alt="Ranking do BetBet com divisões, jogadores e XP semanal" width="780" height="1688" loading="lazy" />
+                <img src="/divulgar/prints/04-ranking.jpg" alt="Ranking do BetBet com divisões, jogadores e XP semanal" data-i18n-alt="shot.ranking.alt" width="780" height="1688" loading="lazy" />
               </div>
               <figcaption>
-                <b>Ranking</b>
-                <span>Compara-te com os amigos, sobe de divis&atilde;o e acompanha o XP semanal, mensal e geral.</span>
+                <b data-i18n="shot.ranking.title">Ranking</b>
+                <span data-i18n="shot.ranking.body">Compara-te com os amigos, sobe de divis&atilde;o e acompanha o XP semanal, mensal e geral.</span>
               </figcaption>
             </figure>
           </div>
@@ -1104,41 +1156,41 @@
       <section id="android">
         <div class="wrap">
           <div class="sec-head">
-            <p class="kicker">Instalar no Android</p>
-            <h2>Duas formas. Escolhe a que preferes.</h2>
-            <p class="sub">Podes instalar diretamente pelo browser ou descarregar o ficheiro APK do BetBet.</p>
+            <p class="kicker" data-i18n="android.kicker">Instalar no Android</p>
+            <h2 data-i18n="android.title">Duas formas. Escolhe a que preferes.</h2>
+            <p class="sub" data-i18n="android.sub">Podes instalar diretamente pelo browser ou descarregar o ficheiro APK do BetBet.</p>
           </div>
           <div class="install-grid">
             <article class="install-card">
-              <span class="pill pill--lime">Recomendado</span>
-              <h3>Pelo Chrome, sem descarregar nada</h3>
-              <p>O BetBet &eacute; uma app web instal&aacute;vel. O Chrome coloca o &iacute;cone no ecr&atilde; de in&iacute;cio e abre-a em ecr&atilde; inteiro, como uma app normal.</p>
+              <span class="pill pill--lime" data-i18n="android.chrome.pill">Recomendado</span>
+              <h3 data-i18n="android.chrome.title">Pelo Chrome, sem descarregar nada</h3>
+              <p data-i18n="android.chrome.body">O BetBet &eacute; uma app web instal&aacute;vel. O Chrome coloca o &iacute;cone no ecr&atilde; de in&iacute;cio e abre-a em ecr&atilde; inteiro, como uma app normal.</p>
               <ol class="ol">
-                <li>Abre <b>betbet-1hilb9.freebuff.site</b> no Chrome do telem&oacute;vel.</li>
-                <li>Toca no menu <b>&#8942;</b> (tr&ecirc;s pontos, canto superior direito).</li>
-                <li>Escolhe <b>&ldquo;Adicionar ao ecr&atilde; principal&rdquo;</b> ou <b>&ldquo;Instalar aplica&ccedil;&atilde;o&rdquo;</b>.</li>
-                <li>Confirma em <b>&ldquo;Instalar&rdquo;</b> ou <b>&ldquo;Adicionar&rdquo;</b>. O &iacute;cone do BetBet aparece no ecr&atilde; de in&iacute;cio.</li>
+                <li data-i18n-html="android.chrome.step1">Abre <b>betbet-1hilb9.freebuff.site</b> no Chrome do telem&oacute;vel.</li>
+                <li data-i18n-html="android.chrome.step2">Toca no menu <b>&#8942;</b> (tr&ecirc;s pontos, canto superior direito).</li>
+                <li data-i18n-html="android.chrome.step3">Escolhe <b>&ldquo;Adicionar ao ecr&atilde; principal&rdquo;</b> ou <b>&ldquo;Instalar aplica&ccedil;&atilde;o&rdquo;</b>.</li>
+                <li data-i18n-html="android.chrome.step4">Confirma em <b>&ldquo;Instalar&rdquo;</b> ou <b>&ldquo;Adicionar&rdquo;</b>. O &iacute;cone do BetBet aparece no ecr&atilde; de in&iacute;cio.</li>
               </ol>
-              <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener">Abrir o BetBet</a>
+              <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="cta.openApp">Abrir o BetBet</a>
             </article>
 
             <article class="install-card install-card--apk">
-              <span class="pill">Ficheiro APK &middot; v2.6</span>
-              <h3>Instalar o APK</h3>
-              <p>Descarrega o ficheiro e instala-o no Android. O APK abre a mesma app, ligada &agrave; tua conta e ao ranking.</p>
+              <span class="pill" data-i18n="android.apk.pill">Ficheiro APK &middot; v2.6</span>
+              <h3 data-i18n="android.apk.title">Instalar o APK</h3>
+              <p data-i18n="android.apk.body">Descarrega o ficheiro e instala-o no Android. O APK abre a mesma app, ligada &agrave; tua conta e ao ranking.</p>
               <div class="meta">
                 <span>BetBet-2.6.apk</span>
                 <span>72 KB</span>
                 <span>Android</span>
               </div>
-              <a class="btn btn--primary" href="/download/BetBet-2.6.apk" download>Descarregar BetBet-2.6.apk</a>
+              <a class="btn btn--primary" href="/download/BetBet-2.6.apk" download data-i18n="android.apk.download">Descarregar BetBet-2.6.apk</a>
               <ol class="ol">
-                <li>Toca em <b>&ldquo;Descarregar BetBet-2.6.apk&rdquo;</b> e espera que o download termine.</li>
-                <li>Abre o ficheiro na <b>barra de notifica&ccedil;&otilde;es</b> ou na pasta <b>Downloads</b>.</li>
-                <li>Se o Android pedir, permite <b>&ldquo;Instalar apps desconhecidas&rdquo;</b> para o Chrome ou para a app Ficheiros.</li>
-                <li>Toca em <b>&ldquo;Instalar&rdquo;</b>, espera e depois em <b>&ldquo;Abrir&rdquo;</b>.</li>
+                <li data-i18n-html="android.apk.step1">Toca em <b>&ldquo;Descarregar BetBet-2.6.apk&rdquo;</b> e espera que o download termine.</li>
+                <li data-i18n-html="android.apk.step2">Abre o ficheiro na <b>barra de notifica&ccedil;&otilde;es</b> ou na pasta <b>Downloads</b>.</li>
+                <li data-i18n-html="android.apk.step3">Se o Android pedir, permite <b>&ldquo;Instalar apps desconhecidas&rdquo;</b> para o Chrome ou para a app Ficheiros.</li>
+                <li data-i18n-html="android.apk.step4">Toca em <b>&ldquo;Instalar&rdquo;</b>, espera e depois em <b>&ldquo;Abrir&rdquo;</b>.</li>
               </ol>
-              <div class="warn">
+              <div class="warn" data-i18n-html="android.apk.warn">
                 <b>Aten&ccedil;&atilde;o:</b> este APK n&atilde;o vem da Play Store. O Android pode mostrar um aviso de seguran&ccedil;a; confirma que o ficheiro &eacute; o BetBet-2.6.apk antes de instalar.
               </div>
             </article>
@@ -1151,29 +1203,29 @@
         <div class="wrap">
           <div class="ios">
             <div>
-              <p class="kicker">Instalar no iPhone</p>
-              <h2>No iPhone, usa o Safari.</h2>
-              <p class="lead">
+              <p class="kicker" data-i18n="iphone.kicker">Instalar no iPhone</p>
+              <h2 data-i18n="iphone.title">No iPhone, usa o Safari.</h2>
+              <p class="lead" data-i18n="iphone.lead">
                 O ficheiro APK s&oacute; funciona no Android. No iPhone e no iPad, a app instala-se
                 diretamente pelo Safari, como um &iacute;cone no ecr&atilde; de in&iacute;cio.
               </p>
               <ol class="ios__steps">
-                <li>Abre este site no <b>Safari</b> do iPhone e toca em <b>&ldquo;Abrir o BetBet&rdquo;</b>.</li>
-                <li>Na barra do Safari, toca no bot&atilde;o <b>Partilhar</b> (quadrado com uma seta para cima).</li>
-                <li>Desliza e escolhe <b>&ldquo;Adicionar ao Ecr&atilde; de In&iacute;cio&rdquo;</b>.</li>
-                <li>Toca em <b>&ldquo;Adicionar&rdquo;</b>. O &iacute;cone do BetBet fica no ecr&atilde; de in&iacute;cio.</li>
+                <li data-i18n-html="iphone.step1">Abre este site no <b>Safari</b> do iPhone e toca em <b>&ldquo;Abrir o BetBet&rdquo;</b>.</li>
+                <li data-i18n-html="iphone.step2">Na barra do Safari, toca no bot&atilde;o <b>Partilhar</b> (quadrado com uma seta para cima).</li>
+                <li data-i18n-html="iphone.step3">Desliza e escolhe <b>&ldquo;Adicionar ao Ecr&atilde; de In&iacute;cio&rdquo;</b>.</li>
+                <li data-i18n-html="iphone.step4">Toca em <b>&ldquo;Adicionar&rdquo;</b>. O &iacute;cone do BetBet fica no ecr&atilde; de in&iacute;cio.</li>
               </ol>
-              <div class="note">
+              <div class="note" data-i18n-html="iphone.tip">
                 <b>Dica:</b> usa o Safari e n&atilde;o o Chrome do iPhone. A op&ccedil;&atilde;o
                 &ldquo;Adicionar ao Ecr&atilde; de In&iacute;cio&rdquo; funciona melhor no Safari.
               </div>
               <div class="hero__actions">
-                <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener">Abrir o BetBet</a>
+                <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="cta.openApp">Abrir o BetBet</a>
               </div>
             </div>
             <div class="ios__art">
               <figure class="phone" style="width: min(250px, 100%)">
-                <img src="/divulgar/prints/01-entrada.jpg" alt="Ecrã de entrada do BetBet no iPhone" width="780" height="1688" loading="lazy" />
+                <img src="/divulgar/prints/01-entrada.jpg" alt="Ecrã de entrada do BetBet no iPhone" data-i18n-alt="iphone.imageAlt" width="780" height="1688" loading="lazy" />
               </figure>
             </div>
           </div>
@@ -1184,33 +1236,33 @@
       <section id="faq">
         <div class="wrap">
           <div class="sec-head">
-            <p class="kicker">Perguntas frequentes</p>
-            <h2>Antes de entrares.</h2>
+            <p class="kicker" data-i18n="faq.kicker">Perguntas frequentes</p>
+            <h2 data-i18n="faq.title">Antes de entrares.</h2>
           </div>
           <div class="faq">
             <details open>
-              <summary>O BetBet &eacute; gr&aacute;tis?</summary>
-              <p>Sim. A app &eacute; gratuita e todos os jogadores come&ccedil;am com 100 pontos simulados. N&atilde;o h&aacute; subscri&ccedil;&otilde;es nem compras.</p>
+              <summary data-i18n="faq.q1">O BetBet &eacute; gr&aacute;tis?</summary>
+              <p data-i18n="faq.a1">Sim. A app &eacute; gratuita e todos os jogadores come&ccedil;am com 100 pontos simulados. N&atilde;o h&aacute; subscri&ccedil;&otilde;es nem compras.</p>
             </details>
             <details>
-              <summary>Posso ganhar dinheiro real?</summary>
-              <p>N&atilde;o. O BetBet &eacute; um simulador entre amigos. Os pontos n&atilde;o valem dinheiro e n&atilde;o h&aacute; pr&eacute;mios em dinheiro.</p>
+              <summary data-i18n="faq.q2">Posso ganhar dinheiro real?</summary>
+              <p data-i18n="faq.a2">N&atilde;o. O BetBet &eacute; um simulador entre amigos. Os pontos n&atilde;o valem dinheiro e n&atilde;o h&aacute; pr&eacute;mios em dinheiro.</p>
             </details>
             <details>
-              <summary>O que &eacute; o XP?</summary>
-              <p>&Eacute; a pontua&ccedil;&atilde;o do ranking. Cada bilhete fechado d&aacute; XP igual ao lucro dividido por 10. Se perder, desconta a aposta dividida por 10. Bilhetes anulados n&atilde;o contam.</p>
+              <summary data-i18n="faq.q3">O que &eacute; o XP?</summary>
+              <p data-i18n="faq.a3">&Eacute; a pontua&ccedil;&atilde;o do ranking. Cada bilhete fechado d&aacute; XP igual ao lucro dividido por 10. Se perder, desconta a aposta dividida por 10. Bilhetes anulados n&atilde;o contam.</p>
             </details>
             <details>
-              <summary>O que &eacute; o cash out?</summary>
-              <p>&Eacute; fechar uma aposta antes do jogo acabar. A app calcula o valor naquele momento com base nas odds atuais e no que falta do jogo.</p>
+              <summary data-i18n="faq.q4">O que &eacute; o cash out?</summary>
+              <p data-i18n="faq.a4">&Eacute; fechar uma aposta antes do jogo acabar. A app calcula o valor naquele momento com base nas odds atuais e no que falta do jogo.</p>
             </details>
             <details>
-              <summary>Preciso de instalar a app?</summary>
-              <p>N&atilde;o. Funciona em qualquer browser moderno. Se quiseres o &iacute;cone no ecr&atilde; de in&iacute;cio, instala pelo Chrome (Android) ou pelo Safari (iPhone). No Android tamb&eacute;m podes usar o APK.</p>
+              <summary data-i18n="faq.q5">Preciso de instalar a app?</summary>
+              <p data-i18n="faq.a5">N&atilde;o. Funciona em qualquer browser moderno. Se quiseres o &iacute;cone no ecr&atilde; de in&iacute;cio, instala pelo Chrome (Android) ou pelo Safari (iPhone). No Android tamb&eacute;m podes usar o APK.</p>
             </details>
             <details>
-              <summary>Posso jogar em v&aacute;rios telem&oacute;veis?</summary>
-              <p>Sim. A conta fica no servidor. Entra com o mesmo nickname e PIN em qualquer telem&oacute;vel e a banca continua igual.</p>
+              <summary data-i18n="faq.q6">Posso jogar em v&aacute;rios telem&oacute;veis?</summary>
+              <p data-i18n="faq.a6">Sim. A conta fica no servidor. Entra com o mesmo nickname e PIN em qualquer telem&oacute;vel e a banca continua igual.</p>
             </details>
           </div>
         </div>
@@ -1220,12 +1272,12 @@
       <section style="padding-top: 10px">
         <div class="wrap">
           <div class="cta">
-            <p class="kicker">Pronto para jogar?</p>
-            <h2>Entra na liga. Come&ccedil;as com 100 pontos.</h2>
-            <p>Sem registo complicado, sem dinheiro real. S&oacute; jogos reais, odds reais e amigos no ranking.</p>
+            <p class="kicker" data-i18n="cta.kicker">Pronto para jogar?</p>
+            <h2 data-i18n="cta.title">Entra na liga. Come&ccedil;as com 100 pontos.</h2>
+            <p data-i18n="cta.body">Sem registo complicado, sem dinheiro real. S&oacute; jogos reais, odds reais e amigos no ranking.</p>
             <div class="cta__actions">
-              <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener">Jogar agora</a>
-              <a class="btn btn--ghost" href="/download/BetBet-2.6.apk" download>Descarregar APK (Android)</a>
+              <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="nav.play">Jogar agora</a>
+              <a class="btn btn--ghost" href="/download/BetBet-2.6.apk" download data-i18n="cta.downloadApk">Descarregar APK (Android)</a>
             </div>
           </div>
         </div>
@@ -1240,17 +1292,17 @@
               <img class="brand__logo" src="/icons/icon-192.png" alt="" width="36" height="36" />
               <span><span class="brand__name" style="font-size: 22px">BetBet</span></span>
             </a>
-            <p class="foot__legal">
+            <p class="foot__legal" data-i18n="footer.legal">
               BetBet &eacute; um simulador de apostas entre amigos. N&atilde;o h&aacute; dinheiro
               real, dep&oacute;sitos, levantamentos ou pr&eacute;mios. Reservado a maiores de 18 anos.
               Joga por divers&atilde;o.
             </p>
           </div>
           <div class="foot__links">
-            <a href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener">Abrir a app</a>
-            <a href="/download/BetBet-2.6.apk" download>APK Android (v2.6)</a>
-            <a href="#como-funciona">Como funciona</a>
-            <a href="#faq">Perguntas</a>
+            <a href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="footer.openApp">Abrir a app</a>
+            <a href="/download/BetBet-2.6.apk" download data-i18n="footer.apk">APK Android (v2.6)</a>
+            <a href="#como-funciona" data-i18n="nav.how">Como funciona</a>
+            <a href="#faq" data-i18n="nav.faq">Perguntas</a>
           </div>
         </div>
         <p style="margin: 22px 0 0">© 2026 BetBet</p>
