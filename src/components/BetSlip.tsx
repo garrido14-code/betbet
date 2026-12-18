@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { serverNow } from '../lib/clock';
 import { bettingOpen } from '../lib/espn';
 import { oddText, pts, xpFmt } from '../lib/format';
+import { t } from '../lib/i18n';
 import type { MarketKey, Match } from '../lib/types';
 import { UNCONFIRMED_ODDS_WARNING } from '../lib/freshness';
 import { closeEstimate, ticketXp } from '../lib/xp';
@@ -62,13 +63,14 @@ export function BetSlip({
     return (
       <div className="empty" style={{ marginTop: 24 }}>
         <IconTicket />
-        <h3>Bilhete vazio</h3>
+        <h3>{t('Bilhete vazio')}</h3>
         <p>
-          Toca numa odd para adicionar uma seleção. Podes jogar cada seleção sozinha ou juntar tudo
-          numa múltipla com odd combinada.
+          {t(
+            'Toca numa odd para adicionar uma seleção. Podes jogar cada seleção sozinha ou juntar tudo numa múltipla com odd combinada.',
+          )}
         </p>
         <button type="button" className="cta" style={{ maxWidth: 220 }} onClick={onBrowse}>
-          Ver jogos
+          {t('Ver jogos')}
         </button>
       </div>
     );
@@ -123,7 +125,7 @@ export function BetSlip({
 
   return (
     <div style={{ marginTop: 8 }}>
-      <div className="seg" role="tablist" aria-label="Tipo de aposta">
+      <div className="seg" role="tablist" aria-label={t('Tipo de aposta')}>
         <button
           type="button"
           role="tab"
@@ -131,7 +133,7 @@ export function BetSlip({
           className={!multi ? 'on' : ''}
           onClick={() => onMode('single')}
         >
-          Simples
+          {t('Simples')}
         </button>
         <button
           type="button"
@@ -140,16 +142,18 @@ export function BetSlip({
           className={multi ? 'on' : ''}
           onClick={() => onMode('multiple')}
         >
-          Múltipla
+          {t('Múltipla')}
         </button>
       </div>
 
       <div className="row" style={{ marginTop: 10 }}>
         <span className="kicker">
-          {items.length} {items.length === 1 ? 'seleção' : 'seleções'}
+          {items.length === 1
+            ? t('{n} seleção', { n: items.length })
+            : t('{n} seleções', { n: items.length })}
         </span>
         <span className="spacer" />
-        <span className="kicker">Saldo {pts(balance)} pts</span>
+        <span className="kicker">{t('Saldo {n} pts', { n: pts(balance) })}</span>
       </div>
 
       {items.map((item) => (
@@ -164,10 +168,10 @@ export function BetSlip({
             <div className="slip-odd">
               <b className={unconfirmed ? 'unco' : undefined}>{oddText(item.odds)}</b>
               <span className={unconfirmed ? 'on' : undefined}>
-                {unconfirmed ? 'POR CONFIRMAR' : 'ODD'}
+                {unconfirmed ? t('POR CONFIRMAR') : 'ODD'}
               </span>
             </div>
-            <button type="button" className="x-btn" onClick={() => onRemove(item.key)} aria-label="Remover">
+            <button type="button" className="x-btn" onClick={() => onRemove(item.key)} aria-label={t('Remover')}>
               <IconClose />
             </button>
           </div>
@@ -181,7 +185,7 @@ export function BetSlip({
                   placeholder="0"
                   value={stakes[item.key] ?? ''}
                   onChange={(e) => onStake(item.key, e.target.value.replace(/[^0-9.,]/g, ''))}
-                  aria-label="Valor da aposta"
+                  aria-label={t('Valor da aposta')}
                 />
                 <span className="unit">PTS</span>
               </div>
@@ -195,12 +199,12 @@ export function BetSlip({
 
           {kickedOff(item) ? (
             <p className="slip-warn" style={{ marginTop: 8 }} role="status">
-              Jogo já começou — remove esta seleção.
+              {t('Jogo já começou — remove esta seleção.')}
             </p>
           ) : (
             item.closed && (
               <p className="muted" style={{ marginTop: 8 }}>
-                Mercado fechado — remove esta seleção.
+                {t('Mercado fechado — remove esta seleção.')}
               </p>
             )
           )}
@@ -211,10 +215,10 @@ export function BetSlip({
         <>
           <div className="multi-odd">
             <div>
-              <span className="kicker">Odd combinada</span>
+              <span className="kicker">{t('Odd combinada')}</span>
               <b>{valid.length > 0 ? oddText(combined) : '—'}</b>
             </div>
-            <span className="kicker">{valid.length} jogos</span>
+            <span className="kicker">{valid.length === 1 ? t('{n} jogo', { n: valid.length }) : t('{n} jogos', { n: valid.length })}</span>
           </div>
 
           <div className="stake">
@@ -225,7 +229,7 @@ export function BetSlip({
                 placeholder="0"
                 value={multiStake}
                 onChange={(e) => onMultiStake(e.target.value.replace(/[^0-9.,]/g, ''))}
-                aria-label="Valor da múltipla"
+                aria-label={t('Valor da múltipla')}
               />
               <span className="unit">PTS</span>
             </div>
@@ -238,7 +242,7 @@ export function BetSlip({
 
           {duplicates && (
             <p className="muted" style={{ marginTop: 8 }}>
-              Duas seleções do mesmo jogo não podem combinar. Remove uma delas.
+              {t('Duas seleções do mesmo jogo não podem combinar. Remove uma delas.')}
             </p>
           )}
         </>
@@ -246,45 +250,49 @@ export function BetSlip({
 
       {unconfirmed && (
         <p className="slip-warn" role="status">
-          {UNCONFIRMED_ODDS_WARNING}
+          {t(UNCONFIRMED_ODDS_WARNING)}
         </p>
       )}
 
       {started.length > 0 && (
         <p className="slip-warn" role="alert">
-          {one ? 'Um jogo já começou' : `${started.length} jogos já começaram`} — remove{' '}
-          {one ? 'essa seleção' : 'essas seleções'} para confirmar. Nenhum bilhete é aceite depois do apito.
+          {one
+            ? t('Um jogo já começou — remove essa seleção para confirmar. Nenhum bilhete é aceite depois do apito.')
+            : t(
+                '{n} jogos já começaram — remove essas seleções para confirmar. Nenhum bilhete é aceite depois do apito.',
+                { n: started.length },
+              )}
         </p>
       )}
 
       <div className="summary">
         <div className="summary__row">
-          <span>Total apostado</span>
+          <span>{t('Total apostado')}</span>
           <b>{pts(totalStake)} pts</b>
         </div>
         <div className={`summary__row big ${overBalance ? 'over' : ''}`}>
-          <span>{overBalance ? 'Saldo insuficiente' : 'Retorno potencial'}</span>
+          <span>{overBalance ? t('Saldo insuficiente') : t('Retorno potencial')}</span>
           <b>{overBalance ? `${pts(balance)} pts` : `${pts(multi ? potential : singlesPotential)} pts`}</b>
         </div>
         {showXp && (
-          <div className="xp-preview" aria-label="XP para o ranking">
+          <div className="xp-preview" aria-label={t('XP para o ranking')}>
             <div>
-              <span className="kicker">Se ganhar</span>
+              <span className="kicker">{t('Se ganhar')}</span>
               <b>{xpWin > 0 ? '+' : ''}{xpFmt(xpWin)} XP</b>
             </div>
             <div>
-              <span className="kicker">Se perder</span>
+              <span className="kicker">{t('Se perder')}</span>
               <b className={xpLose < 0 ? 'neg' : undefined}>{xpFmt(xpLose)} XP</b>
             </div>
           </div>
         )}
         <button type="button" className="cta" onClick={onPlace} disabled={!canPlace}>
-          {multi ? 'Confirmar múltipla' : 'Confirmar apostas'}
+          {multi ? t('Confirmar múltipla') : t('Confirmar apostas')}
         </button>
       </div>
 
       <p className="muted" style={{ marginTop: 12, textAlign: 'center' }}>
-        Odds bloqueadas no momento da confirmação. Sem dinheiro real — só pontos.
+        {t('Odds bloqueadas no momento da confirmação. Sem dinheiro real — só pontos.')}
       </p>
     </div>
   );

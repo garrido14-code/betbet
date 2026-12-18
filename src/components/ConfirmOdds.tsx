@@ -1,4 +1,5 @@
-import { UNCONFIRMED_ODDS_NOTE } from '../lib/freshness';
+import { unconfirmedOddsNote } from '../lib/freshness';
+import { t } from '../lib/i18n';
 
 /**
  * The feed has stopped confirming, so the odds may have moved. The bet is still
@@ -18,21 +19,21 @@ export function ConfirmOdds({
       <div className="backdrop" onClick={onCancel} />
       <div className="sheet">
         <div className="grab" />
-        <div className="kicker">ODDS POR CONFIRMAR</div>
+        <div className="kicker">{t('ODDS POR CONFIRMAR')}</div>
         <h3 className="confirm__title" id="confirm-odds-title">
-          Apostar mesmo assim?
+          {t('Apostar mesmo assim?')}
         </h3>
-        <p className="confirm__body">{UNCONFIRMED_ODDS_NOTE}</p>
+        <p className="confirm__body">{unconfirmedOddsNote()}</p>
         {total > 0 && (
           <p className="confirm__body">
-            O bilhete leva <b>{total} pts</b>.
+            {t('O bilhete leva {n} pts.', { n: total })}
           </p>
         )}
         <button type="button" className="cta" onClick={onAccept}>
-          Apostar mesmo assim
+          {t('Apostar mesmo assim')}
         </button>
         <button type="button" className="cta ghost" onClick={onCancel}>
-          Cancelar
+          {t('Cancelar')}
         </button>
       </div>
     </div>

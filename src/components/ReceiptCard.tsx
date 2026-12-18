@@ -1,4 +1,5 @@
 import { oddText, pts, timeOfDay } from '../lib/format';
+import { locale, t } from '../lib/i18n';
 import type { BetStatus } from '../lib/wallet';
 
 export interface ReceiptItem {
@@ -44,10 +45,15 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
         <div className="receipt">
           <div className="receipt__head">
             <div>
-              <div className="kicker">BETBET · RECIBO</div>
+              <div className="kicker">{t('BETBET · RECIBO')}</div>
               <div style={{ marginTop: 4, fontFamily: 'var(--mono)', fontSize: 10, color: '#8b98a5' }}>
-                {multiple ? 'Múltipla' : `${data.items.length} ${data.items.length === 1 ? 'seleção' : 'seleções'}`} ·{' '}
-                {at.toLocaleDateString('pt-PT', {
+                {multiple
+                  ? t('Múltipla')
+                  : data.items.length === 1
+                    ? t('{n} seleção', { n: data.items.length })
+                    : t('{n} seleções', { n: data.items.length })}{' '}
+                ·{' '}
+                {at.toLocaleDateString(locale(), {
                   timeZone: 'Europe/Lisbon',
                   day: '2-digit',
                   month: '2-digit',
@@ -56,11 +62,11 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
               </div>
             </div>
             {stamp ? (
-              <span className={stamp.cls}>{stamp.text}</span>
+              <span className={stamp.cls}>{t(stamp.text)}</span>
             ) : data.unconfirmed ? (
-              <span className="stamp warn">Odds por confirmar</span>
+              <span className="stamp warn">{t('Odds por confirmar')}</span>
             ) : (
-              <span className="stamp">Confirmado</span>
+              <span className="stamp">{t('Confirmado')}</span>
             )}
           </div>
 
@@ -90,17 +96,17 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
 
           {multiple && (
             <div className="summary__row">
-              <span>Odd combinada</span>
+              <span>{t('Odd combinada')}</span>
               <b>{oddText(data.combined ?? null)}</b>
             </div>
           )}
           <div className="summary__row">
-            <span>Total apostado</span>
+            <span>{t('Total apostado')}</span>
             <b>{pts(data.total)} pts</b>
           </div>
           {(!settled || data.potential > 0) && (
             <div className="summary__row big" style={{ marginTop: 0 }}>
-              <span>{settled ? 'Pago' : 'Retorno potencial'}</span>
+              <span>{settled ? t('Pago') : t('Retorno potencial')}</span>
               <b>{pts(data.potential)} pts</b>
             </div>
           )}
@@ -109,7 +115,7 @@ export function ReceiptCard({ data, onClose }: { data: ReceiptData; onClose: () 
         </div>
 
         <button type="button" className="cta" style={{ marginTop: 16 }} onClick={onClose}>
-          Fechar recibo
+          {t('Fechar recibo')}
         </button>
       </div>
     </div>

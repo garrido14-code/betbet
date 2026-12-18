@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 /**
  * How old the feed's last confirmation may be before the results on screen are
  * suspect.
@@ -47,7 +49,12 @@ export const HELD_BACK_WARNING =
 export const UNCONFIRMED_ODDS_TAG = 'Odds por confirmar';
 
 /** Explains, before a bet is accepted, what an unconfirmed odd means. */
-export const UNCONFIRMED_ODDS_NOTE = `O feed não está confirmado: ou não confirma há mais de ${STALE_MINUTES} minutos, ou não foi possível falar com o servidor. As odds podem ter mudado; o bilhete fica registado com as que vês agora.`;
+const UNCONFIRMED_ODDS_NOTE_SOURCE =
+  'O feed não está confirmado: ou não confirma há mais de {min} minutos, ou não foi possível falar com o servidor. As odds podem ter mudado; o bilhete fica registado com as que vês agora.';
+export const UNCONFIRMED_ODDS_NOTE = UNCONFIRMED_ODDS_NOTE_SOURCE.replace(
+  '{min}',
+  String(STALE_MINUTES),
+);
 
 /** One line in the slip: the bet cannot be accepted without an extra tap. */
 export const UNCONFIRMED_ODDS_WARNING = 'Odds por confirmar — vais ter de confirmar antes de apostar.';
@@ -94,6 +101,11 @@ export function feedState(
  * would be false even when the heartbeat is also old.
  */
 export function oddsWarning(state: FeedState, heldBack: boolean): string | null {
-  if (heldBack) return HELD_BACK_ODDS_WARNING;
-  return state === 'unconfirmed' ? NO_CONTACT_WARNING : null;
+  if (heldBack) return t(HELD_BACK_ODDS_WARNING);
+  return state === 'unconfirmed' ? t(NO_CONTACT_WARNING) : null;
+}
+
+/** The extra-tap note, worded for the current language. */
+export function unconfirmedOddsNote(): string {
+  return t(UNCONFIRMED_ODDS_NOTE_SOURCE, { min: STALE_MINUTES });
 }

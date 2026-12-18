@@ -18,6 +18,7 @@
 
 import { adminHeaderAuthorised } from './api.js';
 import { feedDayKey, spentNow, writeGuard } from './feed.js';
+import { langOf, translateError } from './i18n.js';
 import { bumpFeedCall } from './feed-metrics.js';
 import {
   ODDS_LEAGUES,
@@ -1078,7 +1079,8 @@ export async function fetchPortugalEvents(
 export async function handlePortugalFeed(request, ctx, deps = {}) {
   const url = new URL(request.url);
   const day = (url.searchParams.get('day') ?? '').trim();
-  if (day !== 'live' && !/^\d{8}$/.test(day)) return reply({ error: 'dia inválido' }, 400);
+  if (day !== 'live' && !/^\d{8}$/.test(day))
+    return reply({ error: translateError(langOf(request), 'dia inválido') }, 400);
 
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
   const baseFetch = deps.fetchImpl ?? fetch;
@@ -1178,7 +1180,7 @@ export async function handlePortugalFeed(request, ctx, deps = {}) {
  */
 export async function handleCalibrationReport(request, deps = {}) {
   if (!adminHeaderAuthorised(request, { adminToken: deps.adminToken })) {
-    return reply({ error: 'Sem autorização' }, 401);
+    return reply({ error: translateError(langOf(request), 'Sem autorização') }, 401);
   }
 
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());

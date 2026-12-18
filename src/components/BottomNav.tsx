@@ -1,3 +1,4 @@
+import { t } from './../lib/i18n';
 import type { Tab } from '../lib/tabs';
 import { IconBall, IconChat, IconLive, IconSlip, IconTrophy, IconUser } from './Icons';
 
@@ -30,7 +31,7 @@ export function BottomNav({
           aria-label={label}
         >
           <Icon />
-          <span>{label}</span>
+          <span>{t(label)}</span>
           {id === 'bilhete' && slipCount > 0 && <span className="badge-count">{slipCount}</span>}
         </button>
       ))}

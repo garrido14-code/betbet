@@ -10,6 +10,7 @@
 
 import { VOID_CAUSE_FALLBACK, VOID_CAUSE_TEXT } from '../../shared/void-reasons.js';
 import { oddText } from './format';
+import { t } from './i18n';
 import type { Bet, Leg, VoidReason } from './wallet';
 
 /** The causes in the player's words, shared with the push (worker/push.js). */
@@ -20,26 +21,29 @@ export function voidReasonOf(bet: Bet): VoidReason | null {
   return bet.legs.find((leg) => leg.status === 'void' && leg.voidReason)?.voidReason ?? null;
 }
 
+function causeKey(reason: VoidReason | null | undefined): string {
+  return (reason ? VOID_REASON_TEXT[reason] : null) ?? VOID_CAUSE_FALLBACK;
+}
+
 function causeOfLeg(leg: Leg): string {
-  return (leg.voidReason ? VOID_REASON_TEXT[leg.voidReason] : null) ?? VOID_CAUSE_FALLBACK;
+  return t(causeKey(leg.voidReason));
 }
 
 function causeOf(bet: Bet): string {
-  const reason = voidReasonOf(bet);
-  return (reason ? VOID_REASON_TEXT[reason] : null) ?? VOID_CAUSE_FALLBACK;
+  return t(causeKey(voidReasonOf(bet)));
 }
 
 /** The line under a refunded ticket: what happened and how much came back. */
 export function refundDetail(bet: Bet): string | null {
   if (bet.status !== 'void') return null;
-  return `${causeOf(bet)} · ${bet.payout} pts devolvidos`;
+  return t('{cause} · {n} pts devolvidos', { cause: causeOf(bet), n: bet.payout });
 }
 
 /** The causes of the annulment, from the ticket when it kept them. */
 function causesOf(bet: Bet): string[] {
   const stored = bet.reprice?.causes ?? [];
   if (stored.length > 0) {
-    return stored.map((reason) => VOID_REASON_TEXT[reason] ?? VOID_CAUSE_FALLBACK);
+    return stored.map((reason) => t(VOID_REASON_TEXT[reason] ?? VOID_CAUSE_FALLBACK));
   }
   return [...new Set(bet.legs.filter((leg) => leg.status === 'void').map(causeOfLeg))];
 }
@@ -49,12 +53,12 @@ function repriceLine(bet: Bet): string {
   const voided = bet.legs.filter((leg) => leg.status === 'void');
   const live = bet.legs.filter((leg) => leg.status !== 'void');
   const count = bet.reprice?.count || voided.length;
-  const label = count === 1 ? '1 perna anulada' : `${count} pernas anuladas`;
+  const label = count === 1 ? t('1 perna anulada') : t('{n} pernas anuladas', { n: count });
   const causes = causesOf(bet);
   const before = bet.reprice?.before ?? bet.odds;
   const after =
     bet.reprice?.after ?? Math.round(live.reduce((acc, leg) => acc * leg.odds, 1) * 100) / 100;
-  const named = causes.length > 0 ? causes : [VOID_CAUSE_FALLBACK];
+  const named = causes.length > 0 ? causes : [t(VOID_CAUSE_FALLBACK)];
   return `${label} · ${named.join(', ')} · odd ${oddText(before)} → ${oddText(after)}`;
 }
 
@@ -91,9 +95,13 @@ export function openRepriceDetail(bet: Bet): string | null {
 export function refundToast(voided: Bet[]): string {
   const refund = voided.reduce((sum, bet) => sum + bet.payout, 0);
   const causes = new Set(voided.map(causeOf));
-  if (voided.length === 1) return `Devolvida: ${causeOf(voided[0])} · +${refund} pts`;
-  if (causes.size === 1) return `Devolvidas: ${[...causes][0]} · +${refund} pts`;
-  return `${voided.length} apostas devolvidas · +${refund} pts`;
+  if (voided.length === 1)
+    return t('Devolvida: {cause} · +{n} pts', { cause: causeOf(voided[0]), n: refund });
+  if (causes.size === 1) {
+    const only = voided.map((bet) => causeOf(bet))[0];
+    return t('Devolvidas: {cause} · +{n} pts', { cause: only, n: refund });
+  }
+  return t('{n} apostas devolvidas · +{pts} pts', { n: voided.length, pts: refund });
 }
 
 /**
@@ -102,7 +110,7 @@ export function refundToast(voided: Bet[]): string {
  */
 export function correctionToast(bet: Bet, moved: number): string {
   const cause = causeOf(bet);
-  if (moved > 0) return `Devolvida: ${cause} · +${moved} pts`;
+  if (moved > 0) return t('Devolvida: {cause} · +{n} pts', { cause, n: moved });
   if (moved < 0) return `${cause[0].toUpperCase()}${cause.slice(1)} · −${-moved} pts`;
-  return `Devolvida: ${cause}`;
+  return t('Devolvida: {cause}', { cause });
 }

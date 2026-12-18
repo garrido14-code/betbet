@@ -1,3 +1,5 @@
+import { getLang, locale, t } from './i18n';
+
 export const TZ = 'Europe/Lisbon';
 
 const dayFmt = new Intl.DateTimeFormat('en-CA', {
@@ -28,7 +30,7 @@ export const ymd = (day: string): string => day.replace(/-/g, '');
 export function timeOfDay(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '--:--';
-  return new Intl.DateTimeFormat('pt-PT', {
+  return new Intl.DateTimeFormat(locale(), {
     timeZone: TZ,
     hour: '2-digit',
     minute: '2-digit',
@@ -37,22 +39,22 @@ export function timeOfDay(iso: string): string {
 
 export function dayTitle(day: string): string {
   const today = todayLocal();
-  if (day === today) return 'Hoje';
-  if (day === addDays(today, 1)) return 'Amanhã';
-  if (day === addDays(today, -1)) return 'Ontem';
+  if (day === today) return t('Hoje');
+  if (day === addDays(today, 1)) return t('Amanhã');
+  if (day === addDays(today, -1)) return t('Ontem');
   const d = new Date(`${day}T12:00:00Z`);
-  const weekday = new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, weekday: 'short' }).format(d);
-  const num = new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, day: '2-digit', month: '2-digit' }).format(d);
+  const weekday = new Intl.DateTimeFormat(locale(), { timeZone: TZ, weekday: 'short' }).format(d);
+  const num = new Intl.DateTimeFormat(locale(), { timeZone: TZ, day: '2-digit', month: '2-digit' }).format(d);
   return `${weekday.replace('.', '')} ${num}`;
 }
 
 export function dayChip(day: string): string {
   const today = todayLocal();
-  if (day === today) return 'HOJE';
-  if (day === addDays(today, 1)) return 'AMANHÃ';
-  if (day === addDays(today, -1)) return 'ONTEM';
+  if (day === today) return t('HOJE');
+  if (day === addDays(today, 1)) return t('AMANHÃ');
+  if (day === addDays(today, -1)) return t('ONTEM');
   const d = new Date(`${day}T12:00:00Z`);
-  return new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, day: '2-digit', month: '2-digit' })
+  return new Intl.DateTimeFormat(locale(), { timeZone: TZ, day: '2-digit', month: '2-digit' })
     .format(d)
     .replace('/', '·');
 }
@@ -60,47 +62,52 @@ export function dayChip(day: string): string {
 export function kickoffRelative(iso: string): string {
   const ms = new Date(iso).getTime() - Date.now();
   if (Number.isNaN(ms)) return '';
-  if (ms <= 0) return 'a começar';
+  if (ms <= 0) return t('a começar');
   const min = Math.round(ms / 60000);
-  if (min < 60) return `em ${min} min`;
+  if (min < 60) return t('em {n} min', { n: min });
   const hours = Math.round(min / 60);
-  if (hours < 24) return `em ${hours}h`;
-  return `em ${Math.round(hours / 24)}d`;
+  if (hours < 24) return t('em {h}h', { h: hours });
+  return t('em {d}d', { d: Math.round(hours / 24) });
 }
 
 /** "há 3 min" para um instante passado; usado na hora dos resultados. */
 export function sinceLabel(at: number | null, now = Date.now()): string {
-  if (at === null || !Number.isFinite(at)) return 'ainda não correu';
+  if (at === null || !Number.isFinite(at)) return t('ainda não correu');
   const minutes = Math.floor(Math.max(0, now - at) / 60_000);
-  if (minutes < 1) return 'agora mesmo';
-  if (minutes < 60) return `há ${minutes} min`;
+  if (minutes < 1) return t('agora mesmo');
+  if (minutes < 60) return t('há {n} min', { n: minutes });
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
     const rest = minutes % 60;
-    return rest === 0 ? `há ${hours} h` : `há ${hours} h ${rest} min`;
+    return rest === 0 ? t('há {h} h', { h: hours }) : t('há {h} h {m} min', { h: hours, m: rest });
   }
   const days = Math.floor(hours / 24);
-  return `há ${days} dia${days === 1 ? '' : 's'}`;
+  return days === 1 ? t('há {n} dia', { n: days }) : t('há {n} dias', { n: days });
+}
+
+/** Decimal separator of the language: 1,31 in Portuguese, 1.31 in English. */
+export function decimal(value: string): string {
+  return getLang() === 'pt' ? value.replace('.', ',') : value;
 }
 
 export function signed(n: number, digits = 0): string {
-  const v = n.toFixed(digits).replace('.', ',');
+  const v = decimal(n.toFixed(digits));
   return n > 0 ? `+${v}` : v;
 }
 
 export function pts(n: number): string {
-  return new Intl.NumberFormat('pt-PT').format(Math.round(n));
+  return new Intl.NumberFormat(locale()).format(Math.round(n));
 }
 
 export function xpFmt(n: number): string {
-  return new Intl.NumberFormat('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
+  return new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
 }
 
 export function oddText(v: number | null): string {
-  return v === null ? '—' : v.toFixed(2).replace('.', ',');
+  return v === null ? '—' : decimal(v.toFixed(2));
 }
 
-/** ESPN form strings like "WWDLW" mapped to Portuguese result pills. */
+/** ESPN form strings like "WWDLW" mapped to the language's result pills. */
 export function formPills(form: string | null): Array<'V' | 'E' | 'D'> {
   if (!form) return [];
   return form

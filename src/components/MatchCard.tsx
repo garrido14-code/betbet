@@ -1,4 +1,5 @@
 import { buildMarkets, leagueLabel, marketShort, unplayedLabel } from '../lib/espn';
+import { t } from '../lib/i18n';
 import { kickoffRelative, timeOfDay } from '../lib/format';
 import type { MarketKey, Match } from '../lib/types';
 import type { Bet } from '../lib/wallet';
@@ -78,7 +79,7 @@ export function MatchCard({
         <span className="grow" />
         {post && !live && (
           <span className="chip-ft">
-            {match.postponed ? unplayedLabel(match.detail) : match.detail || 'FT'}
+            {match.postponed ? t(unplayedLabel(match.detail)) : match.detail || 'FT'}
           </span>
         )}
         {goal && (
@@ -106,9 +107,9 @@ export function MatchCard({
         <TeamRow match={match} side="away" />
       </div>
 
-      {!live && !mk.accepting && !post && <p className="odds-unco">{mk.closedReason}.</p>}
+      {!live && !mk.accepting && !post && <p className="odds-unco">{t(mk.closedReason ?? '')}.</p>}
 
-      {!live && unconfirmed && !post && <p className="odds-unco">{UNCONFIRMED_ODDS_TAG}</p>}
+      {!live && unconfirmed && !post && <p className="odds-unco">{t(UNCONFIRMED_ODDS_TAG)}</p>}
 
       {!live &&
         (hasAny ? (
@@ -128,10 +129,10 @@ export function MatchCard({
         ) : (
           <p className="muted" style={{ marginTop: 4 }}>
             {match.postponed
-              ? 'Este jogo não se realizou.'
+              ? t('Este jogo não se realizou.')
               : post
-                ? 'Jogo terminado.'
-                : 'Sem mercado disponível para este jogo.'}
+                ? t('Jogo terminado.')
+                : t('Sem mercado disponível para este jogo.')}
           </p>
         ))}
 
@@ -156,7 +157,7 @@ export function MatchCard({
             );
           })}
           {people ? (
-            <p className="m-mine__people">{people} pessoas com aposta em aberto</p>
+            <p className="m-mine__people">{t('{n} pessoas com aposta em aberto', { n: people })}</p>
           ) : null}
         </div>
       )}

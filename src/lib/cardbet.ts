@@ -1,11 +1,12 @@
 import { oddText, pts } from './format';
+import { t } from './i18n';
 import type { Bet } from './wallet';
 
 /** One line for a match card: what the ticket is, its stake and its odd. */
 export function betLine(bet: Bet): { label: string; money: string } {
   return {
-    label: bet.type === 'multiple' ? 'Múltipla em aberto' : 'Aposta em aberto',
-    money: `${pts(bet.stake)} pts a ${oddText(bet.odds)}`,
+    label: bet.type === 'multiple' ? t('Múltipla em aberto') : t('Aposta em aberto'),
+    money: t('{stake} pts a {odd}', { stake: pts(bet.stake), odd: oddText(bet.odds) }),
   };
 }
 

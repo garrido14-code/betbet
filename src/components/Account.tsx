@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WeekRecap } from '../lib/account';
 import { oddText, pts, signed, timeOfDay, xpFmt } from '../lib/format';
+import { legLabel } from '../lib/espn';
+import { t } from '../lib/i18n';
 import {
   ApiError,
   cashoutConfirm,
@@ -55,9 +57,11 @@ function weekLabel(key: string) {
 
 /** What the week end did with the division, in the words the push uses. */
 function weekChange(row: WeekRecap) {
-  if (row.newDivision < row.oldDivision) return `Subiste para a ${row.newDivision}ª divisão`;
-  if (row.newDivision > row.oldDivision) return `Desceste para a ${row.newDivision}ª divisão`;
-  return `Ficaste na ${row.newDivision}ª divisão`;
+  if (row.newDivision < row.oldDivision)
+    return t('Subiste para a {n}ª divisão', { n: row.newDivision });
+  if (row.newDivision > row.oldDivision)
+    return t('Desceste para a {n}ª divisão', { n: row.newDivision });
+  return t('Ficaste na {n}ª divisão', { n: row.newDivision });
 }
 
 function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: number }> }) {
@@ -80,7 +84,7 @@ function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: num
 
   return (
     <div className="chart">
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label="Evolução da banca">
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={t('Evolução da banca')}>
         <defs>
           <linearGradient id="bankFill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={up ? 'rgba(201,251,75,.35)' : 'rgba(255,85,51,.3)'} />
@@ -99,7 +103,7 @@ function BankrollChart({ timeline }: { timeline: Array<{ t: number; balance: num
         />
       </svg>
       <div className="chart__foot">
-        <span>Início {START_BALANCE} pts</span>
+        <span>{t('Início {n} pts', { n: START_BALANCE })}</span>
         <b style={{ color: up ? 'var(--lime)' : '#ff8a70' }}>{pts(last)} pts</b>
       </div>
     </div>
@@ -179,7 +183,7 @@ export function Account({
     } catch (error) {
       setCashoutError({
         betId,
-        text: error instanceof ApiError ? error.message : 'Fecho indisponível agora. Tenta outra vez.',
+        text: error instanceof ApiError ? error.message : t('Fecho indisponível agora. Tenta outra vez.'),
       });
     } finally {
       setCashoutBusy('');
@@ -196,7 +200,7 @@ export function Account({
       setCashoutQuoteFor(null);
       setCashoutError({
         betId,
-        text: error instanceof ApiError ? error.message : 'Fecho indisponível agora. Tenta outra vez.',
+        text: error instanceof ApiError ? error.message : t('Fecho indisponível agora. Tenta outra vez.'),
       });
     } finally {
       setCashoutBusy('');
@@ -252,14 +256,14 @@ export function Account({
     <div>
       <section className="hero" style={{ marginTop: 4 }}>
         <div className="hero__top">
-          <span className="kicker">A TUA BANCA</span>
+          <span className="kicker">{t('A TUA BANCA')}</span>
           <span className="kicker" style={{ color: '#8b98a5' }}>
-            <span className={`div-chip div-${division}`}>Divisão {division}</span>
+            <span className={`div-chip div-${division}`}>{t('Divisão {n}', { n: division })}</span>
           </span>
         </div>
         <div className="hero__bal">
           <b>{pts(wallet.balance)}</b>
-          <span>PONTOS</span>
+          <span>{t('PONTOS')}</span>
         </div>
         <div className="hero__bar">
           <i
@@ -270,10 +274,10 @@ export function Account({
         </div>
         <div className="hero__foot">
           <span>
-            EM JOGO <b>{pts(inPlay)}</b>
+            {t('EM JOGO')} <b>{pts(inPlay)}</b>
           </span>
           <span>
-            PICO <b>{pts(wallet.peak)}</b>
+            {t('PICO')} <b>{pts(wallet.peak)}</b>
           </span>
           <span>
             XP <b>{xpFmt(xp)}</b>
@@ -289,7 +293,7 @@ export function Account({
             </span>
           ))}
           {zoneLines.some((line) => line.tone !== 'idle') && (
-            <span className="zone-line when">Fecho: domingo às 23:59, hora de Lisboa.</span>
+            <span className="zone-line when">{t('Fecho: domingo às 23:59, hora de Lisboa.')}</span>
           )}
         </div>
       )}
@@ -297,7 +301,7 @@ export function Account({
       {open.length > 0 && (
         <>
           <div className="sec">
-            <h2>Apostas abertas</h2>
+            <h2>{t('Apostas abertas')}</h2>
             <span className="line" />
             <span className="count">{open.length}</span>
           </div>
@@ -315,12 +319,16 @@ export function Account({
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="hist__t">{betTitle(bet)}</div>
                   <div className="hist__s">
-                    odd {oddText(bet.odds)} · {bet.stake} pts · potencial {pts(bet.potential)}
+                    {t('odd {odd} · {stake} pts · potencial {potential}', {
+                      odd: oddText(bet.odds),
+                      stake: bet.stake,
+                      potential: pts(bet.potential),
+                    })}
                   </div>
                   {reprice && <div className="hist__s">{reprice}</div>}
                   {bet.oddsUnconfirmed && (
                     <span className="badge unco" style={{ marginTop: 4 }}>
-                      Odds por confirmar
+                      {t('Odds por confirmar')}
                     </span>
                   )}
                 </div>
@@ -332,7 +340,7 @@ export function Account({
                       disabled={cashoutBusy === bet.id}
                       onClick={() => void confirmCashout(bet.id, quote.offerId)}
                     >
-                      {cashoutBusy === bet.id ? 'A fechar…' : 'Confirmar'}
+                      {cashoutBusy === bet.id ? t('A fechar…') : t('Confirmar')}
                       <b>+{pts(quote.value)}</b>
                     </button>
                     <button
@@ -341,12 +349,12 @@ export function Account({
                       disabled={cashoutBusy === bet.id}
                       onClick={() => setCashoutQuoteFor(null)}
                     >
-                      Cancelar
+                      {t('Cancelar')}
                     </button>
                   </div>
                 ) : awaitingResult(bet) && cashoutBusy !== bet.id && cashoutError?.betId !== bet.id ? (
                   <span className="kicker" style={{ maxWidth: 84, textAlign: 'right', lineHeight: 1.4 }}>
-                    A CONFIRMAR RESULTADO
+                    {t('A CONFIRMAR RESULTADO')}
                   </span>
                 ) : (
                   <button
@@ -355,7 +363,7 @@ export function Account({
                     disabled={cashoutBusy === bet.id}
                     onClick={() => void askCashout(bet.id)}
                   >
-                    {cashoutBusy === bet.id ? 'A pedir…' : 'Fechar'}
+                    {cashoutBusy === bet.id ? t('A pedir…') : t('Fechar')}
                   </button>
                 )}
                 {cashoutError?.betId === bet.id && (
@@ -380,54 +388,62 @@ export function Account({
       {lastSweep && !lastSweep.running ? (
         <span className="kicker" style={{ display: 'block', marginTop: 6, letterSpacing: '0.08em' }}>
           {lastSweep.ok === false
-            ? 'Última varredura falhou antes de pedir resultados'
-            : `Última varredura · ${countOf(lastSweep.groups ?? 0, 'grupo', 'grupos')} · ${countOf(lastSweep.fetched ?? 0, 'respondeu', 'responderam')} · ${countOf(lastSweep.failed ?? 0, 'falhou', 'falharam')}`}
+            ? t('Última varredura falhou antes de pedir resultados')
+            : t('Última varredura · {groups} · {fetched} · {failed}', {
+                groups: countOf(lastSweep.groups ?? 0, t('{n} grupo'), t('{n} grupos')),
+                fetched: countOf(
+                  lastSweep.fetched ?? 0,
+                  t('{n} respondeu'),
+                  t('{n} responderam'),
+                ),
+                failed: countOf(lastSweep.failed ?? 0, t('{n} falhou'), t('{n} falharam')),
+              })}
         </span>
       ) : null}
       <button type="button" className="cta ghost" style={{ marginTop: 8 }} onClick={onCheck} disabled={checking}>
         <span className="row" style={{ justifyContent: 'center' }}>
           <IconRefresh />
-          {checking ? 'A actualizar resultados…' : 'Actualizar resultados'}
+          {checking ? t('A atualizar…') : t('Actualizar resultados')}
         </span>
       </button>
 
       <div className="sec">
-        <h2>Desempenho</h2>
+        <h2>{t('Desempenho')}</h2>
         <span className="line" />
-        <span className="count">{stats.total} apostas</span>
+        <span className="count">{t('{n} apostas', { n: stats.total })}</span>
       </div>
 
       <div className="stat-grid">
         <div className={`stat ${stats.profit >= 0 ? 'good' : 'bad'}`}>
           <b>{stats.staked > 0 ? signed(stats.profit) : '—'}</b>
-          <span>Lucro / prejuízo</span>
+          <span>{t('Lucro / prejuízo')}</span>
         </div>
         <div className="stat">
           <b>{settledCount > 0 ? `${stats.won}–${stats.lost}` : '—'}</b>
-          <span>Acertos / falhas</span>
+          <span>{t('Acertos / falhas')}</span>
         </div>
         <div className="stat">
           <b>{settledCount > 0 ? `${stats.winRate.toFixed(0)}%` : '—'}</b>
-          <span>Taxa de acerto</span>
+          <span>{t('Taxa de acerto')}</span>
         </div>
         <div className="stat">
           <b>{settledCount > 0 ? pts(stats.biggestWin) : '—'}</b>
-          <span>Melhor aposta (pts)</span>
+          <span>{t('Melhor aposta (pts)')}</span>
         </div>
         <div className="stat">
           <b>{stats.pending}</b>
-          <span>Em aberto</span>
+          <span>{t('Em aberto')}</span>
         </div>
         <div className="stat">
           <b>{stats.bestWinStreak}</b>
-          <span>Melhor sequência</span>
+          <span>{t('Melhor sequência')}</span>
         </div>
       </div>
 
       <BankrollChart timeline={stats.timeline} />
 
       <div className="sec">
-        <h2>Missões de hoje</h2>
+        <h2>{t('Missões de hoje')}</h2>
         <span className="line" />
         <span className="count">+{MISSIONS.reduce((s, m) => s + m.reward, 0)} pts</span>
       </div>
@@ -438,7 +454,7 @@ export function Account({
         return (
           <div className={`mission ${done ? 'done' : ''}`} key={mission.id}>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div className="mission__t">{mission.label}</div>
+              <div className="mission__t">{t(mission.label)}</div>
               <div className="mission__bar">
                 <i style={{ width: `${(count / mission.need) * 100}%` }} />
               </div>
@@ -452,14 +468,14 @@ export function Account({
               disabled={!done || claimed}
               onClick={() => onClaim(mission)}
             >
-              {claimed ? 'Feita' : `+${mission.reward}`}
+              {claimed ? t('Feita') : `+${mission.reward}`}
             </button>
           </div>
         );
       })}
 
       <div className="sec">
-        <h2>Conquistas</h2>
+        <h2>{t('Conquistas')}</h2>
         <span className="line" />
         <span className="count">
           {ACHIEVEMENTS.filter((a) => progress.achievements.includes(a.id)).length}/{ACHIEVEMENTS.length}
@@ -470,8 +486,8 @@ export function Account({
           const earned = progress.achievements.includes(a.id);
           return (
             <div className={`achv ${earned ? 'on' : ''}`} key={a.id}>
-              <b>{a.label}</b>
-              <span>{earned ? `+${a.reward} pts` : a.hint}</span>
+              <b>{t(a.label)}</b>
+              <span>{earned ? `+${a.reward} pts` : t(a.hint)}</span>
             </div>
           );
         })}
@@ -480,14 +496,14 @@ export function Account({
       {stats.byLeague.length > 0 && (
         <>
           <div className="sec">
-            <h2>Por liga</h2>
+            <h2>{t('Por liga')}</h2>
             <span className="line" />
           </div>
           <div className="tbl">
             {stats.byLeague.slice(0, 6).map((row) => (
               <div className="tbl__row" key={row.key}>
-                <b>{row.key}</b>
-                <span>{row.bets} ap.</span>
+                <b>{t(row.key)}</b>
+                <span>{t('{n} ap.', { n: row.bets })}</span>
                 <span className={row.profit >= 0 ? 'up' : 'down'}>
                   {row.profit >= 0 ? '+' : ''}
                   {row.profit}
@@ -502,14 +518,14 @@ export function Account({
       {stats.byMarket.length > 0 && (
         <>
           <div className="sec">
-            <h2>Por mercado</h2>
+            <h2>{t('Por mercado')}</h2>
             <span className="line" />
           </div>
           <div className="tbl">
             {stats.byMarket.slice(0, 6).map((row) => (
               <div className="tbl__row" key={row.key}>
-                <b>{row.key}</b>
-                <span>{row.bets} ap.</span>
+                <b>{t(row.key)}</b>
+                <span>{t('{n} ap.', { n: row.bets })}</span>
                 <span className={row.profit >= 0 ? 'up' : 'down'}>
                   {row.profit >= 0 ? '+' : ''}
                   {row.profit}
@@ -522,15 +538,15 @@ export function Account({
       )}
 
       <div className="sec">
-        <h2>Histórico</h2>
+        <h2>{t('Histórico')}</h2>
         <span className="line" />
       </div>
 
       {wallet.bets.length === 0 ? (
         <div className="empty">
           <IconInfo />
-          <h3>Ainda sem apostas</h3>
-          <p>Quando confirmares o primeiro bilhete, ele aparece aqui com o resultado assim que o jogo terminar.</p>
+          <h3>{t('Ainda sem apostas')}</h3>
+          <p>{t('Quando confirmares o primeiro bilhete, ele aparece aqui com o resultado assim que o jogo terminar.')}</p>
         </div>
       ) : (
         <div>
@@ -540,7 +556,7 @@ export function Account({
                 ? { cls: 'badge pend', txt: 'A confirmar' }
                 : statusLabel(bet.status);
             const detail = bet.legs
-              .map((leg) => `${leg.label} @ ${oddText(leg.odds)}${leg.status === 'void' ? ' · devolvida' : ''}`)
+              .map((leg) => `${legLabel(leg)} @ ${oddText(leg.odds)}${leg.status === 'void' ? t(' · devolvida') : ''}`)
               .join(' · ');
             // What the ticket came back as: a refund, or a multiple re-priced
             // because one of its selections was annulled.
@@ -566,8 +582,8 @@ export function Account({
                   {bet.status !== 'pending' && typeof xp === 'number' && (
                     <div className="hist__s">
                       {xp !== 0
-                        ? `${xp > 0 ? '+' : ''}${xpFmt(xp)} XP no ranking`
-                        : 'Não contou para o ranking'}
+                        ? t('{xp} XP no ranking', { xp: `${xp > 0 ? '+' : ''}${xpFmt(xp)}` })
+                        : t('Não contou para o ranking')}
                     </div>
                   )}
                 </div>
@@ -590,9 +606,9 @@ export function Account({
                           ? `+${bet.payout}`
                           : '—'}
                   </b>
-                  <span className={badge.cls}>{badge.txt}</span>
+                  <span className={badge.cls}>{t(badge.txt)}</span>
                   {bet.oddsUnconfirmed && (
-                    <span className="badge unco">Odds por confirmar</span>
+                    <span className="badge unco">{t('Odds por confirmar')}</span>
                   )}
                 </div>
               </div>
@@ -602,35 +618,48 @@ export function Account({
       )}
 
       <div className="sec">
-        <h2>Conta</h2>
+        <h2>{t('Conta')}</h2>
         <span className="line" />
       </div>
       <p className="muted">
         {syncAccount
-          ? `Sessão de @${syncAccount.player.nickname}${syncAccount.player.name ? ` · ${syncAccount.player.name}` : ''}. A banca vai para o servidor e o XP vem dos bilhetes que ele fecha: entra com o nickname e o PIN em qualquer telemóvel.`
-          : 'Entra com o teu nickname e o teu PIN.'}
+          ? t(
+              'Sessão de @{nick}{name}. A banca vai para o servidor e o XP vem dos bilhetes que ele fecha: entra com o nickname e o PIN em qualquer telemóvel.',
+              {
+                nick: syncAccount.player.nickname,
+                name: syncAccount.player.name ? ` · ${syncAccount.player.name}` : '',
+              },
+            )
+          : t('Entra com o teu nickname e o teu PIN.')}
       </p>
       {syncAccount && (
         <>
           <div className="sync-row">
-            <span className="kicker">CONTA LIGADA · REV {syncAccount.revision}</span>
+            <span className="kicker">{t('CONTA LIGADA · REV {n}', { n: syncAccount.revision })}</span>
             <button type="button" className="cta ghost sync-btn" disabled={syncBusy} onClick={() => void runSync(syncNow)}>
-              {syncBusy ? 'A sincronizar…' : 'Sincronizar'}
+              {syncBusy ? t('A sincronizar…') : t('Sincronizar')}
             </button>
           </div>
           <div className="xp-strip">
-            <span className={`div-chip div-${division}`}>Divisão {division}</span>
+            <span className={`div-chip div-${division}`}>{t('Divisão {n}', { n: division })}</span>
             <b>{xpFmt(xp)} XP</b>
-            <span> semana {xpFmt(weeklyXp)} · mês {xpFmt(monthlyXp)} · {trophies} troféus · {pts(prizePoints)} pts prémio</span>
+            <span>
+              {t(' semana {week} · mês {month} · {trophies} troféus · {prize} pts prémio', {
+                week: xpFmt(weeklyXp),
+                month: xpFmt(monthlyXp),
+                trophies,
+                prize: pts(prizePoints),
+              })}
+            </span>
           </div>
           {weekRecaps.length > 0 && (
             <div className="week-recap">
-              <span className="kicker">Fechos das semanas</span>
+              <span className="kicker">{t('Fechos das semanas')}</span>
               {weekRecaps.map((row) => (
                 <div className="week-recap__row" key={row.week ?? JSON.stringify(row)}>
                   <div className="week-recap__top">
-                    <b>{row.week ? weekLabel(row.week) : 'Semana'}</b>
-                    <span>{row.rank ? `#${row.rank} na divisão` : 'Divisão'}</span>
+                    <b>{row.week ? weekLabel(row.week) : t('Semana')}</b>
+                    <span>{row.rank ? t('#{rank} na divisão', { rank: row.rank }) : t('Divisão')}</span>
                     <span>
                       {xpFmt(row.weeklyXp)} XP
                       {row.prizePoints > 0 ? ` · +${pts(row.prizePoints)} pts` : ''}
@@ -647,14 +676,15 @@ export function Account({
             style={{ color: '#ff9b84', borderColor: 'rgba(255,85,51,.35)' }}
             onClick={() => void signOut()}
           >
-            Sair da conta
+            {t('Sair da conta')}
           </button>
           {confirmDelete ? (
             <div className="sync-conflict">
-              <b>Apagar a conta?</b>
+              <b>{t('Apagar a conta?')}</b>
               <span>
-                A conta e a banca que está no servidor são apagadas e os outros dispositivos perdem a
-                ligação. A banca deste dispositivo fica como está. Não há como desfazer.
+                {t(
+                  'A conta e a banca que está no servidor são apagadas e os outros dispositivos perdem a ligação. A banca deste dispositivo fica como está. Não há como desfazer.',
+                )}
               </span>
               <div className="backup-row">
                 <button
@@ -663,7 +693,7 @@ export function Account({
                   disabled={syncBusy}
                   onClick={() => setConfirmDelete(false)}
                 >
-                  Cancelar
+                  {t('Cancelar')}
                 </button>
                 <button
                   type="button"
@@ -677,7 +707,7 @@ export function Account({
                     })
                   }
                 >
-                  {syncBusy ? 'A apagar…' : 'Apagar conta'}
+                  {syncBusy ? t('A apagar…') : t('Apagar conta')}
                 </button>
               </div>
             </div>
@@ -688,7 +718,7 @@ export function Account({
               style={{ color: '#ff9b84', borderColor: 'rgba(255,85,51,.35)' }}
               onClick={() => setConfirmDelete(true)}
             >
-              Apagar conta
+              {t('Apagar conta')}
             </button>
           )}
         </>
@@ -696,14 +726,14 @@ export function Account({
 
       {syncStatus.conflict && (
         <div className="sync-conflict">
-          <b>Duas versões desta banca</b>
-          <span>Escolhe qual fica; a outra é substituída.</span>
+          <b>{t('Duas versões desta banca')}</b>
+          <span>{t('Escolhe qual fica; a outra é substituída.')}</span>
           <div className="backup-row">
             <button type="button" className="cta ghost sync-btn" disabled={syncBusy} onClick={() => void runSync(keepRemote)}>
-              Usar a da conta
+              {t('Usar a da conta')}
             </button>
             <button type="button" className="cta" disabled={syncBusy} onClick={() => void runSync(keepLocal)}>
-              Ficar com esta
+              {t('Ficar com esta')}
             </button>
           </div>
         </div>
@@ -717,19 +747,20 @@ export function Account({
         <span className="line" />
       </div>
       <p className="muted">
-        Exporta a banca, o histórico, as missões e as conquistas num ficheiro de texto. Serve para mudar
-        de telemóvel ou recuperar depois de limpar os dados da app.
+        {t(
+          'Exporta a banca, o histórico, as missões e as conquistas num ficheiro de texto. Serve para mudar de telemóvel ou recuperar depois de limpar os dados da app.',
+        )}
       </p>
       <button type="button" className="cta ghost" style={{ marginTop: 10 }} onClick={onExport}>
-        Exportar backup
+        {t('Exportar backup')}
       </button>
       <textarea
         className="inp backup-box"
-        placeholder="Cola aqui um backup (JSON) para restaurar"
+        placeholder={t('Cola aqui um backup (JSON) para restaurar')}
         value={backupText}
         onChange={(e) => setBackupText(e.target.value)}
         spellCheck={false}
-        aria-label="Conteúdo do backup"
+        aria-label={t('Conteúdo do backup')}
       />
       <div className="backup-row">
         <button
@@ -738,35 +769,35 @@ export function Account({
           style={{ marginTop: 0 }}
           onClick={() => setBackupText(pasteText())}
         >
-          Colar
+          {t('Colar')}
         </button>
         <button
           type="button"
           className="cta"
           disabled={backupText.trim().length === 0}
           onClick={() => {
-            if (!window.confirm('Restaurar este backup? A banca e o histórico atuais são substituídos.')) {
+            if (!window.confirm(t('Restaurar este backup? A banca e o histórico atuais são substituídos.'))) {
               return;
             }
             if (onRestore(backupText)) setBackupText('');
           }}
         >
-          Restaurar
+          {t('Restaurar')}
         </button>
       </div>
 
       <div className="sec">
-        <h2>Definições</h2>
+        <h2>{t('Definições')}</h2>
         <span className="line" />
       </div>
       <button type="button" className="cta ghost" onClick={requestNotifications}>
-        Ativar alertas de golos
+        {t('Ativar alertas de golos')}
       </button>
       <button type="button" className="cta ghost" onClick={openTour}>
-        Ver as explicações outra vez
+        {t('Ver as explicações outra vez')}
       </button>
       <label className="toggle">
-        <span>Vibração ao apostar</span>
+        <span>{t('Vibração ao apostar')}</span>
         <input
           type="checkbox"
           checked={haptics}
@@ -779,20 +810,18 @@ export function Account({
       </label>
 
       <div className="sec">
-        <h2>Sobre a app</h2>
+        <h2>{t('Sobre a app')}</h2>
         <span className="line" />
       </div>
       <p className="muted">
-        <b>BetBet</b> é um simulador: apostas feitas com pontos, sem dinheiro real, entre amigos que
-        criam conta com nome, nickname e PIN. Os jogos, resultados e odds chegam da API pública da ESPN; as odds 1X2 e de
-        golos são as do mercado (DraftKings) e as restantes — ao vivo, dupla chance, ambas marcam,
-        handicap e golos por equipa — são calculadas a partir dessas expectativas, do resultado e do
-        minuto de jogo.
+        {t(
+          'BetBet é um simulador: apostas feitas com pontos, sem dinheiro real, entre amigos que criam conta com nome, nickname e PIN. Os jogos, resultados e odds chegam da API pública da ESPN; as odds 1X2 e de golos são as do mercado (DraftKings) e as restantes — ao vivo, dupla chance, ambas marcam, handicap e golos por equipa — são calculadas a partir dessas expectativas, do resultado e do minuto de jogo.',
+        )}
       </p>
       <p className="muted" style={{ marginTop: 8 }}>
-        A banca, o histórico, as missões e as conquistas ficam neste dispositivo e sobem para a conta
-        sempre que mudam. O XP que aparece no ranking é calculado no servidor a partir dessa banca;
-        «Apagar conta» remove a cópia guardada.
+        {t(
+          'A banca, o histórico, as missões e as conquistas ficam neste dispositivo e sobem para a conta sempre que mudam. O XP que aparece no ranking é calculado no servidor a partir dessa banca; «Apagar conta» remove a cópia guardada.',
+        )}
       </p>
 
       <button
@@ -801,7 +830,7 @@ export function Account({
         style={{ marginTop: 14, color: '#ff9b84', borderColor: 'rgba(255,85,51,.35)' }}
         onClick={onReset}
       >
-        Reiniciar banca com {START_BALANCE} pontos
+        {t('Reiniciar banca com {n} pontos', { n: START_BALANCE })}
       </button>
     </div>
   );

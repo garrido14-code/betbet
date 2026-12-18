@@ -13,11 +13,12 @@ import { Chat } from './components/Chat';
 import { ReceiptCard, type ReceiptData } from './components/ReceiptCard';
 import { account, heartbeat, useAccount, type SweepHeartbeat } from './lib/account';
 import { createBackup, restoreBackup } from './lib/backup';
-import { LEAGUES, bettingOpen, buildMarkets, feedConfirmedAt, feedStale, forcedWasHeldBack, marketLabel } from './lib/espn';
+import { LEAGUES, bettingOpen, buildMarkets, feedConfirmedAt, feedStale, forcedWasHeldBack, legLabel, marketLabel } from './lib/espn';
 import { dayState, fixturesOn, latestResults, leagueFor, leaguesOn, listed, splitFixtures } from './lib/filters';
 import { clearMarks, scoreKey, scoredSince } from './lib/live';
 import type { GoalMark } from './lib/live';
 import { addDays, dayChip, pts, signed, sinceLabel, timeOfDay, todayLocal } from './lib/format';
+import { t, useLang } from './lib/i18n';
 import { HELD_BACK_WARNING, feedState, oddsWarning } from './lib/freshness';
 import {
   loadWindow,
@@ -113,6 +114,7 @@ function groupByLeague(list: Match[]) {
 }
 
 export default function App() {
+  const lang = useLang();
   const wallet = useWallet();
   const session = useAccount();
   const progress = useProgress();
@@ -254,11 +256,16 @@ export default function App() {
       const won = settled.filter((b) => b.status === 'won');
       if (won.length > 0) {
         const payout = won.reduce((sum, b) => sum + b.payout, 0);
-        notify(`Bilhete ganho · +${payout} pts`, 'win');
+        notify(t('Bilhete ganho · +{n} pts', { n: payout }), 'win');
         buzz(30);
         return;
       }
-      notify(`Aposta perdida · ${settled.length} resolvida${settled.length > 1 ? 's' : ''}`, 'err');
+      notify(
+        settled.length === 1
+          ? t('Aposta perdida · {n} resolvida', { n: settled.length })
+          : t('Aposta perdida · {n} resolvidas', { n: settled.length }),
+        'err',
+      );
     },
     [notify],
   );
@@ -455,14 +462,14 @@ export default function App() {
       const cached = tab === 'vivo' && forcedWasHeldBack();
       setHeldBack(cached);
       if (cached) {
-        notify(HELD_BACK_WARNING, 'err');
+        notify(t(HELD_BACK_WARNING), 'err');
       } else {
         buzz(10);
-        notify('Odds atualizadas');
+        notify(t('Odds atualizadas'));
       }
     } catch {
       setOffline(true);
-      notify('Sem ligação à ESPN', 'err');
+      notify(t('Sem ligação à ESPN'), 'err');
     } finally {
       setRefreshing(false);
       announce(settled);
@@ -721,7 +728,7 @@ export default function App() {
     if (retired.length === 0) return;
     const refunded = retired.filter((bet) => bet.status === 'void');
     if (refunded.length > 0) announce(refunded);
-    else notify('Múltipla ajustada: uma competição saiu da lista');
+    else notify(t('Múltipla ajustada: uma competição saiu da lista'));
   }, [wallet.bets, announce, notify]);
 
   // -------------------------------------------------------------- settlement
@@ -790,10 +797,10 @@ export default function App() {
       if (scoredSince(scores.current.get(match.id), match)) {
         const line = `${match.home.abbr} ${match.home.score ?? 0}–${match.away.score ?? 0} ${match.away.abbr}`;
         const when = match.clockText || `${match.minute}'`;
-        notify(`Golo · ${line}`, 'win');
-        systemNotify('Golo!', `${line} · ${match.leagueAbbr} ${when}`);
+        notify(t('Golo · {line}', { line }), 'win');
+        systemNotify(t('Golo!'), `${line} · ${match.leagueAbbr} ${when}`);
         buzz(24);
-        fresh[match.id] = { label: `GOLO ${when}`, at: Date.now() };
+        fresh[match.id] = { label: t('GOLO {when}', { when }), at: Date.now() };
       }
       next.set(match.id, scoreKey(match));
     }
@@ -811,7 +818,7 @@ export default function App() {
     if (!gift) return;
     buzz(16);
     const timer = window.setTimeout(
-      () => notify(`Bónus diário +${gift.amount} pts · dia ${gift.streak}`, 'win'),
+      () => notify(t('Bónus diário +{n} pts · dia {streak}', { n: gift.amount, streak: gift.streak }), 'win'),
       900,
     );
     return () => window.clearTimeout(timer);
@@ -826,7 +833,7 @@ export default function App() {
     if (wallet.bets.some((b) => b.status === 'cashed')) earned.push('cashout');
     if (st.bestWinStreak >= 3) earned.push('streak3');
     const gain = unlockAchievements(earned);
-    if (gain > 0) notify(`Conquista desbloqueada · +${gain} pts`, 'win');
+    if (gain > 0) notify(t('Conquista desbloqueada · +{n} pts', { n: gain }), 'win');
   }, [wallet, st.bestWinStreak, notify]);
 
   const isSelected = useCallback(
@@ -838,17 +845,17 @@ export default function App() {
     (match: Match, market: MarketKey) => {
       const mk = buildMarkets(match);
       if (!mk.accepting) {
-        notify(mk.closedReason ?? 'As apostas fecharam ao apito inicial', 'err');
+        notify(t(mk.closedReason ?? 'As apostas fecharam ao apito inicial'), 'err');
         return;
       }
       if (mk[market] === null) {
-        notify(mk.closedReason ?? 'Mercado indisponível', 'err');
+        notify(t(mk.closedReason ?? 'Mercado indisponível'), 'err');
         return;
       }
       const exists = slip.some((s) => s.matchId === match.id && s.market === market);
       if (exists) {
         setSlip((prev) => prev.filter((s) => !(s.matchId === match.id && s.market === market)));
-        notify('Removido do bilhete');
+        notify(t('Removido do bilhete'));
         return;
       }
       const key = `${match.id}:${market}`;
@@ -859,7 +866,7 @@ export default function App() {
       );
       setStakes((prev) => (prev[key] ? prev : { ...prev, [key]: '10' }));
       buzz(8);
-      notify('Adicionado ao bilhete');
+      notify(t('Adicionado ao bilhete'));
     },
     [notify, slip],
   );
@@ -867,19 +874,19 @@ export default function App() {
   const submitBets = useCallback((unconfirmed: boolean) => {
     // The slip disables the button; this keeps a stale slip from being taken.
     if (slipItems.some((item) => !bettingOpen(item.match))) {
-      notify('Jogo já começou — remove essa seleção do bilhete', 'err');
+      notify(t('Jogo já começou — remove essa seleção do bilhete'), 'err');
       return;
     }
     const valid = slipItems.filter((item) => !item.closed && item.odds !== null);
     if (valid.length === 0) {
-      notify('Define um valor para apostar', 'err');
+      notify(t('Define um valor para apostar'), 'err');
       return;
     }
 
     if (slipMode === 'multiple') {
       const stake = Math.round(Number(multiStake.replace(',', '.')) || 0);
       if (stake <= 0) {
-        notify('Define o valor da múltipla', 'err');
+        notify(t('Define o valor da múltipla'), 'err');
         return;
       }
       const picks = valid.map((item) => ({
@@ -891,7 +898,7 @@ export default function App() {
       }));
       const result = placeBets('multiple', picks, { unconfirmedOdds: unconfirmed });
       if (!result.ok) {
-        notify(result.error ?? 'Não foi possível registar a aposta', 'err');
+        notify(result.error ? t(result.error) : t('Não foi possível registar a aposta'), 'err');
         return;
       }
       setReceipt({
@@ -911,7 +918,7 @@ export default function App() {
       setSlip([]);
       setStakes({});
       buzz(20);
-      notify('Múltipla confirmada', 'win');
+      notify(t('Múltipla confirmada'), 'win');
       return;
     }
 
@@ -926,13 +933,13 @@ export default function App() {
       .filter((item) => item.stake > 0);
 
     if (chosen.length === 0) {
-      notify('Define um valor para apostar', 'err');
+      notify(t('Define um valor para apostar'), 'err');
       return;
     }
 
     const result = placeBets('single', chosen, { unconfirmedOdds: unconfirmed });
     if (!result.ok) {
-      notify(result.error ?? 'Não foi possível registar a aposta', 'err');
+      notify(result.error ? t(result.error) : t('Não foi possível registar a aposta'), 'err');
       return;
     }
 
@@ -952,7 +959,7 @@ export default function App() {
     setSlip([]);
     setStakes({});
     buzz(20);
-    notify('Apostas confirmadas', 'win');
+    notify(t('Apostas confirmadas'), 'win');
   }, [multiStake, notify, slipItems, slipMode, stakes]);
 
   /**
@@ -995,17 +1002,17 @@ export default function App() {
       })
       .catch(() => setHeartbeatFailed(true));
     if (settled.length > 0) announce(settled);
-    else notify('Sem resultados novos');
+    else notify(t('Sem resultados novos'));
   }, [announce, checking, matches, notify, store, wallet.bets]);
 
   const closeBet = useCallback(
     (id: string, value: number, at?: number) => {
       if (!applyCashout(id, value, at)) {
-        notify('Fecho indisponível', 'err');
+        notify(t('Fecho indisponível'), 'err');
         return;
       }
       buzz(18);
-      notify(`Aposta fechada · +${value} pts`, 'win');
+      notify(t('Aposta fechada · +{n} pts', { n: value }), 'win');
     },
     [notify],
   );
@@ -1013,27 +1020,27 @@ export default function App() {
   const exportData = useCallback(() => {
     const data = createBackup();
     if (shareText(data, 'Backup BetBet')) {
-      notify('Backup pronto para guardar');
+      notify(t('Backup pronto para guardar'));
       return;
     }
     if (copyText(data)) {
-      notify('Backup copiado');
+      notify(t('Backup copiado'));
       return;
     }
-    notify('Não foi possível exportar o backup', 'err');
+    notify(t('Não foi possível exportar o backup'), 'err');
   }, [notify]);
 
   const restoreData = useCallback(
     (text: string) => {
       const result = restoreBackup(text);
       if (!result.ok) {
-        notify(result.error ?? 'Backup inválido', 'err');
+        notify(result.error ? t(result.error) : t('Backup inválido'), 'err');
         return false;
       }
       setSlip([]);
       setStakes({});
       setToast(null);
-      notify(`Backup restaurado · ${result.bets ?? 0} apostas`, 'win');
+      notify(t('Backup restaurado · {n} apostas', { n: result.bets ?? 0 }), 'win');
       return true;
     },
     [notify],
@@ -1083,7 +1090,7 @@ export default function App() {
   // notification managed to deliver.
   useEffect(() => {
     syncNotices(wallet.bets);
-  }, [wallet.bets]);
+  }, [wallet.bets, lang]);
 
   // Leaving the app must not lose a push that is still waiting out its delay.
   useEffect(() => {
@@ -1097,11 +1104,11 @@ export default function App() {
   const grantRescue = useCallback(() => {
     const gain = claimRescue(wallet.balance, todayLocal());
     if (gain === null) {
-      notify('A banca de recurso já foi usada hoje', 'err');
+      notify(t('A banca de recurso já foi usada hoje'), 'err');
       return;
     }
     buzz(20);
-    notify(`Banca de recurso · +${gain} pts`, 'win');
+    notify(t('Banca de recurso · +{n} pts', { n: gain }), 'win');
   }, [notify, wallet.balance]);
 
   /** Opening a match also counts towards the missions that need no stake. */
@@ -1114,7 +1121,7 @@ export default function App() {
     (mission: Mission) => {
       if (claimMission(mission, todayLocal())) {
         buzz(16);
-        notify(`Missão completa · +${mission.reward} pts`, 'win');
+        notify(t('Missão completa · +{n} pts', { n: mission.reward }), 'win');
       }
     },
     [notify],
@@ -1123,8 +1130,8 @@ export default function App() {
   const openMatch = openId ? matches[openId] : null;
   const updatedLabel = updatedAt ? timeOfDay(new Date(updatedAt).toISOString()) : '—';
   const resultsLabel = resultsAt
-    ? `Resultados actualizados ${sinceLabel(resultsAt, clock)}`
-    : 'Resultados por confirmar';
+    ? t('Resultados actualizados {when}', { when: sinceLabel(resultsAt, clock) })
+    : t('Resultados por confirmar');
   const balancePct = Math.min(100, (wallet.balance / Math.max(wallet.peak, 100)) * 100);
   const nextMatch = all.find((m) => m.state === 'pre');
 
@@ -1134,7 +1141,7 @@ export default function App() {
   /** A ticket already on the wallet, read back as the receipt it was issued as. */
   const receiptOf = (bet: Bet): ReceiptData => ({
     items: bet.legs.map((leg) => ({
-      label: leg.label,
+      label: legLabel(leg),
       league: leg.league,
       home: leg.homeName,
       away: leg.awayName,
@@ -1181,14 +1188,18 @@ export default function App() {
             </span>
             <span className="brand__txt">
               <span className="brand__name">BetBet</span>
-              <span className="brand__sub">APOSTAS SIMULADAS</span>
+              <span className="brand__sub">{t('APOSTAS SIMULADAS')}</span>
             </span>
           </div>
           <div className="top__actions">
             <button
               type="button"
               className="bell"
-              aria-label={`Avisos${unreadNotices > 0 ? ` · ${unreadNotices} por ler` : ''}`}
+              aria-label={
+                unreadNotices > 0
+                  ? t('Avisos · {n} por ler', { n: unreadNotices })
+                  : t('Avisos')
+              }
               onClick={() => {
                 setNoticesOpen(true);
                 markNoticesRead();
@@ -1225,24 +1236,29 @@ export default function App() {
         }}
       >
         <div className={`pull ${pull > 45 ? 'ready' : ''}`} style={{ height: pull }}>
-          {pull > 45 ? 'Larga para atualizar' : pull > 4 ? 'Puxa para atualizar' : ''}
-          {refreshing && pull <= 4 ? 'A atualizar…' : ''}
+          {pull > 45 ? t('Larga para atualizar') : pull > 4 ? t('Puxa para atualizar') : ''}
+          {refreshing && pull <= 4 ? t('A atualizar…') : ''}
         </div>
 
         {heldBack && (
           <div className="held-back" role="status">
-            {HELD_BACK_WARNING}
+            {t(HELD_BACK_WARNING)}
           </div>
         )}
 
         {wallet.balance <= 0 && (
           <div className="rescue">
             <div style={{ flex: 1, minWidth: 0 }}>
-              <b>Ficaste sem pontos</b>
+              <b>{t('Ficaste sem pontos')}</b>
               <span>
                 {rescueLeft
-                  ? `Recebe ${RESCUE_POINTS} pts para voltares a apostar. As missões de hoje também dão pontos e não pedem banca.`
-                  : 'Já recebeste a banca de recurso hoje. Volta amanhã ou ganha pontos com as missões de hoje.'}
+                  ? t(
+                      'Recebe {n} pts para voltares a apostar. As missões de hoje também dão pontos e não pedem banca.',
+                      { n: RESCUE_POINTS },
+                    )
+                  : t(
+                      'Já recebeste a banca de recurso hoje. Volta amanhã ou ganha pontos com as missões de hoje.',
+                    )}
               </span>
             </div>
             {rescueLeft && (
@@ -1257,24 +1273,24 @@ export default function App() {
           <>
             <section className="hero">
               <div className="hero__top">
-                <span className="kicker">A TUA BANCA</span>
+                <span className="kicker">{t('A TUA BANCA')}</span>
                 <span className="kicker" style={{ color: 'var(--lime)' }}>
-                  ODDS REAIS
+                  {t('ODDS REAIS')}
                 </span>
               </div>
               <div className="hero__bal">
                 <b>{pts(wallet.balance)}</b>
-                <span>PONTOS</span>
+                <span>{t('PONTOS')}</span>
               </div>
               <div className="hero__bar">
                 <i style={{ width: `${balancePct}%` }} />
               </div>
               <div className="hero__foot">
                 <span>
-                  EM JOGO <b>{pts(inPlay)}</b>
+                  {t('EM JOGO')} <b>{pts(inPlay)}</b>
                 </span>
                 <span>
-                  APOSTAS <b>{st.total}</b>
+                  {t('APOSTAS')} <b>{st.total}</b>
                 </span>
                 <span>
                   ROI <b>{st.staked > 0 ? `${signed(st.roi, 1)}%` : '—'}</b>
@@ -1284,10 +1300,12 @@ export default function App() {
 
             <div className="row kicker" style={{ marginTop: 13 }}>
               <button type="button" className="kicker__btn" onClick={() => void refresh()}>
-                {offline ? 'SEM LIGAÇÃO · DADOS EM CACHE' : `ATUALIZADO ${updatedLabel}`}
+                {offline
+                  ? t('SEM LIGAÇÃO · DADOS EM CACHE')
+                  : t('ATUALIZADO {time}', { time: updatedLabel })}
               </button>
               <span className="spacer" />
-              <span>{live.length} EM DIRETO</span>
+              <span>{t('{n} EM DIRETO', { n: live.length })}</span>
             </div>
 
             <div className="results">
@@ -1298,7 +1316,7 @@ export default function App() {
                 onClick={() => void checkResults()}
                 disabled={checking}
               >
-                {checking ? 'A actualizar…' : 'Actualizar resultados'}
+                {checking ? t('A atualizar…') : t('Actualizar resultados')}
               </button>
               {oddsNote && (
                 <span className="results__warn">
@@ -1327,7 +1345,7 @@ export default function App() {
                   className={`lg-chip ${leagueFilter === null ? 'on' : ''}`}
                   onClick={() => setLeague(null)}
                 >
-                  TODAS
+                  {t('TODAS')}
                 </button>
                 {activeLeagues.map((l) => (
                   <button
@@ -1354,18 +1372,18 @@ export default function App() {
             {dayView === 'empty' && (
               <div className="empty" style={{ marginTop: 16 }}>
                 <IconInfo />
-                <h3>Sem jogos</h3>
-                <p>Não há partidas neste dia. Experimenta outro dia.</p>
+                <h3>{t('Sem jogos')}</h3>
+                <p>{t('Não há partidas neste dia. Experimenta outro dia.')}</p>
               </div>
             )}
 
             {dayView === 'failed' && (
               <div className="empty" style={{ marginTop: 16 }}>
                 <IconInfo />
-                <h3>Não deu para carregar</h3>
-                <p>O feed não respondeu para este dia. Tenta outra vez.</p>
+                <h3>{t('Não deu para carregar')}</h3>
+                <p>{t('O feed não respondeu para este dia. Tenta outra vez.')}</p>
                 <button type="button" className="cta" style={{ marginTop: 12 }} onClick={retryDay}>
-                  Tentar de novo
+                  {t('Tentar de novo')}
                 </button>
               </div>
             )}
@@ -1384,7 +1402,7 @@ export default function App() {
             {unplayed.length > 0 && (
               <>
                 <div className="sec" style={{ marginTop: 18 }}>
-                  <h2>Sem resultado</h2>
+                  <h2>{t('Sem resultado')}</h2>
                   <span className="line" />
                   <span className="count">{unplayed.length}</span>
                 </div>
@@ -1395,7 +1413,7 @@ export default function App() {
             {finished.length > 0 && (
               <>
                 <div className="sec" style={{ marginTop: 18 }}>
-                  <h2>Terminados</h2>
+                  <h2>{t('Terminados')}</h2>
                   <span className="line" />
                   <span className="count">{finished.length}</span>
                 </div>
@@ -1407,7 +1425,7 @@ export default function App() {
                     style={{ marginTop: 10 }}
                     onClick={() => setAllResults((open) => !open)}
                   >
-                    {allResults ? 'Ver menos' : `Ver os ${finished.length} terminados`}
+                    {allResults ? t('Ver menos') : t('Ver os {n} terminados', { n: finished.length })}
                   </button>
                 )}
               </>
@@ -1418,22 +1436,33 @@ export default function App() {
         {tab === 'vivo' && (
           <>
             <div className="sec" style={{ marginTop: 6 }}>
-              <h2>Ao vivo</h2>
+              <h2>{t('Ao vivo')}</h2>
               <span className="line" />
               <span className="count">{live.length}</span>
             </div>
             <p className="muted" style={{ marginBottom: 12 }}>
-              As odds ao vivo recalculam a cada 30 segundos com o resultado e o minuto de jogo. Com os
-              alertas ativos, cada golo avisa-te.
+              {t(
+                'As odds ao vivo recalculam a cada 30 segundos com o resultado e o minuto de jogo. Com os alertas ativos, cada golo avisa-te.',
+              )}
             </p>
             {live.length === 0 ? (
               <div className="empty">
                 <IconLive />
-                <h3>Nenhum jogo em curso</h3>
+                <h3>{t('Nenhum jogo em curso')}</h3>
                 <p>
                   {nextMatch
-                    ? `O próximo arranca ${dayChip(nextMatch.day) === 'HOJE' ? 'hoje' : 'em breve'} às ${timeOfDay(nextMatch.kickoff)} — ${nextMatch.home.short} vs ${nextMatch.away.short}.`
-                    : 'Assim que houver jogos em curso, aparecem aqui com mercados a mexer.'}
+                    ? dayChip(nextMatch.day) === t('HOJE')
+                      ? t('O próximo arranca hoje às {time} — {home} vs {away}.', {
+                          time: timeOfDay(nextMatch.kickoff),
+                          home: nextMatch.home.short,
+                          away: nextMatch.away.short,
+                        })
+                      : t('O próximo arranca em breve às {time} — {home} vs {away}.', {
+                          time: timeOfDay(nextMatch.kickoff),
+                          home: nextMatch.home.short,
+                          away: nextMatch.away.short,
+                        })
+                    : t('Assim que houver jogos em curso, aparecem aqui com mercados a mexer.')}
                 </p>
               </div>
             ) : (
@@ -1482,13 +1511,17 @@ export default function App() {
             onRestore={restoreData}
             onBankReplaced={bankReplaced}
             onReset={() => {
-              if (window.confirm('Reiniciar a banca com 100 pontos? O histórico, missões e conquistas são apagados.')) {
+              if (
+                window.confirm(
+                  t('Reiniciar a banca com 100 pontos? O histórico, missões e conquistas são apagados.'),
+                )
+              ) {
                 resetWallet();
                 resetProgress();
                 resetNotices();
                 setSlip([]);
                 setStakes({});
-                notify('Banca reiniciada');
+                notify(t('Banca reiniciada'));
               }
             }}
           />
@@ -1507,10 +1540,12 @@ export default function App() {
           <span className="row" style={{ gap: 8 }}>
             <IconSlip />
             <span className="slipbar__txt">
-              {slip.length} {slip.length === 1 ? 'seleção' : 'seleções'}
+              {slip.length === 1
+                ? t('{n} seleção', { n: slip.length })
+                : t('{n} seleções', { n: slip.length })}
             </span>
           </span>
-          <span className="slipbar__cta">Abrir bilhete ›</span>
+          <span className="slipbar__cta">{t('Abrir bilhete ›')}</span>
         </button>
       )}
 
@@ -1543,10 +1578,12 @@ export default function App() {
           <div className="sheet">
             <div className="grab" />
             <h3 className="confirm__title" id="server-sync-title">
-              Sincronizar com o servidor?
+              {t('Sincronizar com o servidor?')}
             </h3>
             <p className="confirm__body">
-              A banca da conta é diferente da deste dispositivo. Ao sincronizar, a versão do servidor substitui a local.
+              {t(
+                'A banca da conta é diferente da deste dispositivo. Ao sincronizar, a versão do servidor substitui a local.',
+              )}
             </p>
             <button
               type="button"
@@ -1565,7 +1602,7 @@ export default function App() {
                 }
               }}
             >
-              {serverSyncBusy ? 'A sincronizar…' : 'Sim'}
+              {serverSyncBusy ? t('A sincronizar…') : t('Sim')}
             </button>
           </div>
         </div>

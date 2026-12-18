@@ -1,5 +1,7 @@
 /** Thin layer over the Android wrapper: native notifications, vibration, prefs. */
 
+import { t } from './i18n';
+
 interface Bridge {
   notify?: (title: string, body: string) => void;
   vibrate?: (ms: number) => void;
@@ -54,7 +56,7 @@ export function hasSystemNotifications(): boolean {
 export function requestNotifications() {
   try {
     if (bridge()?.notify) {
-      bridge()!.notify!('BetBet', 'Alertas de golos e jogos ativados.');
+      bridge()!.notify!('BetBet', t('Alertas de golos e jogos ativados.'));
       return;
     }
     if (typeof Notification !== 'undefined' && Notification.permission === 'default') {

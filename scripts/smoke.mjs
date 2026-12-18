@@ -79,7 +79,11 @@ async function checkApi() {
 
   const tick = await request('/api/tick');
   const tickBody = await json(tick);
-  record('tick do agendador externo', tick.status === 200 && tickBody?.ok === true, `HTTP ${tick.status}`);
+  record(
+    'tick sem token é recusado',
+    tick.status === 401 && typeof tickBody?.error === 'string',
+    `HTTP ${tick.status}`,
+  );
 
   const pushKey = await json(await request('/api/push/key'));
   record('chave VAPID publicada', typeof pushKey?.key === 'string' && pushKey.key.length > 80, `${pushKey?.key?.length ?? 0} chars`);

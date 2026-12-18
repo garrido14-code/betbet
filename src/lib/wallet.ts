@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { bettingOpen, buildMarkets, marketGroupLabel } from './espn';
 import type { Match, MarketKey } from './types';
+import { t } from './i18n';
 
 const KEY = 'betbet.wallet.v1';
 const LEGACY_KEY = 'pulso.wallet.v1';
@@ -310,26 +311,26 @@ export function placeBets(
 ): TicketResult {
   const now = Date.now();
   const unconfirmed = options.unconfirmedOdds || undefined;
-  if (picks.length === 0) return { ok: false, error: 'Bilhete vazio', total: 0, combined: 0 };
+  if (picks.length === 0) return { ok: false, error: t('Bilhete vazio'), total: 0, combined: 0 };
   // The ticket window shuts at kick-off, checked again here so a slip left open
   // across the start of a match cannot be confirmed.
   if (picks.some((p) => !bettingOpen(p.match))) {
-    return { ok: false, error: 'Um dos jogos já começou — remove essa seleção', total: 0, combined: 0 };
+    return { ok: false, error: t('Um dos jogos já começou — remove essa seleção'), total: 0, combined: 0 };
   }
   if (picks.some((p) => p.stake <= 0 || !isFinite(p.stake))) {
-    return { ok: false, error: 'Define um valor por aposta', total: 0, combined: 0 };
+    return { ok: false, error: t('Define um valor por aposta'), total: 0, combined: 0 };
   }
 
   if (mode === 'multiple') {
     if (picks.length < 2) {
-      return { ok: false, error: 'Uma múltipla precisa de 2 seleções', total: 0, combined: 0 };
+      return { ok: false, error: t('Uma múltipla precisa de 2 seleções'), total: 0, combined: 0 };
     }
     if (new Set(picks.map((p) => p.match.id)).size !== picks.length) {
-      return { ok: false, error: 'Seleções do mesmo jogo não podem combinar', total: 0, combined: 0 };
+      return { ok: false, error: t('Seleções do mesmo jogo não podem combinar'), total: 0, combined: 0 };
     }
     const stake = picks[0].stake;
     const odds = combinedOdds(picks);
-    if (stake > state.balance) return { ok: false, error: 'Pontos insuficientes', total: stake, combined: odds };
+    if (stake > state.balance) return { ok: false, error: t('Pontos insuficientes'), total: stake, combined: odds };
     const bet: Bet = {
       id: `m-${now}-${Math.random().toString(36).slice(2, 7)}`,
       type: 'multiple',
@@ -354,7 +355,7 @@ export function placeBets(
   }
 
   const total = picks.reduce((sum, p) => sum + p.stake, 0);
-  if (total > state.balance) return { ok: false, error: 'Pontos insuficientes', total, combined: 0 };
+  if (total > state.balance) return { ok: false, error: t('Pontos insuficientes'), total, combined: 0 };
 
   const bets: Bet[] = picks.map((pick) => ({
     id: `${pick.match.id}-${pick.market}-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -676,9 +677,9 @@ export function cashOutOffer(bet: Bet, byId: Map<string, Match>): number | null 
 
 export function cashOut(id: string, byId: Map<string, Match>): { ok: boolean; value: number; error?: string } {
   const bet = state.bets.find((b) => b.id === id);
-  if (!bet) return { ok: false, value: 0, error: 'Aposta não encontrada' };
+  if (!bet) return { ok: false, value: 0, error: t('Aposta não encontrada') };
   const value = cashOutOffer(bet, byId);
-  if (value === null) return { ok: false, value: 0, error: 'Fecho indisponível' };
+  if (value === null) return { ok: false, value: 0, error: t('Fecho indisponível') };
   commit({
     ...state,
     balance: state.balance + value,
@@ -772,7 +773,7 @@ export function awaitingResult(bet: Bet, now = Date.now()): boolean {
 
 export function betTitle(bet: Bet): string {
   if (bet.legs.length === 1) return `${bet.legs[0].homeName} vs ${bet.legs[0].awayName}`;
-  return `Múltipla · ${bet.legs.length} seleções`;
+  return t('Múltipla · {n} seleções', { n: bet.legs.length });
 }
 
 export interface Breakdown {

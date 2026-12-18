@@ -1,4 +1,6 @@
 import { serverNow } from './clock';
+import { decimal } from './format';
+import { t } from './i18n';
 import { LEAGUES } from './leagues';
 import type {
   League,
@@ -763,10 +765,10 @@ export const MARKET_GROUPS: Array<{
 }> = [
   { title: 'Resultado final', sub: '1X2', keys: ['home', 'draw', 'away'], source: 'oneXtwo' },
   { title: 'Dupla chance', keys: ['dc1x', 'dc12', 'dcx2'] },
-  { title: 'Total de golos', sub: '2,5', keys: ['over25', 'under25'], source: 'totals' },
+  { title: 'Total de golos', sub: '2.5', keys: ['over25', 'under25'], source: 'totals' },
   { title: 'Ambas marcam', keys: ['btts', 'bttsNo'] },
   { title: 'Handicap', sub: '−1 / +1', keys: ['hcpHome', 'hcpAway'] },
-  { title: 'Golos por equipa', sub: '+1,5', keys: ['homeOver15', 'awayOver15'] },
+  { title: 'Golos por equipa', sub: '+1.5', keys: ['homeOver15', 'awayOver15'] },
 ];
 
 function emptyMarkets(): Record<MarketKey, number | null> {
@@ -993,39 +995,56 @@ export function buildMarkets(match: Match, now = serverNow()): MarketSet {
   };
 }
 
-export function marketLabel(match: Match, market: string): string {
+function labelForTeams(homeShort: string, awayShort: string, homeAbbr: string, awayAbbr: string, market: string): string {
   switch (market) {
     case 'home':
-      return `Vitória ${match.home.short}`;
+      return t('Vitória {team}', { team: homeShort });
     case 'away':
-      return `Vitória ${match.away.short}`;
+      return t('Vitória {team}', { team: awayShort });
     case 'draw':
-      return 'Empate';
+      return t('Empate');
     case 'over25':
-      return 'Mais de 2,5 golos';
+      return t('Mais de 2,5 golos');
     case 'under25':
-      return 'Menos de 2,5 golos';
+      return t('Menos de 2,5 golos');
     case 'btts':
-      return 'Ambas marcam: Sim';
+      return t('Ambas marcam: Sim');
     case 'bttsNo':
-      return 'Ambas marcam: Não';
+      return t('Ambas marcam: Não');
     case 'dc1x':
-      return `Dupla chance 1X (${match.home.abbr})`;
+      return t('Dupla chance 1X ({team})', { team: homeAbbr });
     case 'dc12':
-      return 'Dupla chance 12 (sem empate)';
+      return t('Dupla chance 12 (sem empate)');
     case 'dcx2':
-      return `Dupla chance X2 (${match.away.abbr})`;
+      return t('Dupla chance X2 ({team})', { team: awayAbbr });
     case 'hcpHome':
-      return `${match.home.short} −1 golo`;
+      return t('{team} −1 golo', { team: homeShort });
     case 'hcpAway':
-      return `${match.away.short} +1 golo`;
+      return t('{team} +1 golo', { team: awayShort });
     case 'homeOver15':
-      return `${match.home.short} +1,5 golos`;
+      return t('{team} +1,5 golos', { team: homeShort });
     case 'awayOver15':
-      return `${match.away.short} +1,5 golos`;
+      return t('{team} +1,5 golos', { team: awayShort });
     default:
       return market;
   }
+}
+
+export function marketLabel(match: Match, market: string): string {
+  return labelForTeams(match.home.short, match.away.short, match.home.abbr, match.away.abbr, market);
+}
+
+/** A leg's market name in the current language, from its type and team names. */
+export function legLabel(leg: { market: string; homeName?: string; awayName?: string; label?: string }): string {
+  if (!leg.homeName && !leg.awayName) return leg.label || leg.market;
+  const label = labelForTeams(
+    leg.homeName ?? '',
+    leg.awayName ?? '',
+    leg.homeName ?? '',
+    leg.awayName ?? '',
+    leg.market,
+  );
+  return label === leg.market ? leg.label || leg.market : label;
 }
 
 /** "UCL · Champions League", but the name alone when the abbreviation is the name. */
@@ -1045,13 +1064,13 @@ export function marketShort(market: string): string {
     case 'away':
       return '2';
     case 'over25':
-      return '+2,5';
+      return decimal('+2.5');
     case 'under25':
-      return '−2,5';
+      return decimal('−2.5');
     case 'btts':
-      return 'SIM';
+      return t('SIM');
     case 'bttsNo':
-      return 'NÃO';
+      return t('NÃO');
     case 'dc1x':
       return '1X';
     case 'dc12':
@@ -1063,15 +1082,15 @@ export function marketShort(market: string): string {
     case 'hcpAway':
       return '2 +1';
     case 'homeOver15':
-      return 'C +1,5';
+      return t('C +1,5');
     case 'awayOver15':
-      return 'F +1,5';
+      return t('F +1,5');
     default:
       return '?';
   }
 }
 
-/** Name of the market family, used by the account breakdowns. */
+/** Name of the market family, as the source key the account translates. */
 export function marketGroupLabel(market: MarketKey): string {
   if (market === 'home' || market === 'draw' || market === 'away') return '1X2';
   if (market === 'over25' || market === 'under25') return 'Golos 2,5';

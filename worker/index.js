@@ -22,8 +22,7 @@ import { handleCupsFeed } from './cups.js';
 import { handleCalibrationReport, handlePortugalFeed } from './portugal.js';
 import { pushConfigFromEnv } from './push.js';
 import { d1FeedTraffic, flushFeedMetrics } from './feed-metrics.js';
-
-const UNAVAILABLE = JSON.stringify({ error: 'Base de dados indisponível' });
+import { langOf, translateError } from './i18n.js';
 
 /**
  * How often the referee runs on its own. The Sites manifest accepts no cron
@@ -308,19 +307,19 @@ export default {
 
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       const store = storeFor(env);
-      if (!store) {
-        return new Response(UNAVAILABLE, {
+      const unavailable = JSON.stringify({
+        error: translateError(langOf(request), 'Base de dados indisponível'),
+      });
+      const unavailableResponse = () =>
+        new Response(unavailable, {
           status: 503,
           headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
         });
-      }
+      if (!store) return unavailableResponse();
       try {
         await store.ready();
       } catch {
-        return new Response(UNAVAILABLE, {
-          status: 503,
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-        });
+        return unavailableResponse();
       }
 
       // A player asking for verdicts gets a sweep before the reply, so the legs

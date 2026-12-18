@@ -21,6 +21,7 @@
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES } from './leagues.js';
 import { bumpFeedCall } from './feed-metrics.js';
+import { langOf, translateError } from './i18n.js';
 
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
@@ -782,7 +783,8 @@ export async function handleFeed(request, ctx, deps = {}) {
 
   const url = new URL(request.url);
   const day = (url.searchParams.get('day') ?? '').trim();
-  if (day !== 'live' && !DAY.test(day)) return reply({ error: 'dia inválido' }, 400);
+  if (day !== 'live' && !DAY.test(day))
+    return reply({ error: translateError(langOf(request), 'dia inválido') }, 400);
 
   // The second provider answers its own competitions; this endpoint never
   // asks ESPN for a board that does not exist, and never echoes one back.

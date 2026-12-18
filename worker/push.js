@@ -10,6 +10,7 @@
 
 // The cause of a refund, in the words the app shows too: one copy, shared.
 import { VOID_CAUSE_FALLBACK, VOID_CAUSE_TEXT } from '../shared/void-reasons.js';
+import { voidCauseText } from './i18n.js';
 
 const enc = new TextEncoder();
 
@@ -135,12 +136,20 @@ export async function sendPush(subscription, message, config, fetchImpl = fetch,
 
 
 /** The sentence for the refunded tickets of one player, cause and points included. */
-function refundLine(counts) {
+function refundLine(counts, lang = 'pt') {
   const causes = [...new Set(Array.isArray(counts.causes) ? counts.causes : [])].filter(Boolean);
   // A ticket indexed before the stake was known still says why, just not how much.
   const points = counts.refund > 0 ? ` · +${counts.refund} pts` : '';
-  if (counts.voided === 1) return `Devolvida: ${VOID_CAUSE_TEXT[causes[0]] ?? VOID_CAUSE_FALLBACK}${points}`;
-  if (causes.length === 1) return `Devolvidas: ${VOID_CAUSE_TEXT[causes[0]] ?? VOID_CAUSE_FALLBACK}${points}`;
+  const causeOf = (key) =>
+    lang === 'en'
+      ? voidCauseText('en', key, 'the leg did not count')
+      : (VOID_CAUSE_TEXT[key] ?? VOID_CAUSE_FALLBACK);
+  if (lang === 'en') {
+    if (counts.voided === 1 || causes.length === 1) return `Refunded: ${causeOf(causes[0])}${points}`;
+    return `${counts.voided} bets refunded${points}`;
+  }
+  if (counts.voided === 1) return `Devolvida: ${causeOf(causes[0])}${points}`;
+  if (causes.length === 1) return `Devolvidas: ${causeOf(causes[0])}${points}`;
   return `${counts.voided} apostas devolvidas${points}`;
 }
 
@@ -176,20 +185,30 @@ function confirmedClock(now) {
  * XP as the app shows it: two decimals and a Portuguese comma, so the message
  * and the screen never disagree about what a win was worth.
  */
-function xpText(value) {
-  return (Number(value) || 0).toFixed(2).replace('.', ',');
+function xpText(value, lang = 'pt') {
+  return (Number(value) || 0).toFixed(2).replace('.', lang === 'en' ? '.' : ',');
 }
 
 /** How the message reads: one ticket or a handful, and how they went. */
-export function messageFor(counts, now) {
+export function messageFor(counts, now, lang = 'pt') {
   const payout = Number(counts.payout) || 0;
   const xp = Number(counts.xp) || 0;
   const won = Number(counts.won) || 0;
   const lost = Number(counts.lost) || 0;
   const voided = Number(counts.voided) || 0;
   const total = won + lost + voided;
-  const title =
-    total === 1
+  const en = lang === 'en';
+  const title = en
+    ? total === 1
+      ? won === 1
+        ? 'Ticket won'
+        : voided === 1
+          ? 'Ticket refunded'
+          : 'Ticket lost'
+      : total > 0 && voided === total
+        ? `${total} tickets refunded`
+        : `${total} tickets settled`
+    : total === 1
       ? won === 1
         ? 'Bilhete ganho'
         : voided === 1
@@ -200,11 +219,17 @@ export function messageFor(counts, now) {
         : `${total} bilhetes resolvidos`;
   const parts = [];
   // A win now says what it paid too; a refund already names its points.
-  if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
-  if (xp > 0) parts.push(`+${xpText(xp)} XP`);
-  else if (xp < 0) parts.push(`${xpText(xp)} XP`);
-  if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
-  if (voided) parts.push(refundLine(counts));
+  if (won) {
+    parts.push(
+      en
+        ? `${won} won${payout > 0 ? ` · +${payout} pts` : ''}`
+        : `${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`,
+    );
+  }
+  if (xp > 0) parts.push(`+${xpText(xp, lang)} XP`);
+  else if (xp < 0) parts.push(`${xpText(xp, lang)} XP`);
+  if (lost) parts.push(en ? `${lost} lost` : `${lost} perdido${lost > 1 ? 's' : ''}`);
+  if (voided) parts.push(refundLine(counts, lang));
   // One ticket in the message is one ticket to open: the tap lands on it. With
   // several, one tap cannot choose, so the app itself is the destination.
   const bets = Array.isArray(counts.bets) ? counts.bets.filter(Boolean) : [];
@@ -213,7 +238,9 @@ export function messageFor(counts, now) {
     title,
     // The minute follows the verdict, so the sentences a player already knows
     // keep their place and their words.
-    body: `${parts.join(' · ')}. Confirmado às ${confirmedClock(now)}. Toca para ver o resultado.`,
+    body: en
+      ? `${parts.join(' · ')}. Confirmed at ${confirmedClock(now)}. Tap to see the result.`
+      : `${parts.join(' · ')}. Confirmado às ${confirmedClock(now)}. Toca para ver o resultado.`,
     url: bet === null ? '/' : `/?bet=${encodeURIComponent(String(bet))}`,
     tag: bet === null ? `betbet-${Math.floor(now / 60000)}` : `betbet-bet-${bet}`,
   };
@@ -227,23 +254,32 @@ export function messageFor(counts, now) {
  * One ticket gives the odds it now pays and a link straight to it; several give
  * the list of new odds and the app's own page, since one tap cannot open all.
  */
-export function messageForOpenVoid(tickets, now) {
+export function messageForOpenVoid(tickets, now, lang = 'pt') {
   const list = (Array.isArray(tickets) ? tickets : []).filter((ticket) => Number(ticket?.odds) > 0);
   const odd = (value) => Number(value).toFixed(2);
+  const en = lang === 'en';
   if (list.length === 1) {
-    const cause = VOID_CAUSE_TEXT[list[0].cause] ?? null;
+    const cause = en
+      ? voidCauseText('en', list[0].cause, '')
+      : (VOID_CAUSE_TEXT[list[0].cause] ?? null);
     return {
-      title: 'Seleção anulada',
-      body: `Perna anulada${cause ? `: ${cause}` : ''}. A tua múltipla fica com odd ${odd(
-        list[0].odds,
-      )}. Toca para ver o bilhete.`,
+      title: en ? 'Selection voided' : 'Seleção anulada',
+      body: en
+        ? `Leg voided${cause ? `: ${cause}` : ''}. Your multiple now has odd ${odd(
+            list[0].odds,
+          )}. Tap to see the ticket.`
+        : `Perna anulada${cause ? `: ${cause}` : ''}. A tua múltipla fica com odd ${odd(
+            list[0].odds,
+          )}. Toca para ver o bilhete.`,
       url: `/?bet=${encodeURIComponent(String(list[0].betId ?? ''))}`,
       tag: `betbet-bet-${list[0].betId}`,
     };
   }
   return {
-    title: `${list.length} seleções anuladas`,
-    body: `Múltiplas abertas com odd nova: ${list.map((ticket) => odd(ticket.odds)).join(', ')}. Toca para ver os bilhetes.`,
+    title: en ? `${list.length} selections voided` : `${list.length} seleções anuladas`,
+    body: en
+      ? `Open multiples with new odds: ${list.map((ticket) => odd(ticket.odds)).join(', ')}. Tap to see the tickets.`
+      : `Múltiplas abertas com odd nova: ${list.map((ticket) => odd(ticket.odds)).join(', ')}. Toca para ver os bilhetes.`,
     url: '/',
     tag: `betbet-open-void-${Math.floor(Number(now) / 60000)}`,
   };
@@ -253,22 +289,27 @@ export function messageForOpenVoid(tickets, now) {
  * A ticket whose first match is about to start: how many minutes are left, and
  * the ticket to open. One ticket names it; several name the first one.
  */
-export function messageForKickoff(tickets, now) {
+export function messageForKickoff(tickets, now, lang = 'pt') {
   const list = (Array.isArray(tickets) ? tickets : []).filter((ticket) => ticket && ticket.betId);
   if (list.length === 0) return null;
+  const en = lang === 'en';
   const minutes = (kickoff) => Math.max(1, Math.round((Number(kickoff) - Number(now)) / 60000));
   if (list.length === 1) {
     return {
-      title: 'O teu bilhete vai começar',
-      body: `Faltam ${minutes(list[0].kickoff)} min para o apito inicial. Toca para ver o bilhete.`,
+      title: en ? 'Your ticket is about to start' : 'O teu bilhete vai começar',
+      body: en
+        ? `${minutes(list[0].kickoff)} min to kick-off. Tap to see the ticket.`
+        : `Faltam ${minutes(list[0].kickoff)} min para o apito inicial. Toca para ver o bilhete.`,
       url: `/?bet=${encodeURIComponent(String(list[0].betId))}`,
       tag: `betbet-bet-${list[0].betId}`,
     };
   }
   const first = list.reduce((soonest, ticket) => Math.min(soonest, Number(ticket.kickoff) || soonest), Infinity);
   return {
-    title: `${list.length} bilhetes vão começar`,
-    body: `O primeiro arranca em ${minutes(first)} min. Toca para ver os bilhetes.`,
+    title: en ? `${list.length} tickets are about to start` : `${list.length} bilhetes vão começar`,
+    body: en
+      ? `The first starts in ${minutes(first)} min. Tap to see the tickets.`
+      : `O primeiro arranca em ${minutes(first)} min. Toca para ver os bilhetes.`,
     url: '/',
     tag: `betbet-kickoff-${Math.floor(Number(now) / 60000)}`,
   };
@@ -344,9 +385,15 @@ export async function notifyKickoffs(store, config, options = {}) {
 
   const total = { sent: 0, failed: 0, gone: 0 };
   for (const [accountId, list] of perAccount) {
-    const message = messageForKickoff(list, now);
-    if (!message) continue;
-    const result = await deliver(store, accountId, message, config, options, now);
+    if (!messageForKickoff(list, now)) continue;
+    const result = await deliver(
+      store,
+      accountId,
+      (lang) => messageForKickoff(list, now, lang),
+      config,
+      options,
+      now,
+    );
     total.sent += result.sent;
     total.failed += result.failed;
     total.gone += result.gone;
@@ -360,7 +407,7 @@ export async function notifyKickoffs(store, config, options = {}) {
 }
 
 /** Sends one message to every device of one player; forgets the dead endpoints. */
-async function deliver(store, accountId, message, config, options, now) {
+async function deliver(store, accountId, messageOrFactory, config, options, now) {
   let subs;
   try {
     subs = await store.pushSubsFor(accountId);
@@ -375,6 +422,10 @@ async function deliver(store, accountId, message, config, options, now) {
     const note = (status) =>
       store.notePushDelivery?.(subscription.endpoint, accountId, status, now).catch(() => undefined);
     try {
+      const message =
+        typeof messageOrFactory === 'function'
+          ? messageOrFactory(subscription.lang === 'en' ? 'en' : 'pt')
+          : messageOrFactory;
       const status = await sendPush(subscription, message, config, options.fetch ?? fetch, now);
       if (status >= 200 && status < 300) {
         out.sent += 1;
@@ -419,8 +470,15 @@ export async function notifyOpenVoids(store, tickets, config, options = {}) {
 
   const total = { sent: 0, failed: 0, gone: 0 };
   for (const [accountId, byBet] of perAccount) {
-    const message = messageForOpenVoid([...byBet.values()], now);
-    const result = await deliver(store, accountId, message, config, options, now);
+    const list = [...byBet.values()];
+    const result = await deliver(
+      store,
+      accountId,
+      (lang) => messageForOpenVoid(list, now, lang),
+      config,
+      options,
+      now,
+    );
     total.sent += result.sent;
     total.failed += result.failed;
     total.gone += result.gone;
@@ -463,21 +521,41 @@ export function quietHours(now = Date.now()) {
  * tickets were settled, what they paid or gave back, and which multiples are
  * still open with a new price. One notification, not a night's worth.
  */
-export function messageForMorning({ counts = {}, tickets = [] } = {}, now) {
+export function messageForMorning({ counts = {}, tickets = [] } = {}, now, lang = 'pt') {
   const won = Number(counts.won) || 0;
   const lost = Number(counts.lost) || 0;
   const voided = Number(counts.voided) || 0;
   const payout = Number(counts.payout) || 0;
+  const en = lang === 'en';
   const parts = [];
-  if (won) parts.push(`${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`);
-  if (lost) parts.push(`${lost} perdido${lost > 1 ? 's' : ''}`);
-  if (voided) parts.push(refundLine(counts));
+  if (won) {
+    parts.push(
+      en
+        ? `${won} won${payout > 0 ? ` · +${payout} pts` : ''}`
+        : `${won} ganho${won > 1 ? 's' : ''}${payout > 0 ? ` · +${payout} pts` : ''}`,
+    );
+  }
+  if (lost) parts.push(en ? `${lost} lost` : `${lost} perdido${lost > 1 ? 's' : ''}`);
+  if (voided) parts.push(refundLine(counts, lang));
   const changed = (Array.isArray(tickets) ? tickets : []).filter((ticket) => Number(ticket?.odds) > 0);
-  if (changed.length === 1) parts.push(`1 múltipla ficou com odd ${Number(changed[0].odds).toFixed(2)}`);
-  else if (changed.length > 1) parts.push(`${changed.length} múltiplas ficaram com odd nova`);
+  if (changed.length === 1) {
+    parts.push(
+      en
+        ? `1 multiple now has odd ${Number(changed[0].odds).toFixed(2)}`
+        : `1 múltipla ficou com odd ${Number(changed[0].odds).toFixed(2)}`,
+    );
+  } else if (changed.length > 1) {
+    parts.push(
+      en
+        ? `${changed.length} multiples have new odds`
+        : `${changed.length} múltiplas ficaram com odd nova`,
+    );
+  }
   return {
-    title: 'Resumo da noite',
-    body: `Durante a noite: ${parts.join(' · ')}. Toca para ver o resultado.`,
+    title: en ? 'Night summary' : 'Resumo da noite',
+    body: en
+      ? `Overnight: ${parts.join(' · ')}. Tap to see the result.`
+      : `Durante a noite: ${parts.join(' · ')}. Toca para ver o resultado.`,
     // Several tickets, one tap: the app itself is the only destination that
     // makes sense for a summary.
     url: '/',
@@ -605,8 +683,15 @@ export async function flushMorning(store, config, options = {}) {
     const tickets = [...batch.tickets.values()].filter(
       (ticket) => !batch.closed.has(String(ticket.betId ?? '')),
     );
-    const message = messageForMorning({ counts: batch.counts, tickets }, now);
-    const result = await deliver(store, accountId, message, config, options, now);
+    const morning = { counts: batch.counts, tickets };
+    const result = await deliver(
+      store,
+      accountId,
+      (lang) => messageForMorning(morning, now, lang),
+      config,
+      options,
+      now,
+    );
     started.sent += result.sent;
     started.failed += result.failed;
     started.gone += result.gone;
@@ -662,7 +747,14 @@ async function notifyOnePerAccount(store, items, build, config, options = {}) {
   }
   const total = { sent: 0, failed: 0, gone: 0 };
   for (const [accountId, item] of byAccount) {
-    const result = await deliver(store, accountId, build(item, now), config, options, now);
+    const result = await deliver(
+      store,
+      accountId,
+      (lang) => build(item, now, lang),
+      config,
+      options,
+      now,
+    );
     total.sent += result.sent;
     total.failed += result.failed;
     total.gone += result.gone;
@@ -708,7 +800,14 @@ export async function notifySettled(store, closed, config, options = {}) {
 
   const total = { sent: 0, failed: 0, gone: 0 };
   for (const [accountId, counts] of perAccount) {
-    const result = await deliver(store, accountId, messageFor(counts, now), config, options, now);
+    const result = await deliver(
+      store,
+      accountId,
+      (lang) => messageFor(counts, now, lang),
+      config,
+      options,
+      now,
+    );
     total.sent += result.sent;
     total.failed += result.failed;
     total.gone += result.gone;
@@ -720,24 +819,33 @@ export async function notifySettled(store, closed, config, options = {}) {
  * The push message summarising a player's finished week: XP, division change,
  * prize and rank. One tap opens the ranking.
  */
-export function messageForWeeklyRecap(recap, now = Date.now()) {
+export function messageForWeeklyRecap(recap, now = Date.now(), lang = 'pt') {
   const xp = Number(recap?.weeklyXp) || 0;
   const oldDiv = Number(recap?.oldDivision) || 1;
   const newDiv = Number(recap?.newDivision) || oldDiv;
   const prize = Number(recap?.prizePoints) || 0;
   const rank = recap?.rank;
-  const change =
-    newDiv < oldDiv
+  const en = lang === 'en';
+  const change = en
+    ? newDiv < oldDiv
+      ? `You went up to division ${newDiv}.`
+      : newDiv > oldDiv
+        ? `You went down to division ${newDiv}.`
+        : `You stayed in division ${newDiv}.`
+    : newDiv < oldDiv
       ? `Subiste para a ${newDiv}ª divisão.`
       : newDiv > oldDiv
         ? `Desciste para a ${newDiv}ª divisão.`
         : `Mantiveste a ${newDiv}ª divisão.`;
-  const parts = [`${xpText(xp)} XP esta semana.`, change];
-  if (prize > 0) parts.push(`+${prize} pts de prémio.`);
-  if (rank) parts.push(`#${rank} na divisão.`);
+  const parts = [
+    en ? `${xpText(xp, 'en')} XP this week.` : `${xpText(xp)} XP esta semana.`,
+    change,
+  ];
+  if (prize > 0) parts.push(en ? `+${prize} pts prize.` : `+${prize} pts de prémio.`);
+  if (rank) parts.push(en ? `#${rank} in the division.` : `#${rank} na divisão.`);
   return {
-    title: 'Resumo da semana',
-    body: `${parts.join(' ')} Toca para ver o ranking.`,
+    title: en ? 'Weekly summary' : 'Resumo da semana',
+    body: en ? `${parts.join(' ')} Tap to see the leaderboard.` : `${parts.join(' ')} Toca para ver o ranking.`,
     url: '/',
     tag: `betbet-recap-${recap?.accountId ?? ''}`,
   };
@@ -748,36 +856,49 @@ export function messageForWeeklyRecap(recap, now = Date.now()) {
  * before the close: where the player stands and how long is left. One tap opens
  * the ranking.
  */
-export function messageForLeagueWarning(warning) {
+export function messageForLeagueWarning(warning, _now, lang = 'pt') {
   const division = Number(warning?.division) || 1;
   const gap = Number(warning?.gap) || 0;
+  const en = lang === 'en';
   if (warning?.kind === 'promotion') {
-    const where =
-      gap > 0
+    const where = en
+      ? gap > 0
+        ? `You are ${xpText(gap, 'en')} XP above the last promotion place in division ${division}.`
+        : `You are in the last promotion place in division ${division}: the tie-break decides.`
+      : gap > 0
         ? `Estás ${xpText(gap)} XP acima do último lugar de subida da ${division}ª divisão.`
         : `Estás no último lugar de subida da ${division}ª divisão: o desempate decide.`;
     return {
-      title: 'Em zona de promoção',
-      body: `${where} O fecho é domingo às 23:59. Toca para ver o ranking.`,
+      title: en ? 'In the promotion zone' : 'Em zona de promoção',
+      body: en
+        ? `${where} The close is Sunday at 23:59. Tap to see the leaderboard.`
+        : `${where} O fecho é domingo às 23:59. Toca para ver o ranking.`,
       url: '/',
       tag: `betbet-promo-${warning?.accountId ?? ''}`,
     };
   }
   if (warning?.inactive) {
     return {
-      title: 'Vais descer de divisão',
-      body: `Sem bilhetes fechados esta semana: desces da ${division}ª divisão. Toca para ver o ranking.`,
+      title: en ? 'You will go down a division' : 'Vais descer de divisão',
+      body: en
+        ? `No settled tickets this week: you go down from division ${division}. Tap to see the leaderboard.`
+        : `Sem bilhetes fechados esta semana: desces da ${division}ª divisão. Toca para ver o ranking.`,
       url: '/',
       tag: `betbet-rel-${warning?.accountId ?? ''}`,
     };
   }
-  const where =
-    gap > 0
+  const where = en
+    ? gap > 0
+      ? `You need ${xpText(gap, 'en')} XP more to leave the relegation zone in division ${division}.`
+      : `You are tied with the last safe place in division ${division}: the tie-break decides.`
+    : gap > 0
       ? `Faltam ${xpText(gap)} XP para saíres da zona de descida da ${division}ª divisão.`
       : `Estás empatado com o último lugar seguro da ${division}ª divisão: o desempate decide.`;
   return {
-    title: 'Em risco de despromoção',
-    body: `${where} O fecho é domingo às 23:59. Toca para ver o ranking.`,
+    title: en ? 'At risk of relegation' : 'Em risco de despromoção',
+    body: en
+      ? `${where} The close is Sunday at 23:59. Tap to see the leaderboard.`
+      : `${where} O fecho é domingo às 23:59. Toca para ver o ranking.`,
     url: '/',
     tag: `betbet-rel-${warning?.accountId ?? ''}`,
   };
@@ -788,13 +909,22 @@ export function messageForLeagueWarning(warning) {
  * descent: how many places go down and that one ticket is enough to leave
  * inactivity. One tap opens the ranking.
  */
-export function messageForInactiveWarning(warning) {
+export function messageForInactiveWarning(warning, _now, lang = 'pt') {
   const division = Number(warning?.division) || 1;
   const places = Math.max(1, Number(warning?.places) || 1);
-  const descent = places === 1 ? 'desce 1 lugar' : `descem ${places} lugares`;
+  const en = lang === 'en';
+  const descent = en
+    ? places === 1
+      ? '1 place goes down'
+      : `${places} places go down`
+    : places === 1
+      ? 'desce 1 lugar'
+      : `descem ${places} lugares`;
   return {
-    title: 'Podes descer de divisão',
-    body: `Não fechaste nenhum bilhete esta semana: estás no fundo da ${division}ª divisão e ${descent}. Basta fechar um bilhete para saíres da inatividade. Toca para ver o ranking.`,
+    title: en ? 'You can go down a division' : 'Podes descer de divisão',
+    body: en
+      ? `No settled tickets this week: you are at the bottom of division ${division} and ${descent}. One settled ticket is enough to leave inactivity. Tap to see the leaderboard.`
+      : `Não fechaste nenhum bilhete esta semana: estás no fundo da ${division}ª divisão e ${descent}. Basta fechar um bilhete para saíres da inatividade. Toca para ver o ranking.`,
     url: '/',
     tag: `betbet-rel-${warning?.accountId ?? ''}`,
   };
@@ -822,16 +952,26 @@ export async function notifyWeeklyRecap(store, recaps, config, options = {}) {
 }
 
 /** The push for tickets the server validated later, without a new phone sync. */
-export function messageForValidation(item) {
+export function messageForValidation(item, _now, lang = 'pt') {
   const resolved = Math.max(0, Number(item?.resolved) || 0);
   const refused = Math.max(0, Number(item?.refused) || 0);
   const approved = Math.max(0, resolved - refused);
+  const en = lang === 'en';
   const parts = [];
-  if (approved > 0) parts.push(`${approved} bilhete(s) validado(s).`);
-  if (refused > 0) parts.push(`${refused} bilhete(s) não passaram a validação.`);
+  if (approved > 0) parts.push(en ? `${approved} ticket(s) validated.` : `${approved} bilhete(s) validado(s).`);
+  if (refused > 0)
+    parts.push(
+      en ? `${refused} ticket(s) failed validation.` : `${refused} bilhete(s) não passaram a validação.`,
+    );
   return {
-    title: approved > 0 ? 'Bilhetes validados' : 'Bilhetes recusados',
-    body: `${parts.join(' ')} Toca para abrir a app.`,
+    title: en
+      ? approved > 0
+        ? 'Tickets validated'
+        : 'Tickets refused'
+      : approved > 0
+        ? 'Bilhetes validados'
+        : 'Bilhetes recusados',
+    body: en ? `${parts.join(' ')} Tap to open the app.` : `${parts.join(' ')} Toca para abrir a app.`,
     url: '/',
     tag: `betbet-validation-${item?.accountId ?? ''}`,
   };

@@ -9,6 +9,7 @@
  */
 
 import { EXTERNAL_SLUGS, FEED_LEAGUES, LEAGUE_SLUGS } from './leagues.js';
+import { langOf, translateError } from './i18n.js';
 import { feedDayKey, spentNow, trimScoreboard, writeGuard } from './feed.js';
 import { PORTUGAL_LEAGUES, fetchPortugalEvents, fetchPortugalScores } from './portugal.js';
 import { CUP_LEAGUES, fetchCupEvents } from './cups.js';
@@ -1865,8 +1866,9 @@ async function pushSubscribe(request, store, origin) {
   if (body.tooLarge) return respond(413, { error: 'Pedido demasiado grande' }, origin);
   const subscription = subscriptionOf(body.value?.subscription ?? body.value);
   if (!subscription) return respond(400, { error: 'Subscrição inválida' }, origin);
+  const lang = langOf(body.value?.lang ?? request);
 
-  await store.savePushSub(account.id, subscription, Date.now());
+  await store.savePushSub(account.id, { ...subscription, lang }, Date.now());
   return respond(201, { ok: true }, origin);
 }
 
@@ -2590,11 +2592,36 @@ export async function computeLeagueWarnings(store, now) {
 }
 
 export async function handleApi(request, store, options = {}) {
+  const lang = langOf(request);
   try {
-    return await handleApiRoutes(request, store, options);
+    const response = await handleApiRoutes(request, store, options);
+    return await localizeResponse(response, lang);
   } finally {
     await flushFeedMetrics(store, options);
   }
+}
+
+/** Rewrites a JSON error reply into the caller's language, keeping status and headers. */
+async function localizeResponse(response, lang) {
+  if (lang !== 'en' || response.body === null) return response;
+  const type = response.headers.get('content-type') ?? '';
+  if (!type.includes('application/json')) return response;
+  const text = await response.text();
+  let body = text;
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.error === 'string') {
+      data.error = translateError('en', data.error);
+      body = JSON.stringify(data);
+    }
+  } catch {
+    /* non-JSON body: leave it untouched */
+  }
+  return new Response(body || null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 async function handleApiRoutes(request, store, options = {}) {
@@ -2610,7 +2637,7 @@ async function handleApiRoutes(request, store, options = {}) {
       headers: {
         'access-control-allow-origin': allow,
         'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
-        'access-control-allow-headers': 'authorization,content-type',
+        'access-control-allow-headers': 'authorization,content-type,x-betbet-lang',
         'access-control-max-age': '86400',
         vary: 'origin',
       },
@@ -3209,6 +3236,7 @@ export function memoryStore() {
       const row = pushSubs.get(sub.endpoint);
       pushSubs.set(sub.endpoint, {
         ...sub,
+        lang: sub.lang === 'en' ? 'en' : 'pt',
         accountId,
         createdAt: now,
         // Registering again is not a delivery attempt: what the phone is owed is
@@ -3222,7 +3250,7 @@ export function memoryStore() {
       return [...pushSubs.values()]
         .filter((row) => row.accountId === accountId)
         .slice(0, 10)
-        .map(({ endpoint, p256dh, auth }) => ({ endpoint, p256dh, auth }));
+        .map(({ endpoint, p256dh, auth, lang }) => ({ endpoint, p256dh, auth, lang: lang === 'en' ? 'en' : 'pt' }));
     },
     async deletePushSub(endpoint, accountId) {
       const row = pushSubs.get(endpoint);
@@ -3777,7 +3805,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS bet_terms (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, stake REAL NOT NULL, odds REAL NOT NULL, placed_at INTEGER NOT NULL DEFAULT 0, legs TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS refused_bets (account_id TEXT NOT NULL, bet_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account_id, bet_id))',
   'CREATE TABLE IF NOT EXISTS sweep_state (id TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT)',
-  'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT \'pt\', last_attempt_at INTEGER, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_subs_acct ON push_subs (account_id)',
   'CREATE TABLE IF NOT EXISTS push_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS push_queue_at ON push_queue (at)',
@@ -3827,6 +3855,7 @@ const SCORE_COLUMNS = ['xp REAL NOT NULL DEFAULT 0'];
 
 /** How the last send to a browser went, added after push_subs existed. */
 const SUB_COLUMNS = [
+  'lang TEXT NOT NULL DEFAULT \'pt\'',
   'last_attempt_at INTEGER',
   'last_status TEXT',
   'failures INTEGER NOT NULL DEFAULT 0',
@@ -3925,7 +3954,7 @@ export function d1Store(db) {
           await db.prepare('SELECT indexed_at, placed_at, real_kickoff FROM bet_legs LIMIT 1').all();
           await db.prepare('SELECT xp FROM scored_bets LIMIT 1').all();
           await db
-            .prepare('SELECT last_attempt_at, last_status, failures FROM push_subs LIMIT 1')
+            .prepare('SELECT lang, last_attempt_at, last_status, failures FROM push_subs LIMIT 1')
             .all();
           await db.prepare('SELECT attempts FROM push_queue LIMIT 1').all();
         })
@@ -4485,18 +4514,18 @@ export function d1Store(db) {
       await ensure();
       await db
         .prepare(
-          'INSERT INTO push_subs (endpoint, account_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)\n           ON CONFLICT(endpoint) DO UPDATE SET account_id = excluded.account_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at',
+          'INSERT INTO push_subs (endpoint, account_id, p256dh, auth, created_at, lang) VALUES (?, ?, ?, ?, ?, ?)\n           ON CONFLICT(endpoint) DO UPDATE SET account_id = excluded.account_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at, lang = excluded.lang',
         )
-        .bind(sub.endpoint, accountId, sub.p256dh, sub.auth, now)
+        .bind(sub.endpoint, accountId, sub.p256dh, sub.auth, now, sub.lang === 'en' ? 'en' : 'pt')
         .run();
     },
     async pushSubsFor(accountId) {
       await ensure();
       const rows = await db
-        .prepare('SELECT endpoint, p256dh, auth FROM push_subs WHERE account_id = ? LIMIT 10')
+        .prepare('SELECT endpoint, p256dh, auth, lang FROM push_subs WHERE account_id = ? LIMIT 10')
         .bind(accountId)
         .all();
-      return rows?.results ?? [];
+      return (rows?.results ?? []).map((row) => ({ ...row, lang: row.lang === 'en' ? 'en' : 'pt' }));
     },
     async deletePushSub(endpoint, accountId) {
       await ensure();

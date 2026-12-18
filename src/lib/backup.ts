@@ -8,6 +8,7 @@
  * half-applies.
  */
 
+import { t } from './i18n';
 import { adoptNotices, noticesSnapshot } from './notices';
 import { adoptProgress, progressSnapshot, validateProgress } from './progress';
 import { adoptWallet, validateWallet, walletSnapshot } from './wallet';
@@ -61,23 +62,23 @@ export function restoreBackup(text: string): RestoreResult {
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { ok: false, error: 'Backup inválido: não é JSON' };
+    return { ok: false, error: t('Backup inválido: não é JSON') };
   }
   if (!parsed || typeof parsed !== 'object') {
-    return { ok: false, error: 'Backup inválido' };
+    return { ok: false, error: t('Backup inválido') };
   }
   if (parsed.app !== BACKUP_APP) {
-    return { ok: false, error: 'Este ficheiro não é um backup da BetBet' };
+    return { ok: false, error: t('Este ficheiro não é um backup da BetBet') };
   }
   if (typeof parsed.version === 'number' && parsed.version > BACKUP_VERSION) {
-    return { ok: false, error: 'Backup criado por uma versão mais recente' };
+    return { ok: false, error: t('Backup criado por uma versão mais recente') };
   }
 
   const wallet = validateWallet(parsed.wallet);
-  if (!wallet) return { ok: false, error: 'Banca inválida no backup' };
+  if (!wallet) return { ok: false, error: t('Banca inválida no backup') };
 
   const progress = validateProgress(parsed.progress ?? {});
-  if (!progress) return { ok: false, error: 'Progresso inválido no backup' };
+  if (!progress) return { ok: false, error: t('Progresso inválido no backup') };
 
   adoptWallet(wallet);
   adoptProgress(progress);

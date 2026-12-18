@@ -14,6 +14,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { t } from './i18n';
 import { betTitle, type Bet } from './wallet';
 import { openRepriceDetail, partialVoidDetail, refundDetail } from './refund';
 
@@ -126,7 +127,7 @@ function resultNotice(bet: Bet): Notice | null {
       id,
       kind: 'void',
       betId: bet.id,
-      title: 'Bilhete devolvido',
+      title: t('Bilhete devolvido'),
       body: [betTitle(bet), refundDetail(bet)].filter(Boolean).join(' · '),
       at,
       read: false,
@@ -139,7 +140,7 @@ function resultNotice(bet: Bet): Notice | null {
       id,
       kind: 'result',
       betId: bet.id,
-      title: 'Bilhete ganho',
+      title: t('Bilhete ganho'),
       body: [betTitle(bet), `+${bet.payout} pts`, partialVoidDetail(bet)]
         .filter(Boolean)
         .join(' · '),
@@ -152,7 +153,7 @@ function resultNotice(bet: Bet): Notice | null {
       id,
       kind: 'result',
       betId: bet.id,
-      title: 'Bilhete perdido',
+      title: t('Bilhete perdido'),
       body: `${betTitle(bet)} · -${bet.stake} pts`,
       at,
       read: false,
@@ -169,7 +170,7 @@ function repriceNotice(bet: Bet): Notice | null {
     id: `reprice:${bet.id}`,
     kind: 'reprice',
     betId: bet.id,
-    title: 'Odd nova',
+    title: t('Odd nova'),
     body: [betTitle(bet), line].join(' · '),
     at: bet.reprice?.at ?? Date.now(),
     read: false,
@@ -213,7 +214,7 @@ export function syncNotices(bets: Bet[]): void {
       changed = true;
       continue;
     }
-    if (items[at].body !== notice.body) {
+    if (items[at].body !== notice.body || items[at].title !== notice.title) {
       items[at] = { ...notice, read: false };
       changed = true;
     }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t, useLang } from '../lib/i18n';
 
 const SLIDES = [
   {
@@ -19,6 +20,7 @@ const SLIDES = [
 ];
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
+  useLang();
   const [index, setIndex] = useState(0);
   const tour = useRef<HTMLDialogElement>(null);
   const last = index === SLIDES.length - 1;
@@ -42,13 +44,13 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             {index + 1}/{SLIDES.length}
           </span>
           <button type="button" className="onboard__skip" onClick={onDone}>
-            Saltar
+            {t('Saltar')}
           </button>
         </div>
         <h2 id="onboard-title" className="onboard__title">
-          {SLIDES[index].title}
+          {t(SLIDES[index].title)}
         </h2>
-        <p className="onboard__body">{SLIDES[index].body}</p>
+        <p className="onboard__body">{t(SLIDES[index].body)}</p>
         <div className="onboard__dots" aria-hidden="true">
           {SLIDES.map((_, i) => (
             <span key={i} className={`onboard__dot ${i === index ? 'on' : ''}`} />
@@ -61,14 +63,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             onClick={() => setIndex((i) => i - 1)}
             disabled={index === 0}
           >
-            Anterior
+            {t('Anterior')}
           </button>
           <button
             type="button"
             className="cta"
             onClick={() => (last ? onDone() : setIndex((i) => i + 1))}
           >
-            {last ? 'Começar' : 'Seguinte'}
+            {last ? t('Começar') : t('Seguinte')}
           </button>
         </div>
       </div>

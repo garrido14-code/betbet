@@ -18,6 +18,7 @@ import {
   type ChatMessage,
 } from '../lib/chat';
 import { timeOfDay } from '../lib/format';
+import { t } from '../lib/i18n';
 import { IconRefresh } from './Icons';
 
 const POLL_MS = 6000;
@@ -63,7 +64,7 @@ export function Chat() {
         if (body.total !== null) setTotal(body.total);
         setError('');
       } catch {
-        setError('Sem ligação à sala.');
+        setError(t('Sem ligação à sala.'));
       } finally {
         setLoading(false);
       }
@@ -113,7 +114,7 @@ export function Chat() {
       setText('');
       follow.current = true;
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Não foi possível enviar.');
+      setError(problem instanceof Error ? problem.message : t('Não foi possível enviar.'));
     } finally {
       setSending(false);
     }
@@ -123,19 +124,22 @@ export function Chat() {
     <div>
       <section className="hero" style={{ marginTop: 4 }}>
         <div className="hero__top">
-          <span className="kicker">SALA DA LIGA</span>
+          <span className="kicker">{t('SALA DA LIGA')}</span>
           <button type="button" className="kicker__btn" onClick={() => void load(true)}>
-            <IconRefresh /> ATUALIZAR
+            <IconRefresh /> {t('ATUALIZAR')}
           </button>
         </div>
         <p className="muted" style={{ marginTop: 6 }}>
-          Uma conversa para todos os participantes da liga. As mensagens ficam no servidor; o
-          administrador pode apagar uma que não devia estar aqui.
+          {t(
+            'Uma conversa para todos os participantes da liga. As mensagens ficam no servidor; o administrador pode apagar uma que não devia estar aqui.',
+          )}
         </p>
         <p className="muted" style={{ marginTop: 8, fontSize: 12 }}>
-          <b style={{ color: 'var(--lime)' }}>{total ?? CHAT_KEEP}</b>
-          {total === null ? ' mensagens no máximo' : ` de ${CHAT_KEEP} mensagens`} · as mais antigas
-          são apagadas
+          <b style={{ color: 'var(--lime)' }}>{total ?? CHAT_KEEP}</b>{' '}
+          {total === null
+            ? t('{n} mensagens no máximo', { n: total ?? CHAT_KEEP })
+            : t('{n} de {total} mensagens', { n: total, total: CHAT_KEEP })}{' '}
+          · {t('as mais antigas são apagadas')}
         </p>
       </section>
 
@@ -152,12 +156,12 @@ export function Chat() {
       >
         {loading && (
           <p className="muted" style={{ margin: '8px 0' }}>
-            A abrir a sala…
+            {t('A abrir a sala…')}
           </p>
         )}
         {!loading && messages.length === 0 && (
           <p className="muted" style={{ margin: '8px 0' }}>
-            Ainda ninguém disse nada. Abre a conversa.
+            {t('Ainda ninguém disse nada. Abre a conversa.')}
           </p>
         )}
         {messages.map((message, index) => (
@@ -171,7 +175,7 @@ export function Chat() {
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 2 }}>
               <b style={{ fontSize: 12 }}>
                 @{message.nickname}
-                {message.nickname === mine ? ' (tu)' : ''}
+                {message.nickname === mine ? t(' (tu)') : ''}
               </b>
               <span className="muted" style={{ marginLeft: 'auto', fontSize: 11 }}>
                 {clock(message.at)}
@@ -196,12 +200,12 @@ export function Chat() {
           style={{ flex: 1, minWidth: 0 }}
           value={text}
           maxLength={CHAT_MAX}
-          placeholder="Escreve uma mensagem…"
-          aria-label="Mensagem"
+          placeholder={t('Escreve uma mensagem…')}
+          aria-label={t('Mensagem')}
           onChange={(event) => setText(event.target.value)}
         />
         <button type="submit" className="kicker__btn" disabled={sending || text.trim().length === 0}>
-          {sending ? 'A ENVIAR' : 'ENVIAR'}
+          {sending ? t('A ENVIAR') : t('ENVIAR')}
         </button>
       </form>
     </div>

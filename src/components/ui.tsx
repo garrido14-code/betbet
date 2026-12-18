@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Team } from '../lib/types';
-import { oddText } from '../lib/format';
+import { formPills, oddText } from '../lib/format';
 import { UNCONFIRMED_ODDS_TAG } from '../lib/freshness';
+import { getLang, t } from '../lib/i18n';
 
 export function Crest({ team, size = 21 }: { team: Team; size?: number }) {
   const [failed, setFailed] = useState(false);
@@ -82,13 +83,13 @@ export function OddButton({
       disabled={disabled || value === null}
       aria-pressed={selected}
       aria-label={
-        unconfirmed ? `${label} ${oddText(value)} — ${UNCONFIRMED_ODDS_TAG.toLowerCase()}` : undefined
+        unconfirmed ? `${label} ${oddText(value)} — ${t(UNCONFIRMED_ODDS_TAG).toLowerCase()}` : undefined
       }
     >
       <span className="odd__k">{label}</span>
       <span className="odd__v">{oddText(value)}</span>
       {edge !== null && edge !== undefined && edge > 0 && (
-        <span className="odd__edge">+{Math.round(edge * 100)}% valor</span>
+        <span className="odd__edge">+{Math.round(edge * 100)}% {t('valor')}</span>
       )}
     </button>
   );
@@ -124,22 +125,17 @@ export function ProbBar({
 export function SourceTag({ tag }: { tag: 'REAL' | 'DERIVADO' | 'AO VIVO' | null }) {
   if (!tag) return null;
   const cls = tag === 'AO VIVO' ? 'tag live' : tag === 'REAL' ? 'tag real' : 'tag';
-  return <span className={cls}>{tag}</span>;
+  return <span className={cls}>{t(tag)}</span>;
 }
 
 export function FormPills({ form }: { form: string | null }) {
   if (!form) return null;
-  const pills = form
-    .toUpperCase()
-    .slice(0, 5)
-    .split('')
-    .map((c) => (c === 'W' ? 'V' : c === 'D' ? 'E' : 'D'))
-    .reverse();
+  const english = getLang() === 'en';
   return (
     <div className="form-row">
-      {pills.map((p, i) => (
-        <span key={`${p}-${i}`} className={`form-pill ${p}`}>
-          {p}
+      {formPills(form).map((cls, i) => (
+        <span key={`${cls}-${i}`} className={`form-pill ${cls}`}>
+          {english ? (cls === 'V' ? 'W' : cls === 'E' ? 'D' : 'L') : cls}
         </span>
       ))}
     </div>

@@ -8,6 +8,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { t } from './i18n';
 import { disablePush } from './webpush';
 import {
   ApiError,
@@ -108,15 +109,15 @@ function publishSync(outcome: SyncOutcome) {
 /** What the player reads when the server would not register a ticket. */
 function unregisteredMessage(count: number): string {
   return count === 1
-    ? 'Bilhete não registado · o servidor não confirmou a stake e as odds'
-    : `${count} bilhetes não registados · o servidor não confirmou a stake e as odds`;
+    ? t('Bilhete não registado · o servidor não confirmou a stake e as odds')
+    : t('{n} bilhetes não registados · o servidor não confirmou a stake e as odds', { n: count });
 }
 
 /** What the player reads when a ticket waits for the next sync. */
 function deferredMessage(count: number): string {
   return count === 1
-    ? 'Bilhete em validação · o servidor confirma no próximo sync'
-    : `${count} bilhetes em validação · o servidor confirma no próximo sync`;
+    ? t('Bilhete em validação · o servidor confirma no próximo sync')
+    : t('{n} bilhetes em validação · o servidor confirma no próximo sync', { n: count });
 }
 
 function finish(outcome: SyncOutcome): SyncOutcome {
@@ -165,7 +166,7 @@ export function loginBankDecision(local: string | null, remote: string | null): 
 export function noteConflict() {
   publishSync({
     step: 'conflict',
-    message: 'A banca deste dispositivo difere da conta · escolhe em Conta qual fica',
+    message: t('A banca deste dispositivo difere da conta · escolhe em Conta qual fica'),
   });
 }
 
@@ -179,12 +180,12 @@ export function describeSync(local: string, synced: string | null, remote: strin
 }
 
 function messageOf(error: unknown): string {
-  return error instanceof ApiError ? error.message : 'Não foi possível falar com o servidor';
+  return error instanceof ApiError ? error.message : t('Não foi possível falar com o servidor');
 }
 
 async function syncNowRun(): Promise<SyncOutcome> {
   const current = account();
-  if (!current) return { step: 'error', message: 'Sem conta neste dispositivo' };
+  if (!current) return { step: 'error', message: t('Sem conta neste dispositivo') };
 
   const local = createBackup();
   let remote: RemoteSnapshot;
@@ -210,7 +211,7 @@ async function syncNowRun(): Promise<SyncOutcome> {
     if (deferred.length > 0) {
       return { step, message: deferredMessage(deferred.length), warning: true };
     }
-    return { step, message: 'Tudo sincronizado' };
+    return { step, message: t('Tudo sincronizado') };
   }
 
   if (step === 'push') {
@@ -224,12 +225,12 @@ async function syncNowRun(): Promise<SyncOutcome> {
       if (deferred.length > 0) {
         return { step, message: deferredMessage(deferred.length), warning: true };
       }
-      return { step, message: 'Banca enviada para a conta' };
+      return { step, message: t('Banca enviada para a conta') };
     } catch (error) {
       if (error instanceof ApiError && error.remote) {
         return {
           step: 'conflict',
-          message: 'Outro dispositivo escreveu entretanto',
+          message: error.message || t('Outro dispositivo escreveu entretanto'),
           remote: error.remote.payload ?? undefined,
         };
       }
@@ -239,7 +240,7 @@ async function syncNowRun(): Promise<SyncOutcome> {
 
   if (step === 'pull') {
     const restored = restoreBackup(remote.payload as string);
-    if (!restored.ok) return { step: 'error', message: restored.error ?? 'Backup da conta inválido' };
+    if (!restored.ok) return { step: 'error', message: restored.error ?? t('Backup da conta inválido') };
     adoptRemote(remote);
     const refused = remote.unregistered ?? [];
     if (refused.length > 0) {
@@ -249,10 +250,10 @@ async function syncNowRun(): Promise<SyncOutcome> {
     if (deferred.length > 0) {
       return { step, message: deferredMessage(deferred.length), warning: true };
     }
-    return { step, message: `Banca atualizada · ${restored.bets ?? 0} apostas` };
+    return { step, message: t('Banca atualizada · {n} apostas', { n: restored.bets ?? 0 }) };
   }
 
-  return { step: 'conflict', message: 'Há duas versões desta banca', remote: remote.payload ?? undefined };
+  return { step: 'conflict', message: t('Há duas versões desta banca'), remote: remote.payload ?? undefined };
 }
 
 /** Conflict choice: keep this device's bank and overwrite the account. */
@@ -268,7 +269,7 @@ async function keepLocalRun(): Promise<SyncOutcome> {
     if (deferred.length > 0) {
       return { step: 'push', message: deferredMessage(deferred.length), warning: true };
     }
-    return { step: 'push', message: 'Banca deste dispositivo guardada na conta' };
+    return { step: 'push', message: t('Banca deste dispositivo guardada na conta') };
   } catch (error) {
     if (error instanceof ApiError && error.remote) {
       return { step: 'conflict', message: error.message, remote: error.remote.payload ?? undefined };
@@ -281,9 +282,9 @@ async function keepLocalRun(): Promise<SyncOutcome> {
 async function keepRemoteRun(): Promise<SyncOutcome> {
   try {
     const remote = await pull();
-    if (remote.payload === null) return { step: 'in-sync', message: 'A conta ainda não tem banca' };
+    if (remote.payload === null) return { step: 'in-sync', message: t('A conta ainda não tem banca') };
     const restored = restoreBackup(remote.payload);
-    if (!restored.ok) return { step: 'error', message: restored.error ?? 'Backup da conta inválido' };
+    if (!restored.ok) return { step: 'error', message: restored.error ?? t('Backup da conta inválido') };
     adoptRemote(remote);
     const refused = remote.unregistered ?? [];
     if (refused.length > 0) {
@@ -293,7 +294,7 @@ async function keepRemoteRun(): Promise<SyncOutcome> {
     if (deferred.length > 0) {
       return { step: 'pull', message: deferredMessage(deferred.length), warning: true };
     }
-    return { step: 'pull', message: `Banca da conta aplicada · ${restored.bets ?? 0} apostas` };
+    return { step: 'pull', message: t('Banca da conta aplicada · {n} apostas', { n: restored.bets ?? 0 }) };
   } catch (error) {
     return { step: 'error', message: messageOf(error) };
   }
@@ -307,7 +308,7 @@ export const keepRemote = () => serial(async () => finish(await keepRemoteRun())
 
 /** Deletes the account everywhere; the bank stays on this device, unsynced. */
 async function deleteAccountRun(): Promise<SyncOutcome> {
-  const done: SyncOutcome = { step: 'in-sync', message: 'Conta apagada · a banca fica neste dispositivo' };
+  const done: SyncOutcome = { step: 'in-sync', message: t('Conta apagada · a banca fica neste dispositivo') };
   if (!account()) return done;
   try {
     await removeAccount();
@@ -338,5 +339,5 @@ export const signOut = () =>
     // results, so the subscription goes before the session does.
     await disablePush().catch(() => undefined);
     logout();
-    publishSync({ step: 'in-sync', message: 'Sessão terminada · a banca fica neste dispositivo' });
+    publishSync({ step: 'in-sync', message: t('Sessão terminada · a banca fica neste dispositivo') });
   });

@@ -8,7 +8,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { pts, xpFmt } from '../lib/format';
+import { legLabel } from '../lib/espn';
+import { decimal, oddText, pts, xpFmt } from '../lib/format';
+import { t } from '../lib/i18n';
 import { loadPlayer, type PlayerCard as Card, type PublicBet } from '../lib/ranking';
 
 const STATUS: Record<PublicBet['status'], string> = {
@@ -21,7 +23,7 @@ const STATUS: Record<PublicBet['status'], string> = {
 const THIN = '1px solid rgba(255,255,255,.08)';
 
 /** Points with the cents a stake or a payout actually has: 18,50, not 19. */
-const cash = (n: number) => (Number.isInteger(n) ? pts(n) : n.toFixed(2).replace('.', ','));
+const cash = (n: number) => (Number.isInteger(n) ? pts(n) : decimal(n.toFixed(2)));
 
 function Bet({ bet }: { bet: PublicBet }) {
   const potential = Math.round(bet.stake * bet.odds * 100) / 100;
@@ -29,11 +31,11 @@ function Bet({ bet }: { bet: PublicBet }) {
     <div style={{ padding: '8px 0', borderTop: THIN }}>
       <div className="row" style={{ gap: 8 }}>
         <b style={{ fontSize: 13 }}>
-          {bet.type === 'multiple' ? `Múltipla · ${bet.legs.length} jogos` : 'Simples'}
+          {bet.type === 'multiple' ? t('Múltipla · {n} jogos', { n: bet.legs.length }) : t('Simples')}
         </b>
         <span className="spacer" />
         <span className="muted" style={{ fontSize: 12 }}>
-          {STATUS[bet.status]} · {cash(bet.stake)} → {cash(bet.status === 'pending' ? potential : bet.payout)}
+          {t(STATUS[bet.status])} · {cash(bet.stake)} → {cash(bet.status === 'pending' ? potential : bet.payout)}
         </span>
       </div>
       {bet.legs.map((leg, index) => (
@@ -42,20 +44,20 @@ function Bet({ bet }: { bet: PublicBet }) {
           {leg.homeName} – {leg.awayName}
           <span className="muted">
             {' '}
-            · {leg.label || leg.market} @ {leg.odds.toFixed(2)}
+            · {legLabel(leg)} @ {oddText(leg.odds)}
           </span>
         </div>
       ))}
       {bet.finalScore && (
         <div className="muted" style={{ marginTop: 3, fontSize: 12 }}>
-          Resultado final: {bet.finalScore}
+          {t('Resultado final: {score}', { score: bet.finalScore })}
         </div>
       )}
       {bet.status !== 'pending' && bet.xp !== null && (
         <div className="muted" style={{ marginTop: 3, fontSize: 12 }}>
           {bet.xp !== 0
-            ? `${bet.xp > 0 ? '+' : ''}${xpFmt(bet.xp)} XP no ranking`
-            : 'Não contou para o ranking'}
+            ? t('{xp} XP no ranking', { xp: `${bet.xp > 0 ? '+' : ''}${xpFmt(bet.xp)}` })
+            : t('Não contou para o ranking')}
         </div>
       )}
     </div>
@@ -96,7 +98,7 @@ export function PlayerCard({ nickname }: { nickname: string }) {
         if (alive) setCard(next);
       })
       .catch(() => {
-        if (alive) setError('Não foi possível abrir este perfil.');
+        if (alive) setError(t('Não foi possível abrir este perfil.'));
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -106,8 +108,8 @@ export function PlayerCard({ nickname }: { nickname: string }) {
     };
   }, [nickname]);
 
-  if (loading) return <p className="muted" style={{ margin: '8px 0' }}>A abrir o perfil…</p>;
-  if (error || !card) return <p className="muted" style={{ margin: '8px 0' }}>{error || 'Perfil indisponível.'}</p>;
+  if (loading) return <p className="muted" style={{ margin: '8px 0' }}>{t('A abrir o perfil…')}</p>;
+  if (error || !card) return <p className="muted" style={{ margin: '8px 0' }}>{error || t('Perfil indisponível.')}</p>;
 
   return (
     <div style={{ padding: '10px 12px 12px', marginBottom: 8, background: 'rgba(255,255,255,.03)', borderRadius: 12 }}>
@@ -115,14 +117,19 @@ export function PlayerCard({ nickname }: { nickname: string }) {
         <b>@{card.player.nickname}</b>
         <span className="muted">{card.player.name}</span>
         <span className="spacer" />
-        <span className={`div-chip div-${card.player.division}`}>Divisão {card.player.division}</span>
+        <span className={`div-chip div-${card.player.division}`}>{t('Divisão {n}', { n: card.player.division })}</span>
       </div>
       <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-        {xpFmt(card.player.xp)} XP · {card.player.wins} vitórias em {card.player.settled} bilhetes · {card.player.trophies} troféus
+        {t('{n} vitórias em {settled} bilhetes · {trophies} troféus', {
+          n: card.player.wins,
+          settled: card.player.settled,
+          trophies: card.player.trophies,
+        })}{' '}
+        · {xpFmt(card.player.xp)} XP
       </div>
 
-      <Line label="APOSTAS EM ABERTO" bets={card.open} empty="Sem apostas em aberto." />
-      <Line label="HISTÓRICO" bets={card.settled} empty="Ainda sem bilhetes fechados." />
+      <Line label={t('APOSTAS EM ABERTO')} bets={card.open} empty={t('Sem apostas em aberto.')} />
+      <Line label={t('HISTÓRICO')} bets={card.settled} empty={t('Ainda sem bilhetes fechados.')} />
     </div>
   );
 }

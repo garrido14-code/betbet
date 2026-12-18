@@ -9,6 +9,7 @@
  */
 
 import { feedDayKey, spentNow, writeGuard } from './feed.js';
+import { langOf, translateError } from './i18n.js';
 import { bumpFeedCall } from './feed-metrics.js';
 import { modelOdds } from './portugal.js';
 
@@ -171,7 +172,8 @@ export async function fetchCupEvents(fetchImpl, day, now = Date.now()) {
 export async function handleCupsFeed(request, ctx, deps = {}) {
   const url = new URL(request.url);
   const day = (url.searchParams.get('day') ?? '').trim();
-  if (day !== 'live' && !/^\d{8}$/.test(day)) return reply({ error: 'dia inválido' }, 400);
+  if (day !== 'live' && !/^\d{8}$/.test(day))
+    return reply({ error: translateError(langOf(request), 'dia inválido') }, 400);
 
   const now = typeof deps.now === 'function' ? deps.now() : (deps.now ?? Date.now());
   const baseFetch = deps.fetchImpl ?? fetch;

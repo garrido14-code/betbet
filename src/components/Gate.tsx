@@ -8,6 +8,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import App from '../App';
+import { setLang, t, useLang } from '../lib/i18n';
 import { ApiError, holdSession, login, register, useAccount } from '../lib/account';
 import { Onboarding } from './Onboarding';
 import { createBackup, restoreBackup } from '../lib/backup';
@@ -35,6 +36,7 @@ export function Gate() {
 }
 
 function AuthScreen() {
+  const lang = useLang();
   const wallet = useWallet();
   const [mode, setMode] = useState<Mode>('register');
   const [name, setName] = useState('');
@@ -71,14 +73,14 @@ function AuthScreen() {
       if (remote) {
         if (loginBankDecision(local, remote) === 'adopt') {
           const restored = restoreBackup(remote);
-          if (!restored.ok) setError(restored.error ?? 'A banca da conta não pôde ser lida');
+          if (!restored.ok) setError(restored.error ?? t('A banca da conta não pôde ser lida'));
         } else {
           holdSession();
           noteConflict();
         }
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Não foi possível falar com o servidor');
+      setError(err instanceof ApiError ? err.message : t('Não foi possível falar com o servidor'));
     } finally {
       setBusy(false);
     }
@@ -100,7 +102,25 @@ function AuthScreen() {
         </span>
         <div>
           <h1>BetBet</h1>
-          <p>Liga de apostas simuladas entre amigos</p>
+          <p>{t('Liga de apostas simuladas entre amigos')}</p>
+        </div>
+        <div className="auth__lang" role="group" aria-label={t('Idioma')}>
+          <button
+            type="button"
+            className={lang === 'pt' ? 'on' : ''}
+            aria-pressed={lang === 'pt'}
+            onClick={() => setLang('pt')}
+          >
+            PT
+          </button>
+          <button
+            type="button"
+            className={lang === 'en' ? 'on' : ''}
+            aria-pressed={lang === 'en'}
+            onClick={() => setLang('en')}
+          >
+            EN
+          </button>
         </div>
       </div>
 
@@ -110,22 +130,22 @@ function AuthScreen() {
           className={mode === 'register' ? 'on' : ''}
           onClick={() => setMode('register')}
         >
-          Criar conta
+          {t('Criar conta')}
         </button>
         <button type="button" className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')}>
-          Entrar
+          {t('Entrar')}
         </button>
       </div>
 
       <form className="auth__card" onSubmit={submit}>
         {mode === 'register' && (
           <label className="field">
-            <span>Nome</span>
+            <span>{t('Nome')}</span>
             <input
               className="inp"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Como te chamas"
+              placeholder={t('Como te chamas')}
               maxLength={24}
               autoComplete="name"
               required
@@ -138,7 +158,7 @@ function AuthScreen() {
             className="inp"
             value={nickname}
             onChange={(e) => setNickname(e.target.value)}
-            placeholder="O nome no ranking"
+            placeholder={t('O nome no ranking')}
             maxLength={16}
             autoCapitalize="none"
             autoComplete="username"
@@ -152,7 +172,7 @@ function AuthScreen() {
             className="inp"
             value={pin}
             onChange={(e) => setPin(e.target.value.replace(/[^0-9]/g, ''))}
-            placeholder="4 a 6 dígitos"
+            placeholder={t('4 a 6 dígitos')}
             inputMode="numeric"
             pattern="[0-9]*"
             maxLength={6}
@@ -164,21 +184,29 @@ function AuthScreen() {
         {error && <p className="auth__error">{error}</p>}
 
         <button type="submit" className="cta" disabled={busy || !ready}>
-          {busy ? 'A entrar…' : mode === 'register' ? 'Criar conta e entrar' : 'Entrar'}
+          {busy ? t('A entrar…') : mode === 'register' ? t('Criar conta e entrar') : t('Entrar')}
         </button>
 
         <p className="auth__hint">
           {mode === 'register'
-            ? `A tua banca de ${pts(wallet.balance)} pts sobe para a conta e passa a contar para o ranking.`
-            : 'Entrar traz para este dispositivo a banca guardada na conta.'}
+            ? t('A tua banca de {pts} pts sobe para a conta e passa a contar para o ranking.', {
+                pts: pts(wallet.balance),
+              })
+            : t('Entrar traz para este dispositivo a banca guardada na conta.')}
         </p>
       </form>
 
       <div className="auth__rules">
-        <b>Como se joga</b>
-        <span>Todos começam com 100 pontos e apostam nos jogos reais que a app mostra.</span>
-        <span>O XP é o lucro de cada bilhete dividido por 10: o ganho soma o prémio menos a aposta, o perdido desconta a aposta.</span>
-        <span>Um bilhete anulado não conta. O XP pode ficar negativo. Sobe quem soma mais XP.</span>
+        <b>{t('Como se joga')}</b>
+        <span>{t('Todos começam com 100 pontos e apostam nos jogos reais que a app mostra.')}</span>
+        <span>
+          {t(
+            'O XP é o lucro de cada bilhete dividido por 10: o ganho soma o prémio menos a aposta, o perdido desconta a aposta.',
+          )}
+        </span>
+        <span>
+          {t('Um bilhete anulado não conta. O XP pode ficar negativo. Sobe quem soma mais XP.')}
+        </span>
       </div>
     </div>
   );

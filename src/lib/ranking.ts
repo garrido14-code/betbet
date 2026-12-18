@@ -10,6 +10,7 @@
 
 import { apiGet } from './account';
 import { xpFmt } from './format';
+import { t } from './i18n';
 
 export interface LeaderRow {
   rank: number;
@@ -141,21 +142,21 @@ export function weekZoneLines(
   if (!you || !zone) return [];
   if ((Number(you.weeklySettled) || 0) < 1) {
     if (you.weeklyZone === 'down') {
-      return [{ tone: 'down', text: 'Sem bilhetes fechados esta semana: desces de divisão.' }];
+      return [{ tone: 'down', text: t('Sem bilhetes fechados esta semana: desces de divisão.') }];
     }
-    return [{ tone: 'idle', text: 'Sem bilhetes fechados esta semana: ficas na divisão.' }];
+    return [{ tone: 'idle', text: t('Sem bilhetes fechados esta semana: ficas na divisão.') }];
   }
   const lines: ZoneLine[] = [];
   if (you.weeklyZone === 'up') {
-    lines.push({ tone: 'up', text: 'Zona de subida: sobes se a semana acabar agora.' });
+    lines.push({ tone: 'up', text: t('Zona de subida: sobes se a semana acabar agora.') });
   } else if (zone.up) {
     const gap = zone.up.xp - you.weeklyXp;
     lines.push({
       tone: 'safe',
       text:
         gap > 0
-          ? `Faltam ${xpFmt(gap)} XP para o último lugar de subida.`
-          : 'Estás empatado com o último lugar de subida. O desempate decide.',
+          ? t('Faltam {gap} XP para o último lugar de subida.', { gap: xpFmt(gap) })
+          : t('Estás empatado com o último lugar de subida. O desempate decide.'),
     });
   }
   if (you.weeklyZone === 'down') {
@@ -164,13 +165,15 @@ export function weekZoneLines(
       tone: 'down',
       text:
         gap > 0
-          ? `Zona de descida: faltam ${xpFmt(gap)} XP para sair.`
-          : 'Zona de descida: precisas de mais XP do que o último lugar seguro.',
+          ? t('Zona de descida: faltam {gap} XP para sair.', { gap: xpFmt(gap) })
+          : t('Zona de descida: precisas de mais XP do que o último lugar seguro.'),
     });
   } else if (zone.down) {
     lines.push({
       tone: 'safe',
-      text: `Tens ${xpFmt(Math.max(0, you.weeklyXp - zone.down.xp))} XP de margem para a descida.`,
+      text: t('Tens {margin} XP de margem para a descida.', {
+        margin: xpFmt(Math.max(0, you.weeklyXp - zone.down.xp)),
+      }),
     });
   }
   return lines;

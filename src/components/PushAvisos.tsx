@@ -1,23 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
 import { pushStatus, pushTest, useAccount } from '../lib/account';
 import { sinceLabel } from '../lib/format';
+import { t } from '../lib/i18n';
 import { disablePush, enablePush, pushState, reconcilePush, type PushState } from '../lib/webpush';
 
 /** What the server knows about this account's phones, as one sentence. */
 function deliveryLine(delivery: Awaited<ReturnType<typeof pushStatus>>): string {
   if (delivery.devices === 0) {
-    return 'Este dispositivo ainda não está registado no servidor: os avisos não chegam.';
+    return t('Este dispositivo ainda não está registado no servidor: os avisos não chegam.');
   }
-  const count = `${delivery.devices} dispositivo${delivery.devices > 1 ? 's' : ''} registado${
-    delivery.devices > 1 ? 's' : ''
-  }`;
-  if (delivery.lastAttemptAt === null) return `${count}. Ainda não houve envios.`;
+  const count =
+    delivery.devices === 1
+      ? t('{n} dispositivo registado', { n: delivery.devices })
+      : t('{n} dispositivos registados', { n: delivery.devices });
+  if (delivery.lastAttemptAt === null) return t('{count}. Ainda não houve envios.', { count });
+  const when = sinceLabel(delivery.lastAttemptAt);
   if (delivery.lastStatus === 'sent') {
-    return `${count}. Último envio ${sinceLabel(delivery.lastAttemptAt)} · entregue.`;
+    return t('{count}. Último envio {when} · entregue.', { count, when });
   }
-  return `${count}. O último envio ${sinceLabel(delivery.lastAttemptAt)} falhou${
-    delivery.failures > 1 ? ` (${delivery.failures} seguidos)` : ''
-  }.`;
+  return delivery.failures > 1
+    ? t('{count}. O último envio {when} falhou ({n} seguidos).', {
+        count,
+        when,
+        n: delivery.failures,
+      })
+    : t('{count}. O último envio {when} falhou.', { count, when });
 }
 
 /** Avisos de resultado no telefone, mesmo com o site fechado. */
@@ -55,7 +62,7 @@ export function PushAvisos() {
     try {
       setState(state === 'on' ? await disablePush() : await enablePush());
     } catch {
-      setError('Não foi possível activar os avisos neste browser.');
+      setError(t('Não foi possível activar os avisos neste browser.'));
       setState(await pushState().catch((): PushState => 'unsupported'));
     } finally {
       setBusy(false);
@@ -70,22 +77,24 @@ export function PushAvisos() {
       if (step === 'queue') {
         setNote(
           result.queued
-            ? `${result.queued} avisos guardados. Não deve chegar nada ao telemóvel agora.`
-            : 'Não ficou nada guardado. Tenta outra vez.',
+            ? t('{n} avisos guardados. Não deve chegar nada ao telemóvel agora.', { n: result.queued })
+            : t('Não ficou nada guardado. Tenta outra vez.'),
         );
       } else {
         setNote(
           result.sent
-            ? `Resumo enviado para ${result.sent} dispositivo${result.sent > 1 ? 's' : ''}. Deve ter chegado uma só notificação.`
+            ? result.sent === 1
+              ? t('Resumo enviado para {n} dispositivo. Deve ter chegado uma só notificação.', { n: result.sent })
+              : t('Resumo enviado para {n} dispositivos. Deve ter chegado uma só notificação.', { n: result.sent })
             : result.failed
-              ? 'O serviço de notificações não aceitou o resumo. Fica guardado para uma nova tentativa no próximo minuto.'
-              : 'Nenhum dispositivo recebeu. Confirma que os avisos estão activos neste telemóvel.',
+              ? t('O serviço de notificações não aceitou o resumo. Fica guardado para uma nova tentativa no próximo minuto.')
+              : t('Nenhum dispositivo recebeu. Confirma que os avisos estão activos neste telemóvel.'),
         );
         // The attempt above just changed what the server knows.
         setDelivery(await pushStatus().catch(() => null));
       }
     } catch {
-      setNote('Não foi possível completar o teste. Tenta outra vez.');
+      setNote(t('Não foi possível completar o teste. Tenta outra vez.'));
     } finally {
       setTrying('');
     }
@@ -96,18 +105,19 @@ export function PushAvisos() {
   return (
     <>
       <div className="sec">
-        <h2>Avisos de resultado</h2>
+        <h2>{t('Avisos de resultado')}</h2>
         <span className="line" />
       </div>
       <p className="muted">
-        Quando um bilhete fecha, o telemóvel avisa-te mesmo com o site fechado. Os avisos são deste
-        dispositivo e podem ser desligados aqui a qualquer momento.
+        {t(
+          'Quando um bilhete fecha, o telemóvel avisa-te mesmo com o site fechado. Os avisos são deste dispositivo e podem ser desligados aqui a qualquer momento.',
+        )}
       </p>
       {state === 'unsupported' ? (
         <p className="muted">
-          Este browser não suporta avisos. No Android instala o site pelo Chrome (menu › Instalar app);
-          no iPhone tens de o pôr no ecrã inicial (Safari › Partilhar › Adicionar ao ecrã inicial, iOS
-          16.4 ou mais recente). A app Android (APK) não recebe estes avisos.
+          {t(
+            'Este browser não suporta avisos. No Android instala o site pelo Chrome (menu › Instalar app); no iPhone tens de o pôr no ecrã inicial (Safari › Partilhar › Adicionar ao ecrã inicial, iOS 16.4 ou mais recente). A app Android (APK) não recebe estes avisos.',
+          )}
         </p>
       ) : (
         <>
@@ -117,28 +127,30 @@ export function PushAvisos() {
             disabled={busy || state === 'blocked' || state === 'unavailable'}
             onClick={() => void toggle()}
           >
-            {busy ? 'A configurar…' : state === 'on' ? 'Desactivar avisos' : 'Activar avisos'}
+            {busy ? t('A configurar…') : state === 'on' ? t('Desactivar avisos') : t('Activar avisos')}
           </button>
           {state === 'blocked' && (
             <p className="muted">
-              Os avisos estão bloqueados para este site. Autoriza-os nas definições do browser e
-              recarrega a página.
+              {t(
+                'Os avisos estão bloqueados para este site. Autoriza-os nas definições do browser e recarrega a página.',
+              )}
             </p>
           )}
           {state === 'unavailable' && (
-            <p className="muted">O servidor ainda não tem as chaves de aviso configuradas.</p>
+            <p className="muted">{t('O servidor ainda não tem as chaves de aviso configuradas.')}</p>
           )}
           {error && <p className="muted">{error}</p>}
           {state === 'on' && (
             <>
               {delivery && <p className="muted">{deliveryLine(delivery)}</p>}
               <div className="sec">
-                <h2>Experimentar</h2>
+                <h2>{t('Experimentar')}</h2>
                 <span className="line" />
               </div>
               <p className="muted">
-                Guarda três avisos de exemplo como se fosse noite dentro — não deve chegar nada —
-                e depois manda o resumo da manhã, que deve chegar como uma só notificação.
+                {t(
+                  'Guarda três avisos de exemplo como se fosse noite dentro — não deve chegar nada — e depois manda o resumo da manhã, que deve chegar como uma só notificação.',
+                )}
               </p>
               <button
                 type="button"
@@ -146,7 +158,7 @@ export function PushAvisos() {
                 disabled={trying !== ''}
                 onClick={() => void rehearse('queue')}
               >
-                {trying === 'queue' ? 'A guardar…' : 'Guardar como durante a noite'}
+                {trying === 'queue' ? t('A guardar…') : t('Guardar como durante a noite')}
               </button>
               <button
                 type="button"
@@ -154,7 +166,7 @@ export function PushAvisos() {
                 disabled={trying !== ''}
                 onClick={() => void rehearse('flush')}
               >
-                {trying === 'flush' ? 'A enviar…' : 'Enviar o resumo agora'}
+                {trying === 'flush' ? t('A enviar…') : t('Enviar o resumo agora')}
               </button>
               {note && <p className="muted">{note}</p>}
             </>

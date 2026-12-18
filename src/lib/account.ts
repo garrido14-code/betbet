@@ -9,6 +9,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { fingerprint } from './backup';
+import { getLang, t } from './i18n';
 
 const KEY = 'betbet.account.v2';
 
@@ -217,10 +218,14 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     response = await fetch(apiUrl(path), {
       ...init,
-      headers: { 'content-type': 'application/json', ...(init.headers as Record<string, string> | undefined) },
+      headers: {
+        'content-type': 'application/json',
+        'x-betbet-lang': getLang(),
+        ...(init.headers as Record<string, string> | undefined),
+      },
     });
   } catch {
-    throw new ApiError('Sem ligação ao servidor', 0);
+    throw new ApiError(t('Sem ligação ao servidor'), 0);
   }
 
   const body = (await response.json().catch(() => null)) as any;
@@ -234,7 +239,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
           }
         : undefined;
     throw new ApiError(
-      typeof body?.error === 'string' ? body.error : 'O servidor recusou o pedido',
+      typeof body?.error === 'string' ? body.error : t('O servidor recusou o pedido'),
       response.status,
       remote,
       typeof body?.code === 'string' ? body.code : undefined,
@@ -245,7 +250,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 function token(): string {
   const current = state;
-  if (!current) throw new ApiError('Sem sessão neste dispositivo', 401);
+  if (!current) throw new ApiError(t('Sem sessão neste dispositivo'), 401);
   return current.token;
 }
 
@@ -371,7 +376,7 @@ export function pushSubscribe(subscription: {
   return call<{ ok: boolean }>('/push', {
     method: 'POST',
     headers: { authorization: `Bearer ${token()}` },
-    body: JSON.stringify({ subscription }),
+    body: JSON.stringify({ subscription, lang: getLang() }),
   });
 }
 
