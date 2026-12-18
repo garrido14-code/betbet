@@ -82,6 +82,25 @@ function syncApi(): Plugin {
 }
 
 /**
+ * Vite's SPA fallback serves the app at `/divulgar/` in dev. Rewrite it to the
+ * static promotion page, as the production asset server does for the directory.
+ */
+function divulgarIndex(): Plugin {
+  return {
+    name: 'betbet-divulgar-index',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const [path, query] = (req.url ?? '').split('?');
+        if (path === '/divulgar' || path === '/divulgar/') {
+          req.url = '/divulgar/index.html' + (query ? `?${query}` : '');
+        }
+        next();
+      });
+    },
+  };
+}
+
+/**
  * Writes the built file list (hashed bundles included) into dist/sw.js, so the
  * service worker can precache the whole app instead of learning it as it goes.
  * The cache name follows the list, so every build gets a fresh cache.
@@ -118,7 +137,7 @@ function pwaPrecache(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), syncApi(), pwaPrecache()],
+  plugins: [react(), syncApi(), divulgarIndex(), pwaPrecache()],
   server: {
     host: true,
     port: Number(process.env.PORT ?? 3000),
