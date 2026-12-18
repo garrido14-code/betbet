@@ -12,7 +12,7 @@ export function langOf(value) {
   return String(raw).toLowerCase().startsWith('en') ? 'en' : 'pt';
 }
 
-const EN_ERRORS = {
+export const EN_ERRORS = {
   'A banca mudou entretanto; tenta outra vez': 'The bankroll changed in the meantime; try again',
   'Avisos não configurados': 'Notifications are not configured',
   'Ação não encontrada': 'Action not found',
@@ -64,7 +64,7 @@ export function translateError(lang, message) {
   return EN_ERRORS[message] ?? message;
 }
 
-const VOID_CAUSE_EN = {
+export const VOID_CAUSE_EN = {
   late: 'arrived after kick-off',
   placed: 'was placed as the match started',
   postponed: 'the match was postponed',
