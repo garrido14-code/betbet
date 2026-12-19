@@ -1,8 +1,8 @@
 /**
  * Share post builder for the public promotion page.
  *
- * Draws the 1200x630 banner on a canvas and prepares the post text, network
- * links, copy and download. It carries its own PT/EN texts and follows <html lang>.
+ * Draws the banner on a canvas and prepares the post text, network links,
+ * copy and download. It carries its own PT/EN texts and follows <html lang>.
  */
 (() => {
   const PAGE_URL = 'https://betbet-1hilb9.freebuff.site/divulgar/';
@@ -49,6 +49,14 @@
     'share.text': {
       pt: 'O BetBet é um simulador de apostas entre amigos: 100 pontos, odds reais e ranking por divisões. Sem dinheiro real. Experimenta:',
       en: 'BetBet is a betting simulator among friends: 100 points, real odds and leaderboards by division. No real money. Try it:',
+    },
+    'share.textShort': {
+      pt: 'Apostas simuladas entre amigos. 100 pontos, odds reais e ranking. Sem dinheiro real. Experimenta:',
+      en: 'Simulated bets among friends. 100 points, real odds and leaderboards. No real money. Try it:',
+    },
+    'share.tags': {
+      pt: '#BetBet #ApostasSimuladas #ApostasEntreAmigos #Futebol #Portugal',
+      en: '#BetBet #SimulatedBetting #BettingWithFriends #Football #Portugal',
     },
     'share.banner.kicker': {
       pt: 'LIGA DE APOSTAS SIMULADAS ENTRE AMIGOS',
@@ -141,7 +149,11 @@
     }
   });
 
-  const captionBody = () => t('share.text');
+  const captionBody = () => {
+    if (format === 'square') return t('share.textShort');
+    const text = t('share.text');
+    return format === 'story' ? `${text}\n\n${t('share.tags')}` : text;
+  };
   const captionFull = () => `${captionBody()} ${PAGE_URL}`;
   const setStatus = (key) => {
     statusEl.textContent = key ? t(key) : '';
@@ -344,6 +356,7 @@
       format = btn.dataset.shareFormat;
       formatButtons.forEach((other) => other.setAttribute('aria-pressed', String(other === btn)));
       setStatus('');
+      updateContent();
       redraw();
     });
   });
