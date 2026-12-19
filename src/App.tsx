@@ -5,6 +5,7 @@ import { BottomNav } from './components/BottomNav';
 import type { Tab } from './lib/tabs';
 import { ConfirmOdds } from './components/ConfirmOdds';
 import { IconBell, IconInfo, IconLive, IconSlip } from './components/Icons';
+import { LangSwitch } from './components/LangSwitch';
 import { MatchCard } from './components/MatchCard';
 import { MatchSheet } from './components/MatchSheet';
 import { NoticesSheet } from './components/NoticesSheet';
@@ -1192,6 +1193,7 @@ export default function App() {
             </span>
           </div>
           <div className="top__actions">
+            <LangSwitch className="lang" />
             <button
               type="button"
               className="bell"

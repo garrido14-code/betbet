@@ -8,8 +8,9 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import App from '../App';
-import { setLang, t, useLang } from '../lib/i18n';
+import { t } from '../lib/i18n';
 import { ApiError, holdSession, login, register, useAccount } from '../lib/account';
+import { LangSwitch } from './LangSwitch';
 import { Onboarding } from './Onboarding';
 import { createBackup, restoreBackup } from '../lib/backup';
 import { pts } from '../lib/format';
@@ -36,7 +37,6 @@ export function Gate() {
 }
 
 function AuthScreen() {
-  const lang = useLang();
   const wallet = useWallet();
   const [mode, setMode] = useState<Mode>('register');
   const [name, setName] = useState('');
@@ -104,24 +104,7 @@ function AuthScreen() {
           <h1>BetBet</h1>
           <p>{t('Liga de apostas simuladas entre amigos')}</p>
         </div>
-        <div className="auth__lang" role="group" aria-label={t('Idioma')}>
-          <button
-            type="button"
-            className={lang === 'pt' ? 'on' : ''}
-            aria-pressed={lang === 'pt'}
-            onClick={() => setLang('pt')}
-          >
-            PT
-          </button>
-          <button
-            type="button"
-            className={lang === 'en' ? 'on' : ''}
-            aria-pressed={lang === 'en'}
-            onClick={() => setLang('en')}
-          >
-            EN
-          </button>
-        </div>
+        <LangSwitch className="auth__lang" />
       </div>
 
       <div className="auth__tabs">
