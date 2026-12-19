@@ -337,6 +337,65 @@
     },
     'footer.openApp': { pt: 'Abrir a app', en: 'Open the app' },
     'footer.apk': { pt: 'APK Android (v2.6)', en: 'Android APK (v2.6)' },
+
+    // Share post
+    'share.button': { pt: 'Criar post', en: 'Create post' },
+    'share.openAria': {
+      pt: 'Criar post para as redes sociais',
+      en: 'Create a social media post',
+    },
+    'share.close': { pt: 'Fechar', en: 'Close' },
+    'share.kicker': { pt: 'Partilha o BetBet', en: 'Share BetBet' },
+    'share.title': {
+      pt: 'Cria um post para as redes sociais.',
+      en: 'Create a post for social media.',
+    },
+    'share.sub': {
+      pt: 'O banner já leva o nome, a mensagem e o link. Escolhe a rede social ou descarrega o banner.',
+      en: 'The banner already has the name, the message and the link. Choose a network or download the banner.',
+    },
+    'share.bannerAlt': {
+      pt: 'Banner do BetBet com o link da página de divulgação',
+      en: 'BetBet banner with the promo page link',
+    },
+    'share.captionLabel': { pt: 'Texto do post', en: 'Post text' },
+    'share.copy': { pt: 'Copiar texto e link', en: 'Copy text and link' },
+    'share.copied': { pt: 'Texto e link copiados.', en: 'Text and link copied.' },
+    'share.copyFail': {
+      pt: 'Não foi possível copiar. Seleciona o texto e copia à mão.',
+      en: 'Could not copy. Select the text and copy it by hand.',
+    },
+    'share.native': { pt: 'Partilhar', en: 'Share' },
+    'share.shared': { pt: 'Partilhado.', en: 'Shared.' },
+    'share.shareFail': {
+      pt: 'Não foi possível abrir a partilha. Usa uma das redes ou copia o texto.',
+      en: 'Could not open sharing. Use one of the networks or copy the text.',
+    },
+    'share.netsLabel': { pt: 'Redes sociais', en: 'Social networks' },
+    'share.download': { pt: 'Descarregar banner (PNG)', en: 'Download banner (PNG)' },
+    'share.downloaded': { pt: 'Banner descarregado.', en: 'Banner downloaded.' },
+    'share.downloadFail': {
+      pt: 'Não foi possível gerar o banner.',
+      en: 'Could not generate the banner.',
+    },
+    'share.note': {
+      pt: 'No Instagram, descarrega o banner e cola o texto copiado.',
+      en: 'On Instagram, download the banner and paste the copied text.',
+    },
+    'share.text': {
+      pt: 'O BetBet é um simulador de apostas entre amigos: 100 pontos, odds reais e ranking por divisões. Sem dinheiro real. Experimenta:',
+      en: 'BetBet is a betting simulator among friends: 100 points, real odds and leaderboards by division. No real money. Try it:',
+    },
+    'share.banner.kicker': {
+      pt: 'LIGA DE APOSTAS SIMULADAS ENTRE AMIGOS',
+      en: 'SIMULATED BETTING LEAGUE AMONG FRIENDS',
+    },
+    'share.banner.line1': { pt: 'Apostas a sério.', en: 'Serious betting.' },
+    'share.banner.line2': { pt: 'Dinheiro nenhum.', en: 'No real money.' },
+    'share.banner.sub': {
+      pt: '100 pontos, odds reais e ranking por divisões. Grátis.',
+      en: '100 points, real odds and leaderboards by division. Free.',
+    },
   };
 
   let lang = (() => {
@@ -356,6 +415,10 @@
     document.documentElement.lang = lang === 'pt' ? 'pt-PT' : 'en';
     document.title = text('meta.title');
     document.querySelector('meta[name="description"]')?.setAttribute('content', text('meta.description'));
+    document.querySelector('meta[property="og:title"]')?.setAttribute('content', text('meta.title'));
+    document.querySelector('meta[property="og:description"]')?.setAttribute('content', text('meta.description'));
+    document.querySelector('meta[name="twitter:title"]')?.setAttribute('content', text('meta.title'));
+    document.querySelector('meta[name="twitter:description"]')?.setAttribute('content', text('meta.description'));
 
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       el.textContent = text(el.getAttribute('data-i18n'));
@@ -372,7 +435,11 @@
     document.querySelectorAll('[data-lang]').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.getAttribute('data-lang') === lang));
     });
+
+    document.dispatchEvent(new CustomEvent('divulgar:lang', { detail: lang }));
   };
+
+  window.BetBetI18n = { text };
 
   document.querySelectorAll('[data-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {

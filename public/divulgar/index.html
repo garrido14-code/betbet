@@ -9,6 +9,25 @@
       content="BetBet é um simulador de apostas entre amigos: 100 pontos iniciais, odds reais, bilhetes simples e múltiplas, cash out e ranking por divisões. Grátis, sem dinheiro real."
     />
     <meta name="theme-color" content="#06080B" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BetBet" />
+    <meta property="og:title" content="BetBet — apostas simuladas entre amigos" />
+    <meta
+      property="og:description"
+      content="BetBet é um simulador de apostas entre amigos: 100 pontos iniciais, odds reais, bilhetes simples e múltiplas, cash out e ranking por divisões. Grátis, sem dinheiro real."
+    />
+    <meta property="og:url" content="https://betbet-1hilb9.freebuff.site/divulgar/" />
+    <meta property="og:image" content="https://betbet-1hilb9.freebuff.site/divulgar/banner-post.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="BetBet — apostas simuladas entre amigos" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="BetBet — apostas simuladas entre amigos" />
+    <meta
+      name="twitter:description"
+      content="BetBet é um simulador de apostas entre amigos: 100 pontos iniciais, odds reais, bilhetes simples e múltiplas, cash out e ranking por divisões. Grátis, sem dinheiro real."
+    />
+    <meta name="twitter:image" content="https://betbet-1hilb9.freebuff.site/divulgar/banner-post.png" />
     <link rel="icon" type="image/png" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <style>
@@ -843,6 +862,157 @@
         line-height: 1.6;
       }
 
+      /* Share post */
+      .top__share svg {
+        flex-shrink: 0;
+      }
+      .share[hidden] {
+        display: none;
+      }
+      .share {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: grid;
+        place-items: center;
+        padding: 20px;
+        overflow-y: auto;
+      }
+      .share__backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(2, 4, 7, 0.78);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+      }
+      .share__panel {
+        position: relative;
+        width: min(820px, 100%);
+        max-height: calc(100vh - 40px);
+        overflow-y: auto;
+        padding: 30px;
+        border-radius: 22px;
+        border: 1px solid var(--line-2);
+        background:
+          radial-gradient(520px 260px at 100% 0%, rgba(201, 251, 75, 0.12), transparent 70%),
+          linear-gradient(180deg, #101823, #080d13);
+        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
+      }
+      .share__x {
+        position: absolute;
+        top: 14px;
+        right: 14px;
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        border: 1px solid var(--line-2);
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--text);
+        font-size: 22px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .share__x:hover {
+        background: rgba(255, 255, 255, 0.1);
+      }
+      .share__panel h2 {
+        margin: 0;
+        padding-right: 34px;
+        font-size: clamp(28px, 5vw, 40px);
+      }
+      .share__sub {
+        margin: 10px 0 20px;
+        max-width: 64ch;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .share__grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+        align-items: start;
+      }
+      .share__preview canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 14px;
+        border: 1px solid var(--line-2);
+        background: #05070a;
+      }
+      .share__side label {
+        display: block;
+        margin-bottom: 6px;
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      #share-caption {
+        display: block;
+        width: 100%;
+        min-height: 132px;
+        padding: 11px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--line-2);
+        background: rgba(0, 0, 0, 0.35);
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 13.5px;
+        line-height: 1.5;
+        resize: vertical;
+      }
+      .share__actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .share__actions .btn {
+        padding: 10px 13px;
+        font-size: 12.5px;
+      }
+      .share__nets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .share-net {
+        display: inline-flex;
+        align-items: center;
+        padding: 9px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line-2);
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 11px;
+        text-decoration: none;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .share-net:hover {
+        background: rgba(201, 251, 75, 0.12);
+        border-color: rgba(201, 251, 75, 0.4);
+        color: var(--lime);
+      }
+      .share__status {
+        min-height: 18px;
+        margin: 12px 0 0;
+        color: var(--lime);
+        font-family: var(--mono);
+        font-size: 10.5px;
+        line-height: 1.5;
+      }
+      .share__note {
+        margin: 4px 0 0;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 10px;
+        line-height: 1.55;
+      }
+
       @media (max-width: 960px) {
         .hero__grid {
           grid-template-columns: 1fr;
@@ -934,6 +1104,19 @@
         .brand__tag {
           display: none;
         }
+        .top .top__share {
+          padding: 9px 10px;
+          font-size: 12px;
+        }
+        .top__share span {
+          display: none;
+        }
+        .share__panel {
+          padding: 24px 18px;
+        }
+        .share__grid {
+          grid-template-columns: 1fr;
+        }
       }
       @media (max-width: 380px) {
         .top__in {
@@ -949,6 +1132,7 @@
       }
     </style>
     <script src="/divulgar/i18n.js" defer></script>
+    <script src="/divulgar/share.js" defer></script>
   </head>
   <body>
     <header class="top">
@@ -968,6 +1152,24 @@
           <a href="#faq" data-i18n="nav.faq">Perguntas</a>
         </nav>
         <div class="top__actions">
+          <button
+            type="button"
+            class="btn btn--ghost top__share"
+            data-share-open
+            aria-label="Criar post para as redes sociais"
+            data-i18n-aria-label="share.openAria"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span data-i18n="share.button">Criar post</span>
+          </button>
           <div class="lang" role="group" aria-label="Idioma" data-i18n-aria-label="nav.language">
             <button type="button" data-lang="pt" aria-pressed="true">PT</button>
             <button type="button" data-lang="en" aria-pressed="false">EN</button>
@@ -1277,6 +1479,7 @@
             <p data-i18n="cta.body">Sem registo complicado, sem dinheiro real. S&oacute; jogos reais, odds reais e amigos no ranking.</p>
             <div class="cta__actions">
               <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="nav.play">Jogar agora</a>
+              <button type="button" class="btn btn--ghost" data-share-open data-i18n="share.button">Criar post</button>
               <a class="btn btn--ghost" href="/download/BetBet-2.6.apk" download data-i18n="cta.downloadApk">Descarregar APK (Android)</a>
             </div>
           </div>
@@ -1308,5 +1511,64 @@
         <p style="margin: 22px 0 0">© 2026 BetBet</p>
       </div>
     </footer>
+
+    <div class="share" id="share-modal" hidden>
+      <div class="share__backdrop" data-share-close></div>
+      <div class="share__panel" role="dialog" aria-modal="true" aria-labelledby="share-title">
+        <button
+          type="button"
+          class="share__x"
+          data-share-close
+          aria-label="Fechar"
+          data-i18n-aria-label="share.close"
+        >
+          ×
+        </button>
+        <p class="kicker" data-i18n="share.kicker">Partilha o BetBet</p>
+        <h2 id="share-title" data-i18n="share.title">Cria um post para as redes sociais.</h2>
+        <p class="share__sub" data-i18n="share.sub">
+          O banner já leva o nome, a mensagem e o link. Escolhe a rede social ou descarrega o banner.
+        </p>
+        <div class="share__grid">
+          <div class="share__preview">
+            <canvas
+              id="share-banner"
+              width="1200"
+              height="630"
+              role="img"
+              aria-label="Banner do BetBet com o link da página de divulgação"
+              data-i18n-aria-label="share.bannerAlt"
+            ></canvas>
+          </div>
+          <div class="share__side">
+            <label for="share-caption" data-i18n="share.captionLabel">Texto do post</label>
+            <textarea id="share-caption" rows="6" readonly></textarea>
+            <div class="share__actions">
+              <button type="button" class="btn btn--primary" id="share-native" hidden data-i18n="share.native">
+                Partilhar
+              </button>
+              <button type="button" class="btn btn--ghost" id="share-copy" data-i18n="share.copy">
+                Copiar texto e link
+              </button>
+            </div>
+            <div class="share__nets" role="group" aria-label="Redes sociais" data-i18n-aria-label="share.netsLabel">
+              <a class="share-net" data-share-net="whatsapp" target="_blank" rel="noopener">WhatsApp</a>
+              <a class="share-net" data-share-net="x" target="_blank" rel="noopener">X</a>
+              <a class="share-net" data-share-net="telegram" target="_blank" rel="noopener">Telegram</a>
+              <a class="share-net" data-share-net="facebook" target="_blank" rel="noopener">Facebook</a>
+            </div>
+            <div class="share__actions">
+              <button type="button" class="btn btn--ghost" id="share-download" data-i18n="share.download">
+                Descarregar banner (PNG)
+              </button>
+            </div>
+            <p class="share__status" id="share-status" role="status" aria-live="polite"></p>
+            <p class="share__note" data-i18n="share.note">
+              No Instagram, descarrega o banner e cola o texto copiado.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
   </body>
 </html>
