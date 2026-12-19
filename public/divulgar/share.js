@@ -2,14 +2,84 @@
  * Share post builder for the public promotion page.
  *
  * Draws the 1200x630 banner on a canvas and prepares the post text, network
- * links, copy and download. Text comes from /divulgar/i18n.js so it follows PT/EN.
+ * links, copy and download. It carries its own PT/EN texts and follows <html lang>.
  */
 (() => {
   const PAGE_URL = 'https://betbet-1hilb9.freebuff.site/divulgar/';
   const FILE_NAME = 'betbet-post-banner.png';
   const DISPLAY = '"Barlow Condensed", "Arial Narrow", sans-serif';
   const MONO = '"DM Mono", monospace';
-  const t = (key) => window.BetBetI18n.text(key);
+
+  const STRINGS = {
+    'share.text': {
+      pt: 'O BetBet é um simulador de apostas entre amigos: 100 pontos, odds reais e ranking por divisões. Sem dinheiro real. Experimenta:',
+      en: 'BetBet is a betting simulator among friends: 100 points, real odds and leaderboards by division. No real money. Try it:',
+    },
+    'share.banner.kicker': {
+      pt: 'LIGA DE APOSTAS SIMULADAS ENTRE AMIGOS',
+      en: 'SIMULATED BETTING LEAGUE AMONG FRIENDS',
+    },
+    'share.banner.line1': { pt: 'Apostas a sério.', en: 'Serious betting.' },
+    'share.banner.line2': { pt: 'Dinheiro nenhum.', en: 'No real money.' },
+    'share.banner.sub': {
+      pt: '100 pontos, odds reais e ranking por divisões. Grátis.',
+      en: '100 points, real odds and leaderboards by division. Free.',
+    },
+    'share.copied': { pt: 'Texto e link copiados.', en: 'Text and link copied.' },
+    'share.copyFail': {
+      pt: 'Não foi possível copiar. Seleciona o texto e copia à mão.',
+      en: 'Could not copy. Select the text and copy it by hand.',
+    },
+    'share.shared': { pt: 'Partilhado.', en: 'Shared.' },
+    'share.shareFail': {
+      pt: 'Não foi possível abrir a partilha. Usa uma das redes ou copia o texto.',
+      en: 'Could not open sharing. Use one of the networks or copy the text.',
+    },
+    'share.downloaded': { pt: 'Banner descarregado.', en: 'Banner downloaded.' },
+    'share.downloadFail': {
+      pt: 'Não foi possível gerar o banner.',
+      en: 'Could not generate the banner.',
+    },
+    'share.button': { pt: 'Criar post', en: 'Create post' },
+    'share.openAria': {
+      pt: 'Criar post para as redes sociais',
+      en: 'Create a social media post',
+    },
+    'share.close': { pt: 'Fechar', en: 'Close' },
+    'share.kicker': { pt: 'Partilha o BetBet', en: 'Share BetBet' },
+    'share.title': {
+      pt: 'Cria um post para as redes sociais.',
+      en: 'Create a post for social media.',
+    },
+    'share.sub': {
+      pt: 'O banner já leva o nome, a mensagem e o link. Escolhe a rede social ou descarrega o banner.',
+      en: 'The banner already has the name, the message and the link. Choose a network or download the banner.',
+    },
+    'share.bannerAlt': {
+      pt: 'Banner do BetBet com o link da página de divulgação',
+      en: 'BetBet banner with the promo page link',
+    },
+    'share.captionLabel': { pt: 'Texto do post', en: 'Post text' },
+    'share.copy': { pt: 'Copiar texto e link', en: 'Copy text and link' },
+    'share.native': { pt: 'Partilhar', en: 'Share' },
+    'share.netsLabel': { pt: 'Redes sociais', en: 'Social networks' },
+    'share.download': { pt: 'Descarregar banner (PNG)', en: 'Download banner (PNG)' },
+    'share.note': {
+      pt: 'No Instagram, descarrega o banner e cola o texto copiado.',
+      en: 'On Instagram, download the banner and paste the copied text.',
+    },
+  };
+  const lang = () => (document.documentElement.lang === 'en' ? 'en' : 'pt');
+  const t = (key) => STRINGS[key]?.[lang()] ?? key;
+
+  function applyLabels() {
+    document.querySelectorAll('[data-share-i18n]').forEach((el) => {
+      el.textContent = t(el.getAttribute('data-share-i18n'));
+    });
+    document.querySelectorAll('[data-share-i18n-aria-label]').forEach((el) => {
+      el.setAttribute('aria-label', t(el.getAttribute('data-share-i18n-aria-label')));
+    });
+  }
 
   const modal = document.getElementById('share-modal');
   const canvas = document.getElementById('share-banner');
@@ -243,7 +313,7 @@
     nativeBtn.addEventListener('click', async () => {
       try {
         await drawPromise;
-        const data = { title: t('meta.title'), text: captionBody(), url: PAGE_URL };
+        const data = { title: document.title, text: captionBody(), url: PAGE_URL };
         const blob = await canvasBlob();
         if (blob) {
           const file = new File([blob], FILE_NAME, { type: 'image/png' });
@@ -257,10 +327,12 @@
     });
   }
 
-  document.addEventListener('divulgar:lang', () => {
+  new MutationObserver(() => {
+    applyLabels();
     updateContent();
     if (!modal.hidden) redraw();
-  });
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
 
+  applyLabels();
   updateContent();
 })();

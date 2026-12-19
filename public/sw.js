@@ -38,10 +38,47 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   if (new URL(request.url).origin !== self.location.origin) return;
 
+  const pathname = new URL(request.url).pathname;
+  const isDivulgar = pathname === '/divulgar' || pathname.startsWith('/divulgar/');
+
   if (request.mode === 'navigate') {
     // Online the network always wins, so a deploy is never held back. Offline we
     // answer with this build's own shell, whose assets are all precached.
+    if (isDivulgar) {
+      event.respondWith(
+        fetch(request).catch(async () =>
+          (await caches.match('/divulgar/index.html', { ignoreVary: true })) ||
+          (await caches.match(SHELL, { ignoreVary: true })) ||
+          Response.error(),
+        ),
+      );
+      return;
+    }
     event.respondWith(fetch(request).catch(() => caches.match(SHELL, { ignoreVary: true })));
+    return;
+  }
+
+  // The promo page's scripts and images are not hashed, so they always try the
+  // network first. A stale worker can then never serve an old script beside a
+  // new page. Offline, the last cached copy is still used.
+  if (isDivulgar) {
+    event.respondWith(
+      (async () => {
+        try {
+          const response = await fetch(request);
+          if (response.ok) {
+            const cache = await caches.open(CACHE);
+            await cache.put(request, response.clone());
+          }
+          return response;
+        } catch {
+          return (
+            (await caches.match(request, { ignoreVary: true, ignoreSearch: true })) ||
+            Response.error()
+          );
+        }
+      })(),
+    );
     return;
   }
 

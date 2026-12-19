@@ -1131,8 +1131,8 @@
         }
       }
     </style>
-    <script src="/divulgar/i18n.js" defer></script>
-    <script src="/divulgar/share.js" defer></script>
+    <script src="/divulgar/i18n.js?v=2" defer></script>
+    <script src="/divulgar/share.js?v=2" defer></script>
   </head>
   <body>
     <header class="top">
@@ -1157,7 +1157,7 @@
             class="btn btn--ghost top__share"
             data-share-open
             aria-label="Criar post para as redes sociais"
-            data-i18n-aria-label="share.openAria"
+            data-share-i18n-aria-label="share.openAria"
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
@@ -1168,7 +1168,7 @@
                 stroke-linejoin="round"
               />
             </svg>
-            <span data-i18n="share.button">Criar post</span>
+            <span data-share-i18n="share.button">Criar post</span>
           </button>
           <div class="lang" role="group" aria-label="Idioma" data-i18n-aria-label="nav.language">
             <button type="button" data-lang="pt" aria-pressed="true">PT</button>
@@ -1479,7 +1479,7 @@
             <p data-i18n="cta.body">Sem registo complicado, sem dinheiro real. S&oacute; jogos reais, odds reais e amigos no ranking.</p>
             <div class="cta__actions">
               <a class="btn btn--primary" href="https://betbet-1hilb9.freebuff.site" target="_blank" rel="noopener" data-i18n="nav.play">Jogar agora</a>
-              <button type="button" class="btn btn--ghost" data-share-open data-i18n="share.button">Criar post</button>
+              <button type="button" class="btn btn--ghost" data-share-open data-share-i18n="share.button">Criar post</button>
               <a class="btn btn--ghost" href="/download/BetBet-2.6.apk" download data-i18n="cta.downloadApk">Descarregar APK (Android)</a>
             </div>
           </div>
@@ -1520,13 +1520,13 @@
           class="share__x"
           data-share-close
           aria-label="Fechar"
-          data-i18n-aria-label="share.close"
+          data-share-i18n-aria-label="share.close"
         >
           ×
         </button>
-        <p class="kicker" data-i18n="share.kicker">Partilha o BetBet</p>
-        <h2 id="share-title" data-i18n="share.title">Cria um post para as redes sociais.</h2>
-        <p class="share__sub" data-i18n="share.sub">
+        <p class="kicker" data-share-i18n="share.kicker">Partilha o BetBet</p>
+        <h2 id="share-title" data-share-i18n="share.title">Cria um post para as redes sociais.</h2>
+        <p class="share__sub" data-share-i18n="share.sub">
           O banner já leva o nome, a mensagem e o link. Escolhe a rede social ou descarrega o banner.
         </p>
         <div class="share__grid">
@@ -1537,33 +1537,33 @@
               height="630"
               role="img"
               aria-label="Banner do BetBet com o link da página de divulgação"
-              data-i18n-aria-label="share.bannerAlt"
+              data-share-i18n-aria-label="share.bannerAlt"
             ></canvas>
           </div>
           <div class="share__side">
-            <label for="share-caption" data-i18n="share.captionLabel">Texto do post</label>
+            <label for="share-caption" data-share-i18n="share.captionLabel">Texto do post</label>
             <textarea id="share-caption" rows="6" readonly></textarea>
             <div class="share__actions">
-              <button type="button" class="btn btn--primary" id="share-native" hidden data-i18n="share.native">
+              <button type="button" class="btn btn--primary" id="share-native" hidden data-share-i18n="share.native">
                 Partilhar
               </button>
-              <button type="button" class="btn btn--ghost" id="share-copy" data-i18n="share.copy">
+              <button type="button" class="btn btn--ghost" id="share-copy" data-share-i18n="share.copy">
                 Copiar texto e link
               </button>
             </div>
-            <div class="share__nets" role="group" aria-label="Redes sociais" data-i18n-aria-label="share.netsLabel">
+            <div class="share__nets" role="group" aria-label="Redes sociais" data-share-i18n-aria-label="share.netsLabel">
               <a class="share-net" data-share-net="whatsapp" target="_blank" rel="noopener">WhatsApp</a>
               <a class="share-net" data-share-net="x" target="_blank" rel="noopener">X</a>
               <a class="share-net" data-share-net="telegram" target="_blank" rel="noopener">Telegram</a>
               <a class="share-net" data-share-net="facebook" target="_blank" rel="noopener">Facebook</a>
             </div>
             <div class="share__actions">
-              <button type="button" class="btn btn--ghost" id="share-download" data-i18n="share.download">
+              <button type="button" class="btn btn--ghost" id="share-download" data-share-i18n="share.download">
                 Descarregar banner (PNG)
               </button>
             </div>
             <p class="share__status" id="share-status" role="status" aria-live="polite"></p>
-            <p class="share__note" data-i18n="share.note">
+            <p class="share__note" data-share-i18n="share.note">
               No Instagram, descarrega o banner e cola o texto copiado.
             </p>
           </div>
