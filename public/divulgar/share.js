@@ -149,12 +149,10 @@
     }
   });
 
-  const captionBody = () => {
-    if (format === 'square') return t('share.textShort');
-    const text = t('share.text');
-    return format === 'story' ? `${text}\n\n${t('share.tags')}` : text;
-  };
-  const captionFull = () => `${captionBody()} ${PAGE_URL}`;
+  const captionBase = () => (format === 'square' ? t('share.textShort') : t('share.text'));
+  const captionTags = () => (format === 'story' ? `\n\n${t('share.tags')}` : '');
+  const captionBody = () => `${captionBase()}${captionTags()}`;
+  const captionFull = () => `${captionBase()} ${PAGE_URL}${captionTags()}`;
   const setStatus = (key) => {
     statusEl.textContent = key ? t(key) : '';
   };
@@ -389,7 +387,7 @@
     nativeBtn.addEventListener('click', async () => {
       try {
         await drawPromise;
-        const data = { title: document.title, text: captionBody(), url: PAGE_URL };
+        const data = { title: document.title, text: captionFull() };
         const blob = await canvasBlob();
         if (blob) {
           const file = new File([blob], FORMATS[format].file, { type: 'image/png' });
