@@ -6,9 +6,44 @@
  */
 (() => {
   const PAGE_URL = 'https://betbet-1hilb9.freebuff.site/divulgar/';
-  const FILE_NAME = 'betbet-post-banner.png';
   const DISPLAY = '"Barlow Condensed", "Arial Narrow", sans-serif';
   const MONO = '"DM Mono", monospace';
+  const FORMATS = {
+    wide: {
+      width: 1200,
+      height: 630,
+      file: 'betbet-post-banner.png',
+      frame: [26, 34],
+      brand: [70, 60, 84],
+      head: [70, 284, 110],
+      sub: [72, 447, 31],
+      pill: [70, 520, 24, 56, 16],
+      badge: [1130, 520, 30, 56, 16],
+    },
+    square: {
+      width: 1080,
+      height: 1080,
+      file: 'betbet-post-banner-square.png',
+      frame: [34, 40],
+      brand: [72, 72, 100],
+      head: [72, 452, 134],
+      sub: [72, 668, 35],
+      pill: [72, 876, 28, 72, 18],
+      badge: [1008, 876, 42, 72, 18],
+    },
+    story: {
+      width: 1080,
+      height: 1920,
+      file: 'betbet-post-banner-story.png',
+      frame: [34, 46],
+      brand: [84, 300, 108],
+      head: [84, 760, 140],
+      sub: [84, 1012, 42],
+      pill: [84, 1440, 34, 92, 22],
+      badge: [996, 1320, 48, 88, 22],
+    },
+  };
+  let format = 'wide';
 
   const STRINGS = {
     'share.text': {
@@ -59,6 +94,10 @@
       pt: 'Banner do BetBet com o link da página de divulgação',
       en: 'BetBet banner with the promo page link',
     },
+    'share.formatLabel': { pt: 'Formato do banner', en: 'Banner format' },
+    'share.formatWide': { pt: 'Horizontal', en: 'Landscape' },
+    'share.formatSquare': { pt: 'Quadrado', en: 'Square' },
+    'share.formatStory': { pt: 'Vertical', en: 'Vertical' },
     'share.captionLabel': { pt: 'Texto do post', en: 'Post text' },
     'share.copy': { pt: 'Copiar texto e link', en: 'Copy text and link' },
     'share.native': { pt: 'Partilhar', en: 'Share' },
@@ -126,10 +165,9 @@
   async function ensureFonts() {
     if (!document.fonts) return;
     await Promise.all([
-      document.fonts.load(`700 110px ${DISPLAY}`),
-      document.fonts.load(`600 31px ${DISPLAY}`),
-      document.fonts.load(`500 24px ${MONO}`),
-      document.fonts.load(`500 18px ${MONO}`),
+      document.fonts.load(`700 16px ${DISPLAY}`),
+      document.fonts.load(`600 16px ${DISPLAY}`),
+      document.fonts.load(`500 16px ${MONO}`),
     ]).catch(() => {});
   }
 
@@ -143,27 +181,21 @@
     c.closePath();
   }
 
-  async function drawBanner() {
-    await Promise.all([ensureFonts(), logoReady]);
-
-    const W = canvas.width;
-    const H = canvas.height;
-    ctx.clearRect(0, 0, W, H);
-
+  function drawBackground(W, H, [inset, radius]) {
     const bg = ctx.createLinearGradient(0, 0, W, H);
     bg.addColorStop(0, '#05070a');
     bg.addColorStop(1, '#0b1118');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    const glow = ctx.createRadialGradient(1010, -40, 0, 1010, -40, 620);
+    const glow = ctx.createRadialGradient(W - 190, -40, 0, W - 190, -40, 620);
     glow.addColorStop(0, 'rgba(201, 251, 75, 0.26)');
     glow.addColorStop(0.5, 'rgba(201, 251, 75, 0.06)');
     glow.addColorStop(1, 'rgba(201, 251, 75, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, W, H);
 
-    const glow2 = ctx.createRadialGradient(50, 680, 0, 50, 680, 520);
+    const glow2 = ctx.createRadialGradient(50, H + 50, 0, 50, H + 50, 520);
     glow2.addColorStop(0, 'rgba(142, 124, 255, 0.16)');
     glow2.addColorStop(1, 'rgba(142, 124, 255, 0)');
     ctx.fillStyle = glow2;
@@ -171,59 +203,80 @@
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
     ctx.lineWidth = 2;
-    roundRect(ctx, 26, 26, W - 52, H - 52, 34);
+    roundRect(ctx, inset, inset, W - inset * 2, H - inset * 2, radius);
     ctx.stroke();
+  }
 
+  function drawBrand([x, y, size]) {
     if (logo.complete && logo.naturalWidth) {
       ctx.save();
-      roundRect(ctx, 70, 60, 84, 84, 22);
+      roundRect(ctx, x, y, size, size, Math.round(size * 0.26));
       ctx.clip();
-      ctx.drawImage(logo, 70, 60, 84, 84);
+      ctx.drawImage(logo, x, y, size, size);
       ctx.restore();
     }
-
-    ctx.textBaseline = 'alphabetic';
+    const nameSize = Math.round(size * 0.76);
+    const nameY = y + Math.round(size * 0.6);
     ctx.fillStyle = '#eef3f6';
-    ctx.font = `700 64px ${DISPLAY}`;
-    ctx.fillText('BetBet', 174, 110);
+    ctx.font = `700 ${nameSize}px ${DISPLAY}`;
+    ctx.fillText('BetBet', x + size + 20, nameY);
     ctx.fillStyle = '#c9fb4b';
-    ctx.font = `500 18px ${MONO}`;
-    ctx.fillText(t('share.banner.kicker'), 176, 144);
+    ctx.font = `500 ${Math.max(18, Math.round(size * 0.22))}px ${MONO}`;
+    ctx.fillText(t('share.banner.kicker'), x + size + 22, nameY + Math.round(nameSize * 0.53));
+  }
 
-    const line2Y = 385;
+  function drawHeadline([x, y, size]) {
     ctx.fillStyle = '#f2f7fb';
-    ctx.font = `700 110px ${DISPLAY}`;
-    ctx.fillText(t('share.banner.line1'), 70, 284);
+    ctx.font = `700 ${size}px ${DISPLAY}`;
+    ctx.fillText(t('share.banner.line1'), x, y);
     ctx.fillStyle = '#c9fb4b';
-    ctx.fillText(t('share.banner.line2'), 70, line2Y);
+    ctx.fillText(t('share.banner.line2'), x, y + Math.round(size * 0.92));
+  }
 
+  function drawSub([x, y, size]) {
     ctx.fillStyle = '#b5c0ca';
-    ctx.font = `600 31px ${DISPLAY}`;
-    ctx.fillText(t('share.banner.sub'), 72, line2Y + 62);
+    ctx.font = `600 ${size}px ${DISPLAY}`;
+    ctx.fillText(t('share.banner.sub'), x, y);
+  }
 
+  function drawUrlPill([x, y, fontSize, height, radius]) {
     const url = PAGE_URL.replace(/^https?:\/\//, '');
-    ctx.font = `500 24px ${MONO}`;
-    const urlWidth = ctx.measureText(url).width;
-    const pillY = 520;
-    const pillH = 56;
-    roundRect(ctx, 70, pillY, urlWidth + 54, pillH, 16);
+    ctx.font = `500 ${fontSize}px ${MONO}`;
+    const width = ctx.measureText(url).width + fontSize * 2.25;
+    roundRect(ctx, x, y, width, height, radius);
     ctx.fillStyle = 'rgba(201, 251, 75, 0.10)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(201, 251, 75, 0.4)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.fillStyle = '#c9fb4b';
-    ctx.fillText(url, 97, pillY + 37);
+    ctx.fillText(url, x + fontSize * 1.125, y + height * 0.66);
+  }
 
-    ctx.font = `700 30px ${DISPLAY}`;
-    const badgeText = '100 PTS';
-    const badgeW = ctx.measureText(badgeText).width + 46;
-    const badgeX = W - 70 - badgeW;
-    roundRect(ctx, badgeX, pillY, badgeW, pillH, 16);
+  function drawBadge([right, y, fontSize, height, radius]) {
+    ctx.font = `700 ${fontSize}px ${DISPLAY}`;
+    const text = '100 PTS';
+    const width = ctx.measureText(text).width + Math.round(fontSize * 1.53);
+    const x = right - width;
+    roundRect(ctx, x, y, width, height, radius);
     ctx.fillStyle = '#c9fb4b';
     ctx.fill();
     ctx.fillStyle = '#0a1002';
-    ctx.fillText(badgeText, badgeX + 23, pillY + 38);
+    ctx.fillText(text, x + Math.round(fontSize * 0.77), y + height * 0.68);
+  }
+
+  async function drawBanner() {
+    await Promise.all([ensureFonts(), logoReady]);
+    const layout = FORMATS[format];
+    canvas.width = layout.width;
+    canvas.height = layout.height;
+    ctx.textBaseline = 'alphabetic';
+    drawBackground(layout.width, layout.height, layout.frame);
+    drawBrand(layout.brand);
+    drawHeadline(layout.head);
+    drawSub(layout.sub);
+    drawUrlPill(layout.pill);
+    drawBadge(layout.badge);
   }
 
   function redraw() {
@@ -285,6 +338,16 @@
     if (event.key === 'Escape' && !modal.hidden) closeModal();
   });
 
+  const formatButtons = modal.querySelectorAll('[data-share-format]');
+  formatButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      format = btn.dataset.shareFormat;
+      formatButtons.forEach((other) => other.setAttribute('aria-pressed', String(other === btn)));
+      setStatus('');
+      redraw();
+    });
+  });
+
   document.getElementById('share-copy').addEventListener('click', async () => {
     setStatus((await copyText(captionFull())) ? 'share.copied' : 'share.copyFail');
   });
@@ -299,7 +362,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = FILE_NAME;
+    a.download = FORMATS[format].file;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -316,7 +379,7 @@
         const data = { title: document.title, text: captionBody(), url: PAGE_URL };
         const blob = await canvasBlob();
         if (blob) {
-          const file = new File([blob], FILE_NAME, { type: 'image/png' });
+          const file = new File([blob], FORMATS[format].file, { type: 'image/png' });
           if (navigator.canShare?.({ files: [file] })) data.files = [file];
         }
         await navigator.share(data);
